@@ -75,10 +75,40 @@ local function compute_formation_vertices(center_lvid, center_pos, count)
     return result
 end
 
+local function compute_line_formation_vertices(center_lvid, center_pos, count, facing_dir)
+    if count <= 1 or not (facing_dir and center_pos and zftl_raycast and zftl_raycast.find_nearest_lvid) then
+        return compute_formation_vertices(center_lvid, center_pos, count)
+    end
+    local fx, fz = facing_dir.x or 0, facing_dir.z or 1
+    local flen = math.sqrt(fx * fx + fz * fz)
+    if flen < 0.05 then
+        return compute_formation_vertices(center_lvid, center_pos, count)
+    end
+    fx, fz = fx / flen, fz / flen
+    -- Perpendicular firing-line axis
+    local rx, rz = -fz, fx
+    local spacing = 2.25
+    local half = (count - 1) * 0.5
+    local result = {}
+    for i = 1, count do
+        local off = (i - 1 - half) * spacing
+        local px = center_pos.x + rx * off
+        local pz = center_pos.z + rz * off
+        local probe = vector():set(px, center_pos.y, pz)
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(probe, 5.0)
+        if lvid and zftl_raycast.is_valid_lvid(lvid) and vpos then
+            result[i] = { lvid = lvid, pos = vpos }
+        else
+            result[i] = { lvid = center_lvid, pos = center_pos }
+        end
+    end
+    return result
+end
+
 -- ---------------------------------------------------------------------------
 -- Core Order Dispatch
 -- ---------------------------------------------------------------------------
-function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
+function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
     if not unit_ids or #unit_ids == 0 then return false end
 
     local ctx = {
@@ -127,16 +157,23 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
     end
 
     local anchor_pos = ctx.dest_pos or level.vertex_position(ctx.dest_lvid)
-    local slots = compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids)
+    local slots = facing_dir
+        and compute_line_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, facing_dir)
+        or compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids)
 
     for i = 1, #ctx.unit_ids do
         local id = ctx.unit_ids[i]
         local slot = slots[i]
+        local fpos = nil
+        if facing_dir and slot.pos then
+            fpos = vector():set(slot.pos.x + (facing_dir.x or 0) * 12.0, slot.pos.y, slot.pos.z + (facing_dir.z or 0) * 12.0)
+        end
         zftl_ai_scheme.set_npc_order(id, {
             mode        = ctx.mode,
             target_lvid = slot.lvid,
             target_pos  = vector():set(slot.pos),
             target_id   = ctx.target_id,
+            facing_pos  = fpos,
             issued_tg   = tg,
         })
     end
@@ -150,7 +187,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Context-Sensitive Order Entry Point (Called by zftl_input)
 -- ---------------------------------------------------------------------------
-function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
+function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y, facing_dir)
     local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
     if #selected == 0 then
         -- If an owned building is selected, RMB sets its Rally Point!
@@ -322,7 +359,7 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
     if zftl_input and zftl_input.trigger_ping then
         zftl_input.trigger_ping(hit.snapped_pos or hit.pos, ping_mode)
     end
-    return issue_order(selected, mode, hit.lvid, hit.snapped_pos or hit.pos, nil)
+    return issue_order(selected, mode, hit.lvid, hit.snapped_pos or hit.pos, nil, facing_dir)
 end
 
 function issue_hold_selected()

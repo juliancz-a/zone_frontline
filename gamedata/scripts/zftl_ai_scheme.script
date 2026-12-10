@@ -47,6 +47,9 @@ local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for aggressive
 local DEFENSIVE_SCAN_SQR   = 38.0 * 38.0   -- Auto-acquire radius for defensive stance
 local DEFENSIVE_LEASH_SQR  = 20.0 * 20.0   -- Max drift from anchor in defensive stance
 local EVAL_FORCE_RANGE_SQR = 75.0 * 75.0   -- Distance within which RTS units bypass vanilla safe-zone ignore
+local SHORT_MICRO_DIST_SQR = 18.0 * 18.0   -- Short micro-repositions keep weapon raised (`assault`) for zero draw lag
+local DIRECT_FIRE_WINDOW_MS = 4500         -- Lock direct-fire on arrival / attack-target so vanilla AI cannot cancel shots
+local COVER_SNAP_CD_MS     = 9000          -- CoH-style cover-snap cooldown to prevent cover ping-ponging
 local REPATH_INTERVAL_MS   = 350
 
 local FAST_SET_EXTRA = { fast_set = true }
@@ -123,7 +126,9 @@ local function pick_move_state(mode, dist_sqr, stance)
     if mode == "retreat" then
         return "sprint"
     elseif mode == "move" then
-        return (dist_sqr > 9.0) and "sprint" or "assault"
+        -- AoE2 micro feel: keep weapon raised (`assault`) for short repositions (<18m)
+        -- so units open fire the instant they stop; sprint only for long cross-map moves.
+        return (dist_sqr > SHORT_MICRO_DIST_SQR) and "sprint" or "assault"
     elseif mode == "attack_move" or mode == "attack_target" or mode == "patrol" then
         return (dist_sqr > 49.0) and "rush" or "assault"
     elseif mode == "hold" then
@@ -133,6 +138,27 @@ local function pick_move_state(mode, dist_sqr, stance)
         return "patrol"
     end
     return "rush"
+end
+
+-- Direct-fire execution owned by zftl_ai_scheme (prevents vanilla combat planner from
+-- cancelling shots to sprint for cover during AoE2 stutter-step micro or focus fire!)
+local function execute_direct_fire(npc, target, prefer_crouch)
+    if not (npc and npc:alive() and target and target:alive()) then return false end
+    spot_enemy(npc, target)
+    local fire_state = prefer_crouch and "hide_fire" or "threat_fire"
+    state_mgr.set_state(npc, fire_state, nil, nil, { look_object = target }, FAST_SET_EXTRA)
+    pcall(function()
+        local wpn = npc:best_weapon()
+        if wpn then
+            local mag = wpn.get_ammo_in_magazine and wpn:get_ammo_in_magazine() or 1
+            if mag and mag <= 0 then
+                npc:set_item(object.aim1, wpn)
+            else
+                npc:set_item(object.fire1, wpn)
+            end
+        end
+    end)
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -612,8 +638,8 @@ function eva_zftl_order:evaluate()
         return true
     end
 
-    -- Attack-Target: yield immediately to combat AI once in range & LOS,
-    -- otherwise return true to close distance with weapon raised!
+    -- Attack-Target: KEEP GOAP ownership in zftl_ai_scheme so units shoot IMMEDIATELY
+    -- from their exact micro'd position without vanilla combat AI running away for cover!
     if mode == "attack_target" then
         local target = ord.target_id and level.object_by_id(ord.target_id) or nil
         if not (target and target:alive()) then
@@ -622,36 +648,27 @@ function eva_zftl_order:evaluate()
             ord.target_id    = nil
             ord.target_lvid  = (lvid and lvid < INVALID_LVID) and lvid or ord.target_lvid
             ord.target_pos   = vector():set(npc:position())
+            ord.direct_fire_until_tg = time_global() + DIRECT_FIRE_WINDOW_MS
             ord.pending_done = true
-            return false
-        end
-
-        if is_ready_to_shoot_target(npc, target) then
-            return false
-        end
-
-        if stance ~= "passive" then
-            local be = npc:best_enemy()
-            if be and be:alive() and is_ready_to_shoot_target(npc, be) then
-                return false
-            end
+            return true
         end
         return true
     end
 
-    -- Hold Position: respect stance (passive ignores combat, stand_ground only shoots in range/LOS,
-    -- defensive returns to target_lvid when combat ends or drifted beyond 20m leash)
+    -- Hold Position:
+    --   * Passive: always hold (ignore combat)
+    --   * Stand Ground: ALWAYS stay in zftl_ai_scheme and direct-fire in place
+    --   * Fresh arrival (`direct_fire_until_tg`): stay in zftl_ai_scheme and shoot IMMEDIATELY
+    --   * Settled Defensive / Aggressive: yield to combat only after direct-fire window expires
     if mode == "hold" then
-        if stance == "passive" then
+        if stance == "passive" or stance == "stand_ground" then
+            return true
+        end
+        if ord.direct_fire_until_tg and time_global() < ord.direct_fire_until_tg then
             return true
         end
         local be = npc:best_enemy()
-        if stance == "stand_ground" then
-            if be and be:alive() and is_ready_to_shoot_target(npc, be) then
-                return false
-            end
-            return true
-        elseif stance == "defensive" then
+        if stance == "defensive" then
             if be and be:alive() then
                 local drifted = ord.target_pos and (npc:position():distance_to_sqr(ord.target_pos) > DEFENSIVE_LEASH_SQR)
                 if drifted and (not is_ready_to_shoot_target(npc, be))
@@ -747,14 +764,15 @@ function act_zftl_order:execute()
         return
     end
 
-    -- Dynamic target pursuit for attack_target (advance with weapon raised toward target)
+    -- Direct-Fire Focus Attack: if in range & LOS, plant feet and fire IMMEDIATELY
+    -- inside zftl_ai_scheme (no vanilla cover-sprint interruption!).
     local look_target = nil
     if ord.mode == "attack_target" and ord.target_id then
         local target = level.object_by_id(ord.target_id)
         if target and target:alive() then
             look_target = target
             if is_ready_to_shoot_target(npc, target) then
-                spot_enemy(npc, target)
+                execute_direct_fire(npc, target, stance == "stand_ground")
                 return
             end
             ord.target_lvid = target:level_vertex_id()
@@ -762,6 +780,19 @@ function act_zftl_order:execute()
             if tg >= (self.next_repath_tg or 0) then
                 spot_enemy(npc, target)
             end
+        end
+    end
+
+    -- Hold / Stand Ground / Fresh Micro Arrival: shoot any visible enemy IMMEDIATELY
+    if ord.mode == "hold" and stance ~= "passive" then
+        local be = npc:best_enemy()
+        if not (be and be:alive()) then
+            local scan_r2 = (stance == "defensive") and DEFENSIVE_SCAN_SQR or COMBAT_RANGE_SQR
+            be = find_nearest_hostile(npc, math.min(scan_r2, COMBAT_RANGE_SQR))
+        end
+        if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+            execute_direct_fire(npc, be, stance == "stand_ground")
+            return
         end
     end
 
@@ -800,12 +831,26 @@ function act_zftl_order:execute()
         elseif ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "retreat" then
             ord.mode = "hold"
             ord.arrived = true
+            -- AoE2 instant-shoot window upon arriving from a micro reposition!
+            ord.direct_fire_until_tg = tg + DIRECT_FIRE_WINDOW_MS
             zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "done")
             if npc_orders[id] ~= ord then
                 return
             end
+            -- If a hostile is already in range & LOS right as we stop, open fire on this exact frame!
+            if stance ~= "passive" then
+                local be = npc:best_enemy() or find_nearest_hostile(npc, COMBAT_RANGE_SQR)
+                if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+                    execute_direct_fire(npc, be, false)
+                    return
+                end
+            end
         end
-        state_mgr.set_state(npc, "guard")
+        if ord.facing_pos then
+            state_mgr.set_state(npc, "guard", nil, nil, { look_position = ord.facing_pos })
+        else
+            state_mgr.set_state(npc, "guard")
+        end
         return
     end
 
@@ -1016,15 +1061,28 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
         temp.action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
     end
 
-    -- Yield competing planners whenever eval_zftl_order is true
+    -- Yield competing planners & vanilla distractions whenever eval_zftl_order is true
     local block_actions = {
         xr_actions_id.state_mgr + 2,
         xr_actions_id.alife,
         stalker_ids.action_combat_planner,
         stalker_ids.action_danger_planner,
+        stalker_ids.action_gather_items,
     }
+    -- Also block vanilla corpse-looting, campfire & help-wounded hijacks if registered
+    local optional_ids = {
+        xr_actions_id.corpse_exist,
+        xr_actions_id.stohe_kamp_base,
+        xr_actions_id.wounded_exist,
+        xr_actions_id.help_wounded,
+    }
+    for i = 1, #optional_ids do
+        if optional_ids[i] then
+            block_actions[#block_actions + 1] = optional_ids[i]
+        end
+    end
     for i = 1, #block_actions do
-        local act = manager:action(block_actions[i])
+        local act = block_actions[i] and manager:action(block_actions[i]) or nil
         if act then
             act:add_precondition(wp(evaid, false))
         end

@@ -24,6 +24,12 @@ local drag_cur_y        = 0
 local mmb_down          = false
 local mmb_last_x        = 0
 
+-- CoH-style RMB directional facing drag
+local rmb_down          = false
+local rmb_start_x       = 0
+local rmb_start_y       = 0
+local rmb_start_hit     = nil
+
 local hovered_hit       = nil
 local ping_world_pos    = nil
 local ping_color_mode   = "move" -- "move" | "attack"
@@ -62,6 +68,8 @@ function reset()
     lmb_dragging      = false
     lmb_last_event_tg = 0
     mmb_down          = false
+    rmb_down          = false
+    rmb_start_hit     = nil
     hovered_hit       = nil
     ping_world_pos    = nil
     ping_color_mode   = "move"
@@ -203,28 +211,54 @@ function on_key_event(dik, is_pressed, is_over_hud)
         return
     end
 
-    -- Right Mouse Button: cancel building placement / armed mode OR issue context Move / Attack order
+    -- Right Mouse Button: cancel placement/armed mode, quick context order, OR CoH RMB-drag facing line
     if dik == DIK_keys.MOUSE_2 then
-        if is_pressed and not is_over_hud then
-            local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
-            if pstate and pstate.active and zftl_building.cancel_free_placement then
-                zftl_building.cancel_free_placement()
-                return
-            end
-            if armed_command then
-                set_armed_command(nil)
-                return
-            end
-            local cx, cy = get_cursor_xy()
-            local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
-            if hit and hit.hit then
-                local mods = get_modifiers()
-                if zftl_orders and zftl_orders.issue_context_order then
-                    zftl_orders.issue_context_order(hit, nil, mods, cx, cy)
-                else
-                    trigger_ping(hit.snapped_pos or hit.pos, "move")
+        local cx, cy = get_cursor_xy()
+        if is_pressed then
+            if not is_over_hud then
+                local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+                if pstate and pstate.active and zftl_building.cancel_free_placement then
+                    zftl_building.cancel_free_placement()
+                    return
                 end
-                zftl_events.emit("zftl_on_world_click", hit, "right", mods)
+                if armed_command then
+                    set_armed_command(nil)
+                    return
+                end
+                rmb_down      = true
+                rmb_start_x   = cx
+                rmb_start_y   = cy
+                rmb_start_hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
+            end
+        else
+            if rmb_down then
+                rmb_down = false
+                local hit = rmb_start_hit or (zftl_raycast and zftl_raycast.screen_to_world(cx, cy)) or nil
+                rmb_start_hit = nil
+                if hit and hit.hit then
+                    local facing_dir = nil
+                    local dx_ui = cx - rmb_start_x
+                    local dy_ui = cy - rmb_start_y
+                    if (dx_ui * dx_ui + dy_ui * dy_ui) >= (14.0 * 14.0) and zftl_raycast and zftl_raycast.screen_to_world then
+                        local end_hit = zftl_raycast.screen_to_world(cx, cy)
+                        local p0 = hit.snapped_pos or hit.pos
+                        local p1 = end_hit and end_hit.hit and (end_hit.snapped_pos or end_hit.pos) or nil
+                        if p0 and p1 then
+                            local fx, fz = p1.x - p0.x, p1.z - p0.z
+                            local fl = math.sqrt(fx * fx + fz * fz)
+                            if fl > 0.5 then
+                                facing_dir = { x = fx / fl, y = 0, z = fz / fl }
+                            end
+                        end
+                    end
+                    local mods = get_modifiers()
+                    if zftl_orders and zftl_orders.issue_context_order then
+                        zftl_orders.issue_context_order(hit, nil, mods, rmb_start_x, rmb_start_y, facing_dir)
+                    else
+                        trigger_ping(hit.snapped_pos or hit.pos, "move")
+                    end
+                    zftl_events.emit("zftl_on_world_click", hit, "right", mods)
+                end
             end
         end
         return
