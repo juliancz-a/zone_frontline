@@ -1,0 +1,830 @@
+--[[
+    Zone Frontline — Coarse Spatial Vision Grid & Fog of War (zftl_fog.script)
+
+    Manages:
+      - Per-level 2D spatial vision grid (CELL_SIZE = 24.0m, clamped <= 64x64)
+        with per-faction cell states:
+          0 = UNEXPLORED
+          1 = EXPLORED
+          2 = VISIBLE
+      - Medium-tick (500ms) vision stamping from:
+          * Alive units (template sight_radius, +15m leader, +10m per rank_tier > 1)
+          * Controlled strategic zones (capture_radius + 15m)
+          * Completed buildings (building sight_radius, e.g. Watchtower = 145m)
+          * Shared-vision allied units, zones, and buildings
+      - Visibility & coordinate queries (`is_pos_visible`, `is_entity_visible`,
+        `get_cell_state`, `world_to_cell`, `cell_to_world`, `get_grid_meta`)
+      - Compact RLE save/load serialization via `zftl_on_save_state` / `zftl_on_load_state`
+
+    Stores numeric IDs and primitive state ONLY (never caches C++ userdata).
+--]]
+
+local pairs               = pairs
+local ipairs              = ipairs
+local type                = type
+local tonumber            = tonumber
+local tostring            = tostring
+local pcall               = pcall
+local math_floor          = math.floor
+local math_ceil           = math.ceil
+local math_max            = math.max
+local math_min            = math.min
+local table_concat        = table.concat
+local string_match        = string.match
+local string_gmatch       = string.gmatch
+local string_gsub         = string.gsub
+local level               = level
+local alife_object        = alife_object
+local character_community = character_community
+local IsStalker           = IsStalker
+
+CELL_SIZE  = 24.0
+UNEXPLORED = 0
+EXPLORED   = 1
+VISIBLE    = 2
+
+local MAX_GRID_DIM           = 64
+local DEFAULT_BOUND_MIN      = -400.0
+local DEFAULT_BOUND_MAX      = 400.0
+local DEFAULT_UNIT_SIGHT     = 65.0
+local DEFAULT_BLDG_SIGHT     = 60.0
+local DEFAULT_ZONE_CAP_RAD   = 30.0
+local ZONE_SIGHT_BONUS       = 15.0
+local LEADER_SIGHT_BONUS     = 15.0
+local RANK_TIER_SIGHT_BONUS  = 10.0
+
+-- Runtime & serializable state (primitives only)
+local initialized      = false
+local current_level    = nil
+local enabled_override = nil
+
+local grid_meta = {
+    min_x     = DEFAULT_BOUND_MIN,
+    min_z     = DEFAULT_BOUND_MIN,
+    max_x     = DEFAULT_BOUND_MAX,
+    max_z     = DEFAULT_BOUND_MAX,
+    cell_size = CELL_SIZE,
+    cols      = 34,
+    rows      = 34,
+}
+
+local grids        = {} -- { [faction_id] = { [1..cols*rows] = 0|1|2 } }
+local revealed_all = {} -- { [faction_id] = true }
+
+-- ---------------------------------------------------------------------------
+-- Internal Helpers
+-- ---------------------------------------------------------------------------
+local function normalize_faction(fac)
+    if type(fac) ~= "string" or fac == "" then
+        return nil
+    end
+    local clean = string_gsub(fac, "^actor_", "")
+    if clean == "" then
+        return nil
+    end
+    return clean
+end
+
+local function get_player_faction()
+    if zftl_factions and zftl_factions.get_player_faction and zftl_factions.is_initialized and zftl_factions.is_initialized() then
+        local fac = normalize_faction(zftl_factions.get_player_faction())
+        if fac then return fac end
+    end
+    if zftl_units and zftl_units.get_player_faction then
+        local fac = normalize_faction(zftl_units.get_player_faction())
+        if fac then return fac end
+    end
+    if db and db.actor and character_community then
+        local fac = normalize_faction(character_community(db.actor))
+        if fac then return fac end
+    end
+    return "stalker"
+end
+
+local function get_active_level_name()
+    if level and level.present and level.present() and level.name then
+        local lvl = level.name()
+        if lvl and lvl ~= "" then
+            return tostring(lvl)
+        end
+    end
+    return nil
+end
+
+local function compute_grid_dimensions(min_x, min_z, max_x, max_z)
+    local span_x = max_x - min_x
+    local span_z = max_z - min_z
+    if span_x <= 0 then
+        span_x = 800.0
+        max_x = min_x + span_x
+    end
+    if span_z <= 0 then
+        span_z = 800.0
+        max_z = min_z + span_z
+    end
+
+    local cell_sz = CELL_SIZE
+    local cols = math_max(1, math_ceil(span_x / cell_sz))
+    local rows = math_max(1, math_ceil(span_z / cell_sz))
+
+    if cols > MAX_GRID_DIM or rows > MAX_GRID_DIM then
+        cell_sz = math_max(CELL_SIZE, math_ceil(math_max(span_x, span_z) / MAX_GRID_DIM))
+        cols = math_min(MAX_GRID_DIM, math_max(1, math_ceil(span_x / cell_sz)))
+        rows = math_min(MAX_GRID_DIM, math_max(1, math_ceil(span_z / cell_sz)))
+    end
+
+    return min_x, min_z, max_x, max_z, cell_sz, cols, rows
+end
+
+local function ensure_grid_for_faction(fac)
+    local cf = normalize_faction(fac)
+    if not cf then return nil end
+
+    local total = grid_meta.cols * grid_meta.rows
+    local g = grids[cf]
+    if not g or #g ~= total then
+        g = {}
+        local fill = revealed_all[cf] and VISIBLE or UNEXPLORED
+        for i = 1, total do
+            g[i] = fill
+        end
+        grids[cf] = g
+    end
+    return g
+end
+
+local function ensure_initialized()
+    local active_lvl = get_active_level_name()
+    if not initialized or (active_lvl and current_level ~= active_lvl) then
+        init_level(active_lvl)
+    end
+end
+
+local function stamp_circle(grid, wx, wz, radius)
+    if not (grid and wx and wz and radius and radius > 0) then return end
+
+    local min_x = grid_meta.min_x
+    local min_z = grid_meta.min_z
+    local csz   = grid_meta.cell_size
+    local cols  = grid_meta.cols
+    local rows  = grid_meta.rows
+
+    local gx0 = math_max(1, math_min(cols, math_floor((wx - min_x) / csz) + 1))
+    local gz0 = math_max(1, math_min(rows, math_floor((wz - min_z) / csz) + 1))
+    grid[(gz0 - 1) * cols + gx0] = VISIBLE
+
+    local min_gx = math_max(1, math_floor((wx - radius - min_x) / csz) + 1)
+    local max_gx = math_min(cols, math_floor((wx + radius - min_x) / csz) + 1)
+    local min_gz = math_max(1, math_floor((wz - radius - min_z) / csz) + 1)
+    local max_gz = math_min(rows, math_floor((wz + radius - min_z) / csz) + 1)
+    local r2 = radius * radius
+
+    for gz = min_gz, max_gz do
+        local cz = min_z + (gz - 0.5) * csz
+        local dz = cz - wz
+        local dz2 = dz * dz
+        local row_off = (gz - 1) * cols
+        for gx = min_gx, max_gx do
+            local cx = min_x + (gx - 0.5) * csz
+            local dx = cx - wx
+            if (dx * dx + dz2) <= r2 then
+                grid[row_off + gx] = VISIBLE
+            end
+        end
+    end
+end
+
+local function compute_unit_sight_radius(template_id, role, rank_tier)
+    local radius = DEFAULT_UNIT_SIGHT
+    if template_id and template_id ~= "" and zftl_registry and zftl_registry.get_unit then
+        local tpl = zftl_registry.get_unit(template_id)
+        if tpl and tonumber(tpl.sight_radius) then
+            radius = tonumber(tpl.sight_radius)
+        end
+    end
+    if role == "leader" then
+        radius = radius + LEADER_SIGHT_BONUS
+    end
+    local tier = tonumber(rank_tier) or 1
+    if tier > 1 then
+        radius = radius + (tier - 1) * RANK_TIER_SIGHT_BONUS
+    end
+    return radius
+end
+
+local function add_emitter(emitters_by_fac, fac, wx, wz, radius)
+    local cf = normalize_faction(fac)
+    if not (cf and wx and wz and radius and radius > 0) then return end
+    local list = emitters_by_fac[cf]
+    if not list then
+        list = {}
+        emitters_by_fac[cf] = list
+    end
+    list[#list + 1] = {
+        x = wx,
+        z = wz,
+        r = radius,
+    }
+end
+
+local function collect_vision_emitters()
+    local emitters_by_fac = {}
+    local seen_npc_ids = {}
+
+    -- 1. Alive unit handles (supports player & AI factions, online & offscreen on current level)
+    if zftl_units and zftl_units.get_all_handles then
+        local handles = zftl_units.get_all_handles()
+        if type(handles) == "table" then
+            for _, h in pairs(handles) do
+                if type(h) == "table" and type(h.member_ids) == "table" then
+                    local h_lvl = h.level_name
+                    local same_level = (not current_level) or (not h_lvl) or (h_lvl == "") or (h_lvl == current_level)
+                    if same_level then
+                        local sight_r = compute_unit_sight_radius(h.template_id, h.role, h.rank_tier)
+                        for i = 1, #h.member_ids do
+                            local nid = tonumber(h.member_ids[i])
+                            if nid then
+                                seen_npc_ids[nid] = true
+                                local obj = (level and level.object_by_id) and level.object_by_id(nid) or nil
+                                if obj then
+                                    if obj:alive() then
+                                        local p = obj:position()
+                                        if p then
+                                            add_emitter(emitters_by_fac, h.faction_id, p.x, p.z, sight_r)
+                                        end
+                                    end
+                                elseif alife_object then
+                                    local se = alife_object(nid)
+                                    if se and (not se.alive or se:alive()) then
+                                        local sp = se.position
+                                        if type(sp) == "function" then
+                                            sp = se:position()
+                                        end
+                                        if sp and sp.x and sp.z then
+                                            add_emitter(emitters_by_fac, h.faction_id, sp.x, sp.z, sight_r)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Tracked friendly units without a UnitHandle (e.g., Hybrid mode nearby allies)
+    if zftl_units and zftl_units.get_tracked_units then
+        local tracked = zftl_units.get_tracked_units()
+        if type(tracked) == "table" then
+            for i = 1, #tracked do
+                local rec = tracked[i]
+                if rec and rec.id and not seen_npc_ids[rec.id] and rec.is_friendly then
+                    local obj = (level and level.object_by_id) and level.object_by_id(rec.id) or nil
+                    if obj and obj:alive() then
+                        local p = obj:position()
+                        if p then
+                            local sight_r = compute_unit_sight_radius(rec.template_id, rec.role, rec.rank_tier)
+                            add_emitter(emitters_by_fac, rec.faction_id, p.x, p.z, sight_r)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- In Hybrid mode, physical actor also grants vision around themselves
+    if zftl_core and zftl_core.get_mode and zftl_core.get_mode() == "hybrid" then
+        if db and db.actor and db.actor:alive() then
+            local p = db.actor:position()
+            if p then
+                add_emitter(emitters_by_fac, get_player_faction(), p.x, p.z, DEFAULT_UNIT_SIGHT)
+            end
+        end
+    end
+
+    -- 3. Controlled strategic zones (capture_radius + 15m)
+    if zftl_territory and zftl_territory.get_zones then
+        local zones = zftl_territory.get_zones()
+        if type(zones) == "table" then
+            for _, z in pairs(zones) do
+                if type(z) == "table" and z.owner and z.pos then
+                    local cap_r = tonumber(z.capture_radius) or DEFAULT_ZONE_CAP_RAD
+                    add_emitter(emitters_by_fac, z.owner, z.pos.x, z.pos.z, cap_r + ZONE_SIGHT_BONUS)
+                end
+            end
+        end
+    end
+
+    -- 4. Completed buildings (sight_radius from building config, e.g. Watchtower = 145m)
+    if zftl_building and zftl_building.get_buildings then
+        local bldgs = zftl_building.get_buildings()
+        if type(bldgs) == "table" then
+            for _, b in pairs(bldgs) do
+                if type(b) == "table" and b.completed == true and (b.hp or 1) > 0 and b.pos then
+                    local btype = b.bldg_type or b.building_type
+                    local tpl = (btype and zftl_registry and zftl_registry.get_building)
+                        and zftl_registry.get_building(btype)
+                        or nil
+                    local sight_r = (tpl and tonumber(tpl.sight_radius)) or DEFAULT_BLDG_SIGHT
+                    add_emitter(emitters_by_fac, b.faction_id, b.pos.x, b.pos.z, sight_r)
+                end
+            end
+        end
+    end
+
+    return emitters_by_fac
+end
+
+local function collect_tracked_factions()
+    local list = {}
+    local seen = {}
+
+    local function add_fac(f)
+        local cf = normalize_faction(f)
+        if cf and not seen[cf] then
+            seen[cf] = true
+            list[#list + 1] = cf
+        end
+    end
+
+    add_fac(get_player_faction())
+
+    if zftl_factions and zftl_factions.get_active_factions then
+        local active = zftl_factions.get_active_factions()
+        if type(active) == "table" then
+            for i = 1, #active do
+                add_fac(active[i])
+            end
+        end
+    end
+
+    return list
+end
+
+local function factions_share_vision(fac_a, fac_b)
+    if fac_a == fac_b then return true end
+    if zftl_factions and zftl_factions.has_shared_vision then
+        return zftl_factions.has_shared_vision(fac_a, fac_b) == true
+    end
+    if zftl_factions and zftl_factions.is_allied then
+        return zftl_factions.is_allied(fac_a, fac_b) == true
+    end
+    return false
+end
+
+local function resolve_entity_faction(obj_id, obj)
+    if obj_id == (AC_ID or 0) then
+        return get_player_faction()
+    end
+    if zftl_units and zftl_units.get_handle_by_npc then
+        local h = zftl_units.get_handle_by_npc(obj_id)
+        if h and h.faction_id then
+            return normalize_faction(h.faction_id)
+        end
+    end
+    if IsStalker and IsStalker(obj) and character_community then
+        return normalize_faction(character_community(obj))
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- RLE Serialization Helpers (Primitives Only)
+-- ---------------------------------------------------------------------------
+local function encode_grid_rle(grid, total)
+    if type(grid) ~= "table" or total <= 0 then
+        return nil
+    end
+
+    local any_explored = false
+    for i = 1, total do
+        if (grid[i] or 0) > 0 then
+            any_explored = true
+            break
+        end
+    end
+    if not any_explored then
+        return nil
+    end
+
+    local parts = {}
+    local cur_val = grid[1] or 0
+    local run_len = 1
+
+    for i = 2, total do
+        local v = grid[i] or 0
+        if v == cur_val then
+            run_len = run_len + 1
+        else
+            parts[#parts + 1] = (run_len > 1) and (tostring(cur_val) .. ":" .. tostring(run_len)) or tostring(cur_val)
+            cur_val = v
+            run_len = 1
+        end
+    end
+    parts[#parts + 1] = (run_len > 1) and (tostring(cur_val) .. ":" .. tostring(run_len)) or tostring(cur_val)
+
+    return table_concat(parts, ",")
+end
+
+local function decode_grid_rle(rle_str, total)
+    local g = {}
+    for i = 1, total do
+        g[i] = UNEXPLORED
+    end
+    if type(rle_str) ~= "string" or rle_str == "" or total <= 0 then
+        return g
+    end
+
+    local idx = 1
+    for tok in string_gmatch(rle_str, "([^,]+)") do
+        local val_s, cnt_s = string_match(tok, "^(%d+):?(%d*)$")
+        local val = tonumber(val_s) or 0
+        if val < UNEXPLORED then val = UNEXPLORED end
+        if val > VISIBLE then val = VISIBLE end
+        local cnt = (cnt_s ~= "" and tonumber(cnt_s)) or 1
+        for _ = 1, cnt do
+            if idx > total then
+                return g
+            end
+            g[idx] = val
+            idx = idx + 1
+        end
+    end
+
+    return g
+end
+
+-- ---------------------------------------------------------------------------
+-- Public API: Configuration & Lifecycle
+-- ---------------------------------------------------------------------------
+function is_enabled()
+    if enabled_override ~= nil then
+        return enabled_override == true
+    end
+    if zftl_config and zftl_config.get_bool then
+        return zftl_config.get_bool("zftl_general", "fog_of_war_enabled", true) == true
+    end
+    return true
+end
+
+function set_enabled(enabled)
+    enabled_override = (enabled == true)
+    zftl_events.debug_log("fog", "Fog of War %s.", enabled_override and "enabled" or "disabled")
+    return enabled_override
+end
+
+function toggle()
+    return set_enabled(not is_enabled())
+end
+
+function init_level(level_name)
+    local lvl = level_name or get_active_level_name()
+    current_level = lvl
+
+    local min_x = DEFAULT_BOUND_MIN
+    local min_z = DEFAULT_BOUND_MIN
+    local max_x = DEFAULT_BOUND_MAX
+    local max_z = DEFAULT_BOUND_MAX
+
+    if lvl and lvl ~= "" and zftl_registry and zftl_registry.get_map_config then
+        local map_cfg = zftl_registry.get_map_config(lvl)
+        if map_cfg then
+            if type(map_cfg.bounds_min) == "table" then
+                min_x = tonumber(map_cfg.bounds_min.x) or min_x
+                min_z = tonumber(map_cfg.bounds_min.z) or min_z
+            end
+            if type(map_cfg.bounds_max) == "table" then
+                max_x = tonumber(map_cfg.bounds_max.x) or max_x
+                max_z = tonumber(map_cfg.bounds_max.z) or max_z
+            end
+        end
+    end
+
+    local gx1, gz1, gx2, gz2, csz, cols, rows = compute_grid_dimensions(min_x, min_z, max_x, max_z)
+    grid_meta = {
+        min_x     = gx1,
+        min_z     = gz1,
+        max_x     = gx2,
+        max_z     = gz2,
+        cell_size = csz,
+        cols      = cols,
+        rows      = rows,
+    }
+
+    grids        = {}
+    revealed_all = {}
+    initialized  = true
+
+    zftl_events.debug_log("fog", "Initialized %dx%d vision grid (cell=%.1fm) for level '%s'.",
+        cols, rows, csz, tostring(lvl))
+    return true
+end
+
+function on_medium_tick(dt)
+    if not is_enabled() then
+        return
+    end
+    ensure_initialized()
+
+    local tracked_facs    = collect_tracked_factions()
+    local emitters_by_fac = collect_vision_emitters()
+    local total           = grid_meta.cols * grid_meta.rows
+
+    for i = 1, #tracked_facs do
+        local fac  = tracked_facs[i]
+        local grid = ensure_grid_for_faction(fac)
+        if grid then
+            if revealed_all[fac] then
+                for c = 1, total do
+                    grid[c] = VISIBLE
+                end
+            else
+                -- 1. Downgrade previous VISIBLE (2) -> EXPLORED (1)
+                for c = 1, total do
+                    if grid[c] == VISIBLE then
+                        grid[c] = EXPLORED
+                    end
+                end
+
+                -- 2. Stamp circular sight radii for own and shared-vision allied sources
+                for src_fac, emitters in pairs(emitters_by_fac) do
+                    if factions_share_vision(fac, src_fac) then
+                        for e = 1, #emitters do
+                            local em = emitters[e]
+                            stamp_circle(grid, em.x, em.z, em.r)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Public Queries & Debug / Victory Controls
+-- ---------------------------------------------------------------------------
+function world_to_cell(x, z)
+    ensure_initialized()
+    if (type(x) == "table" or type(x) == "userdata") and z == nil then
+        z = x.z
+        x = x.x
+    end
+    local nx = tonumber(x)
+    local nz = tonumber(z)
+    if not (nx and nz) then
+        return nil, nil
+    end
+
+    local gx = math_floor((nx - grid_meta.min_x) / grid_meta.cell_size) + 1
+    local gz = math_floor((nz - grid_meta.min_z) / grid_meta.cell_size) + 1
+    gx = math_max(1, math_min(grid_meta.cols, gx))
+    gz = math_max(1, math_min(grid_meta.rows, gz))
+    return gx, gz
+end
+
+function cell_to_world(gx, gz)
+    ensure_initialized()
+    local cgx = tonumber(gx)
+    local cgz = tonumber(gz)
+    if not (cgx and cgz) then
+        return nil, nil
+    end
+
+    cgx = math_max(1, math_min(grid_meta.cols, cgx))
+    cgz = math_max(1, math_min(grid_meta.rows, cgz))
+    local wx = grid_meta.min_x + (cgx - 0.5) * grid_meta.cell_size
+    local wz = grid_meta.min_z + (cgz - 0.5) * grid_meta.cell_size
+    return wx, wz
+end
+
+function get_grid_meta()
+    ensure_initialized()
+    return {
+        min_x     = grid_meta.min_x,
+        min_z     = grid_meta.min_z,
+        max_x     = grid_meta.max_x,
+        max_z     = grid_meta.max_z,
+        cell_size = grid_meta.cell_size,
+        cols      = grid_meta.cols,
+        rows      = grid_meta.rows,
+    }
+end
+
+function get_cell_state(fac, gx, gz)
+    ensure_initialized()
+    local cf = normalize_faction(fac) or get_player_faction()
+    local cgx = tonumber(gx)
+    local cgz = tonumber(gz)
+    if not (cf and cgx and cgz) then
+        return UNEXPLORED
+    end
+    if cgx < 1 or cgx > grid_meta.cols or cgz < 1 or cgz > grid_meta.rows then
+        return UNEXPLORED
+    end
+    if revealed_all[cf] then
+        return VISIBLE
+    end
+    local g = grids[cf]
+    if not g then
+        return UNEXPLORED
+    end
+    return g[(cgz - 1) * grid_meta.cols + cgx] or UNEXPLORED
+end
+
+function is_pos_visible(fac, pos)
+    if not is_enabled() then
+        return true
+    end
+    if not pos then
+        return false
+    end
+    local px = pos.x
+    local pz = pos.z
+    if not (px and pz) then
+        return false
+    end
+    local gx, gz = world_to_cell(px, pz)
+    if not (gx and gz) then
+        return false
+    end
+    return get_cell_state(fac, gx, gz) == VISIBLE
+end
+
+function is_pos_explored(fac, pos)
+    if not is_enabled() then
+        return true
+    end
+    if not pos then
+        return false
+    end
+    local px = pos.x
+    local pz = pos.z
+    if not (px and pz) then
+        return false
+    end
+    local gx, gz = world_to_cell(px, pz)
+    if not (gx and gz) then
+        return false
+    end
+    return get_cell_state(fac, gx, gz) >= EXPLORED
+end
+
+function is_entity_visible(fac, obj_id)
+    if not obj_id then
+        return false
+    end
+    local obj = (level and level.object_by_id) and level.object_by_id(obj_id) or nil
+    if not (obj and obj:alive()) then
+        return false
+    end
+    if not is_enabled() then
+        return true
+    end
+
+    local target_fac = normalize_faction(fac) or get_player_faction()
+    local ent_fac = resolve_entity_faction(obj_id, obj)
+    if ent_fac then
+        if ent_fac == target_fac or factions_share_vision(target_fac, ent_fac) then
+            return true
+        end
+        if not (zftl_factions and zftl_factions.is_initialized and zftl_factions.is_initialized()) then
+            if game_relations and game_relations.is_factions_friends then
+                local ok_f, is_f = pcall(game_relations.is_factions_friends, target_fac, ent_fac)
+                if ok_f and is_f == true then
+                    return true
+                end
+            end
+        end
+    end
+
+    return is_pos_visible(target_fac, obj:position())
+end
+
+function reveal_all(fac)
+    ensure_initialized()
+    local cf = normalize_faction(fac) or get_player_faction()
+    revealed_all[cf] = true
+    local grid = ensure_grid_for_faction(cf)
+    if grid then
+        local total = grid_meta.cols * grid_meta.rows
+        for i = 1, total do
+            grid[i] = VISIBLE
+        end
+    end
+    zftl_events.log("fog", "Revealed entire vision grid for faction '%s'.", tostring(cf))
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Save / Load Serialization (Compact RLE, Primitives Only)
+-- ---------------------------------------------------------------------------
+function save_state(st)
+    if type(st) ~= "table" then return end
+
+    local total = grid_meta.cols * grid_meta.rows
+    local saved_grids = {}
+    for fac, g in pairs(grids) do
+        local rle = encode_grid_rle(g, total)
+        if rle then
+            saved_grids[tostring(fac)] = rle
+        end
+    end
+
+    local saved_revealed = {}
+    for fac, flag in pairs(revealed_all) do
+        if flag == true then
+            saved_revealed[tostring(fac)] = true
+        end
+    end
+
+    st.fog = {
+        initialized      = (initialized == true),
+        level_name       = current_level and tostring(current_level) or nil,
+        min_x            = grid_meta.min_x,
+        min_z            = grid_meta.min_z,
+        max_x            = grid_meta.max_x,
+        max_z            = grid_meta.max_z,
+        cell_size        = grid_meta.cell_size,
+        cols             = grid_meta.cols,
+        rows             = grid_meta.rows,
+        enabled_override = enabled_override,
+        revealed_all     = saved_revealed,
+        grids            = saved_grids,
+    }
+end
+
+function load_state(st)
+    initialized      = false
+    current_level    = nil
+    enabled_override = nil
+    grids            = {}
+    revealed_all     = {}
+
+    if type(st) ~= "table" or type(st.fog) ~= "table" then
+        local active_lvl = get_active_level_name()
+        if active_lvl then
+            init_level(active_lvl)
+        end
+        return
+    end
+
+    local data = st.fog
+    if data.enabled_override ~= nil then
+        enabled_override = (data.enabled_override == true)
+    end
+
+    local min_x = tonumber(data.min_x) or DEFAULT_BOUND_MIN
+    local min_z = tonumber(data.min_z) or DEFAULT_BOUND_MIN
+    local max_x = tonumber(data.max_x) or DEFAULT_BOUND_MAX
+    local max_z = tonumber(data.max_z) or DEFAULT_BOUND_MAX
+    local csz   = tonumber(data.cell_size) or CELL_SIZE
+    local cols  = math_min(MAX_GRID_DIM, math_max(1, tonumber(data.cols) or 34))
+    local rows  = math_min(MAX_GRID_DIM, math_max(1, tonumber(data.rows) or 34))
+
+    current_level = data.level_name and tostring(data.level_name) or get_active_level_name()
+    grid_meta = {
+        min_x     = min_x,
+        min_z     = min_z,
+        max_x     = max_x,
+        max_z     = max_z,
+        cell_size = csz,
+        cols      = cols,
+        rows      = rows,
+    }
+    initialized = (data.initialized == true)
+
+    local total = cols * rows
+    if type(data.revealed_all) == "table" then
+        for fac, flag in pairs(data.revealed_all) do
+            local cf = normalize_faction(fac)
+            if cf and flag == true then
+                revealed_all[cf] = true
+            end
+        end
+    end
+
+    if type(data.grids) == "table" then
+        for fac, rle in pairs(data.grids) do
+            local cf = normalize_faction(fac)
+            if cf and type(rle) == "string" then
+                grids[cf] = decode_grid_rle(rle, total)
+            end
+        end
+    end
+
+    for fac, flag in pairs(revealed_all) do
+        if flag == true then
+            ensure_grid_for_faction(fac)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle Registration
+-- ---------------------------------------------------------------------------
+function on_game_start()
+    zftl_events.register("zftl_on_save_state", save_state)
+    zftl_events.register("zftl_on_load_state", load_state)
+    zftl_events.debug_log("fog", "Fog of War spatial grid module registered.")
+end

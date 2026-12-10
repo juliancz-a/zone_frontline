@@ -5,16 +5,16 @@
     (zero edits to vanilla modules.script).
 
     AoE2-Style Combat & Movement Responsiveness:
-      - `move`: Instant `clear_animations()` + `fast_set = true` locomotion,
+      - `move` / `retreat`: Instant `clear_animations()` + `fast_set = true` locomotion,
         strictly overriding combat/danger/alife until arrival, then holding.
       - `attack_target`: Immediately acquires target (`make_object_visible_somewhen`)
         and forces `on_enemy_eval` override (bypassing vanilla safe-zone / smart
         combat_ignore rules). If already in range & LOS, opens fire IMMEDIATELY
         instead of running onto the enemy; if out of range/LOS, closes in with
         weapon raised (`assault`) until in range and hands off to combat AI.
-      - `attack_move` / `hold`: Actively scans nearby hostiles on fast tick (55m)
-        and feeds target awareness so units immediately turn and engage flanking
-        mutants/bandits instead of standing idle or marching past threats.
+      - `attack_move` / `patrol` / `hold`: Actively scans nearby hostiles on fast tick
+        according to unit stance (`aggressive` 55m, `defensive` 38m + 20m leash,
+        `stand_ground` vertex hold, `passive` no auto-acquire).
       - Non-destructive `npc_shot_dispersion` callback tightens RTS aim accuracy
         (tunable in MCM).
 --]]
@@ -23,6 +23,9 @@ local level        = level
 local time_global  = time_global
 local state_mgr    = state_mgr
 local utils_obj    = utils_obj
+local vector       = vector
+local tonumber     = tonumber
+local tostring     = tostring
 local IsMonster    = IsMonster
 local IsStalker    = IsStalker
 local pairs        = pairs
@@ -31,16 +34,43 @@ evaid = 198401
 actid = 198401
 
 -- Active orders keyed by numeric npc_id (never stores userdata)
-local npc_orders = {}
+local npc_orders   = {}
+-- Idle stance anchors (for defensive / stand_ground when no active order exists)
+local idle_anchors = {}
 
+local INVALID_LVID         = 4294967295
 local ARRIVAL_DIST_SQR     = 2.25 * 2.25
 local COMBAT_RANGE_SQR     = 44.0 * 44.0   -- Max range to stop advancing and shoot target
 local CLOSE_ENGAGE_SQR     = 14.0 * 14.0   -- Close range: always yield to combat even if sight flickers
-local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for attack_move / hold
+local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for aggressive stance
+local DEFENSIVE_SCAN_SQR   = 38.0 * 38.0   -- Auto-acquire radius for defensive stance
+local DEFENSIVE_LEASH_SQR  = 20.0 * 20.0   -- Max drift from anchor in defensive stance
 local EVAL_FORCE_RANGE_SQR = 75.0 * 75.0   -- Distance within which RTS units bypass vanilla safe-zone ignore
 local REPATH_INTERVAL_MS   = 350
 
 local FAST_SET_EXTRA = { fast_set = true }
+
+local function get_stance(npc_id)
+    if zftl_units and zftl_units.get_unit_stance then
+        return zftl_units.get_unit_stance(npc_id) or "aggressive"
+    end
+    return "aggressive"
+end
+
+local function ensure_idle_anchor(npc, id)
+    local anchor = idle_anchors[id]
+    if anchor and anchor.lvid and anchor.lvid < INVALID_LVID and anchor.pos then
+        return anchor
+    end
+    local lvid = npc:level_vertex_id()
+    local pos  = npc:position()
+    if lvid and lvid < INVALID_LVID and pos then
+        anchor = { lvid = lvid, pos = vector():set(pos) }
+        idle_anchors[id] = anchor
+        return anchor
+    end
+    return nil
+end
 
 -- ---------------------------------------------------------------------------
 -- Combat & Target Awareness Helpers
@@ -87,12 +117,17 @@ local function spot_enemy(npc, target)
     end)
 end
 
-local function pick_move_state(mode, dist_sqr)
-    if mode == "move" then
+local function pick_move_state(mode, dist_sqr, stance)
+    if mode == "retreat" then
+        return "sprint"
+    elseif mode == "move" then
         return (dist_sqr > 9.0) and "sprint" or "assault"
-    elseif mode == "attack_move" or mode == "attack_target" then
+    elseif mode == "attack_move" or mode == "attack_target" or mode == "patrol" then
         return (dist_sqr > 49.0) and "rush" or "assault"
     elseif mode == "hold" then
+        if stance == "defensive" and dist_sqr > DEFENSIVE_LEASH_SQR then
+            return "rush"
+        end
         return "patrol"
     end
     return "rush"
@@ -104,6 +139,8 @@ end
 local function kick_npc_immediately(npc, ord)
     if not (npc and npc:alive() and ord) then return end
     if IsWounded(npc) then return end
+
+    local stance = get_stance(npc:id())
 
     -- Always break campfire / sitting / idle animations immediately
     pcall(function()
@@ -127,11 +164,15 @@ local function kick_npc_immediately(npc, ord)
         end
     end
 
-    -- ATTACK-MOVE: if an enemy is already right here, engage immediately instead of running!
-    if ord.mode == "attack_move" then
+    -- ATTACK-MOVE / PATROL: if an enemy is already right here (and not passive), engage immediately!
+    if (ord.mode == "attack_move" or ord.mode == "patrol") and stance ~= "passive" then
+        local scan_r2 = (stance == "defensive") and DEFENSIVE_SCAN_SQR or COMBAT_RANGE_SQR
+        if scan_r2 > COMBAT_RANGE_SQR then
+            scan_r2 = COMBAT_RANGE_SQR
+        end
         local be = npc:best_enemy()
         if not (be and be:alive()) then
-            be = find_nearest_hostile(npc, COMBAT_RANGE_SQR)
+            be = find_nearest_hostile(npc, scan_r2)
             if be then spot_enemy(npc, be) end
         end
         if be and be:alive() and is_ready_to_shoot_target(npc, be) then
@@ -149,17 +190,17 @@ local function kick_npc_immediately(npc, ord)
 
     -- Start locomotion immediately on the click frame
     local dest_lvid = ord.target_lvid
-    if dest_lvid and dest_lvid < 4294967295 then
+    if dest_lvid and dest_lvid < INVALID_LVID then
         npc:set_desired_position()
         npc:set_desired_direction()
         npc:set_path_type(game_object.level_path)
         local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, dest_lvid, "zftl_order")
-        if resolved and resolved < 4294967295 then
+        if resolved and resolved < INVALID_LVID then
             ord.target_lvid = resolved
             ord.target_pos  = level.vertex_position(resolved)
         end
         local dist_sqr = ord.target_pos and npc:position():distance_to_sqr(ord.target_pos) or 100.0
-        state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr), nil, nil, nil, FAST_SET_EXTRA)
+        state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr, stance), nil, nil, nil, FAST_SET_EXTRA)
     end
 end
 
@@ -169,6 +210,7 @@ end
 function set_npc_order(npc_id, order)
     if not npc_id then return end
     npc_orders[npc_id] = order
+    idle_anchors[npc_id] = nil
 
     if order then
         order.needs_kick = true
@@ -185,10 +227,12 @@ end
 
 function clear_npc_order(npc_id)
     npc_orders[npc_id] = nil
+    idle_anchors[npc_id] = nil
 end
 
 function clear_all_orders()
     npc_orders = {}
+    idle_anchors = {}
 end
 
 function save_state(st)
@@ -197,7 +241,7 @@ function save_state(st)
     for id, ord in pairs(npc_orders) do
         local nid = tonumber(id)
         if nid and type(ord) == "table" and ord.mode then
-            saved[tostring(nid)] = {
+            local rec = {
                 mode        = tostring(ord.mode),
                 target_lvid = tonumber(ord.target_lvid),
                 target_id   = tonumber(ord.target_id),
@@ -205,6 +249,22 @@ function save_state(st)
                 ty          = ord.target_pos and ord.target_pos.y or nil,
                 tz          = ord.target_pos and ord.target_pos.z or nil,
             }
+            if ord.patrol_a and ord.patrol_a.lvid and ord.patrol_a.pos then
+                rec.pa_lvid = tonumber(ord.patrol_a.lvid)
+                rec.pa_x    = ord.patrol_a.pos.x
+                rec.pa_y    = ord.patrol_a.pos.y
+                rec.pa_z    = ord.patrol_a.pos.z
+            end
+            if ord.patrol_b and ord.patrol_b.lvid and ord.patrol_b.pos then
+                rec.pb_lvid = tonumber(ord.patrol_b.lvid)
+                rec.pb_x    = ord.patrol_b.pos.x
+                rec.pb_y    = ord.patrol_b.pos.y
+                rec.pb_z    = ord.patrol_b.pos.z
+            end
+            if ord.patrol_leg then
+                rec.patrol_leg = tostring(ord.patrol_leg)
+            end
+            saved[tostring(nid)] = rec
         end
     end
     st.orders = saved
@@ -212,40 +272,96 @@ end
 
 function load_state(st)
     npc_orders = {}
+    idle_anchors = {}
     if type(st) ~= "table" or type(st.orders) ~= "table" then return end
     for k, ord in pairs(st.orders) do
         local nid = tonumber(k)
         if nid and type(ord) == "table" and ord.mode then
             local tpos = (ord.tx and ord.ty and ord.tz) and vector():set(ord.tx, ord.ty, ord.tz) or nil
-            npc_orders[nid] = {
+            local restored = {
                 mode        = ord.mode,
                 target_lvid = tonumber(ord.target_lvid),
                 target_id   = tonumber(ord.target_id),
                 target_pos  = tpos,
+                patrol_leg  = ord.patrol_leg and tostring(ord.patrol_leg) or nil,
                 needs_kick  = true,
             }
+            if ord.pa_lvid and ord.pa_x and ord.pa_y and ord.pa_z then
+                restored.patrol_a = {
+                    lvid = tonumber(ord.pa_lvid),
+                    pos  = vector():set(ord.pa_x, ord.pa_y, ord.pa_z),
+                }
+            end
+            if ord.pb_lvid and ord.pb_x and ord.pb_y and ord.pb_z then
+                restored.patrol_b = {
+                    lvid = tonumber(ord.pb_lvid),
+                    pos  = vector():set(ord.pb_x, ord.pb_y, ord.pb_z),
+                }
+            end
+            npc_orders[nid] = restored
         end
     end
 end
 
 -- Periodic awareness tick (10 Hz from zftl_core): ensures RTS units actively
--- notice flanking dogs/bandits and stay locked onto clicked attack targets.
+-- notice flanking dogs/bandits according to stance and complete queued attack_targets.
 function on_fast_tick()
     for id, ord in pairs(npc_orders) do
         local npc = level.object_by_id(id)
         if not (npc and npc:alive()) then
             npc_orders[id] = nil
-        elseif ord.mode == "attack_target" and ord.target_id then
-            local target = level.object_by_id(ord.target_id)
+            idle_anchors[id] = nil
+        elseif ord.pending_done then
+            ord.pending_done = nil
+            zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "done")
+        elseif ord.mode == "attack_target" then
+            local target = ord.target_id and level.object_by_id(ord.target_id) or nil
             if target and target:alive() then
                 spot_enemy(npc, target)
+            else
+                local lvid = npc:level_vertex_id()
+                ord.mode        = "hold"
+                ord.target_id   = nil
+                ord.target_lvid = (lvid and lvid < INVALID_LVID) and lvid or ord.target_lvid
+                ord.target_pos  = vector():set(npc:position())
+                ord.arrived     = true
+                zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "done")
             end
-        elseif ord.mode == "attack_move" or ord.mode == "hold" then
-            local be = npc:best_enemy()
-            if not (be and be:alive()) then
-                local hostile = find_nearest_hostile(npc, SCAN_RADIUS_SQR)
-                if hostile then
-                    spot_enemy(npc, hostile)
+        elseif ord.mode == "attack_move" or ord.mode == "patrol" or ord.mode == "hold" then
+            local stance = get_stance(id)
+            if stance ~= "passive" then
+                local be = npc:best_enemy()
+                if not (be and be:alive()) then
+                    local scan_r2 = (stance == "defensive") and DEFENSIVE_SCAN_SQR or SCAN_RADIUS_SQR
+                    local hostile = find_nearest_hostile(npc, scan_r2)
+                    if hostile then
+                        spot_enemy(npc, hostile)
+                    end
+                end
+            end
+        end
+    end
+
+    for id, _ in pairs(idle_anchors) do
+        if npc_orders[id] then
+            idle_anchors[id] = nil
+        else
+            local npc = level.object_by_id(id)
+            if not (npc and npc:alive()) then
+                idle_anchors[id] = nil
+            else
+                local stance = get_stance(id)
+                if stance == "defensive" or stance == "stand_ground" then
+                    local be = npc:best_enemy()
+                    if not (be and be:alive()) then
+                        local scan_r2 = (stance == "defensive") and DEFENSIVE_SCAN_SQR or SCAN_RADIUS_SQR
+                        local hostile = find_nearest_hostile(npc, scan_r2)
+                        if hostile then
+                            spot_enemy(npc, hostile)
+                        end
+                    end
+                else
+                    idle_anchors[id] = nil
                 end
             end
         end
@@ -269,35 +385,76 @@ function eva_zftl_order:evaluate()
 
     local id = npc:id()
     local ord = npc_orders[id]
+    local stance = get_stance(id)
+
+    -- Idle stance enforcement when no explicit order exists
     if not ord then
+        if zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(npc) then
+            if stance == "defensive" then
+                local anchor = ensure_idle_anchor(npc, id)
+                if anchor then
+                    local be = npc:best_enemy()
+                    if be and be:alive() then
+                        local drifted = npc:position():distance_to_sqr(anchor.pos) > DEFENSIVE_LEASH_SQR
+                        if drifted and (not is_ready_to_shoot_target(npc, be))
+                            and npc:position():distance_to_sqr(be:position()) > DEFENSIVE_SCAN_SQR then
+                            return true
+                        end
+                        return false
+                    end
+                    return npc:position():distance_to_sqr(anchor.pos) > DEFENSIVE_LEASH_SQR
+                end
+            elseif stance == "stand_ground" then
+                ensure_idle_anchor(npc, id)
+                local be = npc:best_enemy()
+                if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+                    return false
+                end
+                return true
+            end
+        end
+        idle_anchors[id] = nil
         return false
     end
 
     local mode = ord.mode
 
-    -- Strict Move: overrides combat/danger/alife until arrived
-    if mode == "move" then
+    -- Strict Move / Retreat: overrides combat/danger/alife until arrived
+    if mode == "move" or mode == "retreat" then
         return true
     end
 
-    -- Attack-Move: yield immediately to native combat whenever an enemy is engaged
-    if mode == "attack_move" then
+    -- Attack-Move / Patrol: yield to combat according to unit stance
+    if mode == "attack_move" or mode == "patrol" then
+        if stance == "passive" then
+            return true
+        end
         local be = npc:best_enemy()
         if be and be:alive() then
+            if stance == "stand_ground" then
+                return not is_ready_to_shoot_target(npc, be)
+            elseif stance == "defensive" then
+                if is_ready_to_shoot_target(npc, be) then
+                    return false
+                end
+                return npc:position():distance_to_sqr(be:position()) > DEFENSIVE_SCAN_SQR
+            end
             return false
         end
         return true
     end
 
-    -- Attack-Target: yield immediately to combat AI once in range & LOS (or combat locked),
+    -- Attack-Target: yield immediately to combat AI once in range & LOS,
     -- otherwise return true to close distance with weapon raised!
     if mode == "attack_target" then
         local target = ord.target_id and level.object_by_id(ord.target_id) or nil
         if not (target and target:alive()) then
-            ord.mode        = "hold"
-            ord.target_id   = nil
-            ord.target_lvid = npc:level_vertex_id()
-            ord.target_pos  = vector():set(npc:position())
+            local lvid = npc:level_vertex_id()
+            ord.mode         = "hold"
+            ord.target_id    = nil
+            ord.target_lvid  = (lvid and lvid < INVALID_LVID) and lvid or ord.target_lvid
+            ord.target_pos   = vector():set(npc:position())
+            ord.pending_done = true
             return false
         end
 
@@ -305,16 +462,38 @@ function eva_zftl_order:evaluate()
             return false
         end
 
-        local be = npc:best_enemy()
-        if be and be:alive() and is_ready_to_shoot_target(npc, be) then
-            return false
+        if stance ~= "passive" then
+            local be = npc:best_enemy()
+            if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+                return false
+            end
         end
         return true
     end
 
-    -- Hold Position: yield to combat whenever enemies exist, else guard assigned spot
+    -- Hold Position: respect stance (passive ignores combat, stand_ground only shoots in range/LOS,
+    -- defensive returns to target_lvid when combat ends or drifted beyond 20m leash)
     if mode == "hold" then
+        if stance == "passive" then
+            return true
+        end
         local be = npc:best_enemy()
+        if stance == "stand_ground" then
+            if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+                return false
+            end
+            return true
+        elseif stance == "defensive" then
+            if be and be:alive() then
+                local drifted = ord.target_pos and (npc:position():distance_to_sqr(ord.target_pos) > DEFENSIVE_LEASH_SQR)
+                if drifted and (not is_ready_to_shoot_target(npc, be))
+                    and npc:position():distance_to_sqr(be:position()) > DEFENSIVE_SCAN_SQR then
+                    return true
+                end
+                return false
+            end
+            return true
+        end
         if be and be:alive() then
             return false
         end
@@ -354,9 +533,36 @@ function act_zftl_order:execute()
     local npc = self.object
     local id  = npc:id()
     local ord = npc_orders[id]
-    if not ord then return end
-
+    local stance = get_stance(id)
     local tg = time_global()
+
+    -- Fallback for idle defensive / stand_ground anchor maintenance
+    if not ord then
+        local anchor = idle_anchors[id]
+        if not (anchor and anchor.lvid and anchor.lvid < INVALID_LVID) then
+            return
+        end
+        local cur_pos = npc:position()
+        local dist_sqr = anchor.pos and cur_pos:distance_to_sqr(anchor.pos) or 0
+        local at_dest = (npc:level_vertex_id() == anchor.lvid) or (dist_sqr <= ARRIVAL_DIST_SQR)
+        if at_dest then
+            state_mgr.set_state(npc, "guard")
+            return
+        end
+        if npc:path_type() ~= game_object.level_path then
+            npc:set_path_type(game_object.level_path)
+        end
+        state_mgr.set_state(npc, pick_move_state("hold", dist_sqr, stance))
+        if tg >= (self.next_repath_tg or 0) then
+            self.next_repath_tg = tg + REPATH_INTERVAL_MS
+            local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, anchor.lvid, "zftl_order")
+            if resolved and resolved < INVALID_LVID then
+                anchor.lvid = resolved
+                anchor.pos  = level.vertex_position(resolved)
+            end
+        end
+        return
+    end
 
     if ord.needs_kick then
         kick_npc_immediately(npc, ord)
@@ -385,7 +591,7 @@ function act_zftl_order:execute()
 
     local dest_lvid = ord.target_lvid
     local dest_pos  = ord.target_pos
-    if not (dest_lvid and dest_lvid < 4294967295) then
+    if not (dest_lvid and dest_lvid < INVALID_LVID) then
         clear_npc_order(id)
         return
     end
@@ -400,10 +606,28 @@ function act_zftl_order:execute()
     local at_dest = (npc:level_vertex_id() == dest_lvid) or (dist_sqr <= ARRIVAL_DIST_SQR)
 
     if at_dest then
-        if ord.mode == "move" or ord.mode == "attack_move" then
+        if ord.mode == "patrol" then
+            if ord.patrol_a and ord.patrol_b then
+                if ord.patrol_leg == "B" then
+                    ord.patrol_leg  = "A"
+                    ord.target_lvid = ord.patrol_a.lvid
+                    ord.target_pos  = vector():set(ord.patrol_a.pos)
+                else
+                    ord.patrol_leg  = "B"
+                    ord.target_lvid = ord.patrol_b.lvid
+                    ord.target_pos  = vector():set(ord.patrol_b.pos)
+                end
+                ord.needs_kick = true
+                self.next_repath_tg = tg + REPATH_INTERVAL_MS
+            end
+            return
+        elseif ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "retreat" then
             ord.mode = "hold"
             ord.arrived = true
             zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "done")
+            if npc_orders[id] ~= ord then
+                return
+            end
         end
         state_mgr.set_state(npc, "guard")
         return
@@ -413,7 +637,7 @@ function act_zftl_order:execute()
         npc:set_path_type(game_object.level_path)
     end
 
-    local move_st = pick_move_state(ord.mode, dist_sqr)
+    local move_st = pick_move_state(ord.mode, dist_sqr, stance)
     if look_target then
         state_mgr.set_state(npc, move_st, nil, nil, { look_object = look_target })
     else
@@ -423,7 +647,7 @@ function act_zftl_order:execute()
     if tg >= (self.next_repath_tg or 0) then
         self.next_repath_tg = tg + REPATH_INTERVAL_MS
         local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, dest_lvid, "zftl_order")
-        if resolved and resolved < 4294967295 then
+        if resolved and resolved < INVALID_LVID then
             ord.target_lvid = resolved
             ord.target_pos  = level.vertex_position(resolved)
         end
@@ -451,9 +675,14 @@ local function on_enemy_eval(obj, enemy, flags)
 
     local id = obj:id()
     local ord = npc_orders[id]
+    local is_cmd = zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(obj)
 
-    -- Strict Move order: do not force enemy eval override (keep sprinting)
-    if ord and ord.mode == "move" then
+    -- Strict Move / Retreat order: do not force enemy eval override (keep sprinting)
+    if ord and (ord.mode == "move" or ord.mode == "retreat") then
+        if is_cmd and get_stance(id) == "passive" then
+            flags.override = true
+            flags.result   = false
+        end
         return
     end
 
@@ -465,10 +694,17 @@ local function on_enemy_eval(obj, enemy, flags)
         return
     end
 
+    -- Passive stance: refuse combat unless given an explicit attack_target
+    if is_cmd and get_stance(id) == "passive" then
+        flags.override = true
+        flags.result   = false
+        return
+    end
+
     -- Friendly RTS unit vs nearby hostile (or hostile vs nearby friendly in RTS):
     -- bypass vanilla base safe-zone ignore so RTS skirmishes fight immediately!
     if zftl_units and obj:position():distance_to_sqr(enemy:position()) <= EVAL_FORCE_RANGE_SQR then
-        if zftl_units.is_commandable_npc(obj) and zftl_units.is_hostile_entity(enemy) then
+        if is_cmd and zftl_units.is_hostile_entity(enemy) then
             flags.override = true
             flags.result   = true
             return

@@ -225,5 +225,20 @@
 	<string id="st_zftl_panel_diplo">
 		<text>FACTION DIPLOMACY</text>
 	</string>
+	<string id="st_zftl_cmd_patrol">
+		<text>Pat [P]</text>
+	</string>
+	<string id="st_zftl_cmd_retreat">
+		<text>Ret [R]</text>
+	</string>
+	<string id="st_zftl_cmd_stance">
+		<text>Stance</text>
+	</string>
+	<string id="st_zftl_minimap_hdr">
+		<text>TACTICAL MAP</text>
+	</string>
+	<string id="st_zftl_bottom_hint">
+		<text>LMB/Drag: Select (+Alt Solo, +Shift Queue) | RMB: Move/Attack | Z: Atk-Move | P: Patrol | R: Retreat | H: Hold | X: Stop | Ctrl+1..9 | Wheel: Zoom | Q/E/MMB: Orbit</text>
+	</string>
 </string_table>
 

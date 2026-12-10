@@ -2,13 +2,31 @@
     Zone Frontline — Dual-Mode Order Dispatcher (zftl_orders.script)
 
     Handles Move (strict AI-Mesh navigation with squad formation vertex spread),
-    Attack-Move (combat-handoff), Attack-Target, Hold Position, and Stop orders.
+    Attack-Move (combat-handoff), Attack-Target, Patrol (continuous A<->B loop),
+    Retreat (strict sprint to nearest safe HQ/zone), Hold Position, Stop,
+    Shift-Queued Orders, and Tactical Stances.
     Emits `zftl_on_before_order_issued` (mutable/cancellable) and `zftl_on_order_issued`.
 --]]
 
 local level        = level
 local time_global  = time_global
 local math_max     = math.max
+local vector       = vector
+local pairs        = pairs
+local tonumber     = tonumber
+local tostring     = tostring
+local table_remove = table.remove
+
+local STANCE_CYCLE = { "aggressive", "defensive", "stand_ground", "passive" }
+local STANCE_SET = {
+    aggressive   = true,
+    defensive    = true,
+    stand_ground = true,
+    passive      = true,
+}
+
+-- Queued follow-up orders keyed by numeric npc_id (never stores userdata)
+local order_queues = {}
 
 -- ---------------------------------------------------------------------------
 -- Squad Formation Vertex Spread via verified `level.get_nearby_vertices(pos, r)`
@@ -76,10 +94,136 @@ local function compute_formation_vertices(center_lvid, center_pos, count)
 end
 
 -- ---------------------------------------------------------------------------
+-- Order Construction & Queue Serialization Helpers
+-- ---------------------------------------------------------------------------
+local function resolve_npc_lvid_pos(npc, fallback_lvid, fallback_pos)
+    if npc and npc:alive() then
+        local pos = npc:position()
+        local lvid = npc:level_vertex_id()
+        if zftl_raycast.is_valid_lvid(lvid) and pos then
+            return lvid, vector():set(pos)
+        end
+        if pos and zftl_raycast.find_nearest_lvid then
+            local nlvid, npos = zftl_raycast.find_nearest_lvid(pos, 8.0)
+            if zftl_raycast.is_valid_lvid(nlvid) then
+                return nlvid, vector():set(npos or pos)
+            end
+        end
+    end
+    local fpos = fallback_pos and vector():set(fallback_pos) or level.vertex_position(fallback_lvid)
+    return fallback_lvid, fpos
+end
+
+local function build_unit_order(id, mode, slot, target_id, tg)
+    local ord = {
+        mode        = mode,
+        target_lvid = slot.lvid,
+        target_pos  = vector():set(slot.pos),
+        target_id   = target_id,
+        issued_tg   = tg,
+    }
+    if mode == "patrol" then
+        local npc = level.object_by_id(id)
+        local orig_lvid, orig_pos = resolve_npc_lvid_pos(npc, slot.lvid, slot.pos)
+        ord.patrol_a   = { lvid = orig_lvid, pos = orig_pos }
+        ord.patrol_b   = { lvid = slot.lvid, pos = vector():set(slot.pos) }
+        ord.patrol_leg = "B"
+    end
+    return ord
+end
+
+local function serialize_order_entry(ord)
+    if type(ord) ~= "table" or not ord.mode then return nil end
+    local rec = {
+        mode        = tostring(ord.mode),
+        target_lvid = tonumber(ord.target_lvid),
+        target_id   = tonumber(ord.target_id),
+        tx          = ord.target_pos and ord.target_pos.x or nil,
+        ty          = ord.target_pos and ord.target_pos.y or nil,
+        tz          = ord.target_pos and ord.target_pos.z or nil,
+    }
+    if ord.patrol_a and ord.patrol_a.lvid and ord.patrol_a.pos then
+        rec.pa_lvid = tonumber(ord.patrol_a.lvid)
+        rec.pa_x    = ord.patrol_a.pos.x
+        rec.pa_y    = ord.patrol_a.pos.y
+        rec.pa_z    = ord.patrol_a.pos.z
+    end
+    if ord.patrol_b and ord.patrol_b.lvid and ord.patrol_b.pos then
+        rec.pb_lvid = tonumber(ord.patrol_b.lvid)
+        rec.pb_x    = ord.patrol_b.pos.x
+        rec.pb_y    = ord.patrol_b.pos.y
+        rec.pb_z    = ord.patrol_b.pos.z
+    end
+    if ord.patrol_leg then
+        rec.patrol_leg = tostring(ord.patrol_leg)
+    end
+    return rec
+end
+
+local function deserialize_order_entry(raw)
+    if type(raw) ~= "table" or not raw.mode then return nil end
+    local tpos = (raw.tx and raw.ty and raw.tz) and vector():set(raw.tx, raw.ty, raw.tz) or nil
+    local ord = {
+        mode        = tostring(raw.mode),
+        target_lvid = tonumber(raw.target_lvid),
+        target_id   = tonumber(raw.target_id),
+        target_pos  = tpos,
+        patrol_leg  = raw.patrol_leg and tostring(raw.patrol_leg) or nil,
+    }
+    if raw.pa_lvid and raw.pa_x and raw.pa_y and raw.pa_z then
+        ord.patrol_a = {
+            lvid = tonumber(raw.pa_lvid),
+            pos  = vector():set(raw.pa_x, raw.pa_y, raw.pa_z),
+        }
+    end
+    if raw.pb_lvid and raw.pb_x and raw.pb_y and raw.pb_z then
+        ord.patrol_b = {
+            lvid = tonumber(raw.pb_lvid),
+            pos  = vector():set(raw.pb_x, raw.pb_y, raw.pb_z),
+        }
+    end
+    return ord
+end
+
+local function to_vector(p)
+    if not p then return nil end
+    if type(p) == "table" then
+        if p.x and p.y and p.z then
+            return vector():set(p.x, p.y, p.z)
+        end
+        return nil
+    end
+    return vector():set(p)
+end
+
+local function snap_to_valid_lvid_pos(pos, cand_lvid, radius)
+    if zftl_raycast.is_valid_lvid(cand_lvid) then
+        local vpos = pos or level.vertex_position(cand_lvid)
+        if vpos then
+            return cand_lvid, vector():set(vpos)
+        end
+    end
+    if pos and zftl_raycast.find_nearest_lvid then
+        local nlvid, npos = zftl_raycast.find_nearest_lvid(pos, radius or 16.0)
+        if zftl_raycast.is_valid_lvid(nlvid) then
+            return nlvid, vector():set(npos or level.vertex_position(nlvid) or pos)
+        end
+    end
+    if pos and level.vertex_id then
+        local dlvid = level.vertex_id(pos)
+        if zftl_raycast.is_valid_lvid(dlvid) then
+            return dlvid, vector():set(level.vertex_position(dlvid) or pos)
+        end
+    end
+    return nil, nil
+end
+
+-- ---------------------------------------------------------------------------
 -- Core Order Dispatch
 -- ---------------------------------------------------------------------------
-function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
+function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, opts)
     if not unit_ids or #unit_ids == 0 then return false end
+    opts = opts or {}
 
     local ctx = {
         unit_ids  = unit_ids,
@@ -87,6 +231,8 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
         dest_lvid = dest_lvid,
         dest_pos  = dest_pos,
         target_id = target_id,
+        opts      = opts,
+        queue     = (opts.queue == true),
         cancel    = false,
     }
     zftl_events.emit("zftl_on_before_order_issued", ctx)
@@ -96,7 +242,9 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
 
     if ctx.mode == "stop" then
         for i = 1, #ctx.unit_ids do
-            zftl_ai_scheme.clear_npc_order(ctx.unit_ids[i])
+            local id = ctx.unit_ids[i]
+            order_queues[id] = nil
+            zftl_ai_scheme.clear_npc_order(id)
         end
         zftl_events.emit("zftl_on_order_issued", ctx)
         zftl_events.debug_log("orders", "Issued STOP to %d units.", #ctx.unit_ids)
@@ -106,14 +254,18 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
     if ctx.mode == "hold" then
         for i = 1, #ctx.unit_ids do
             local id = ctx.unit_ids[i]
+            order_queues[id] = nil
             local npc = level.object_by_id(id)
             if npc and npc:alive() then
-                zftl_ai_scheme.set_npc_order(id, {
-                    mode        = "hold",
-                    target_lvid = npc:level_vertex_id(),
-                    target_pos  = vector():set(npc:position()),
-                    issued_tg   = tg,
-                })
+                local lvid, pos = resolve_npc_lvid_pos(npc, nil, nil)
+                if zftl_raycast.is_valid_lvid(lvid) then
+                    zftl_ai_scheme.set_npc_order(id, {
+                        mode        = "hold",
+                        target_lvid = lvid,
+                        target_pos  = pos,
+                        issued_tg   = tg,
+                    })
+                end
             end
         end
         zftl_events.emit("zftl_on_order_issued", ctx)
@@ -128,22 +280,36 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
 
     local anchor_pos = ctx.dest_pos or level.vertex_position(ctx.dest_lvid)
     local slots = compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids)
+    local want_queue = (ctx.queue == true or (ctx.opts and ctx.opts.queue == true))
+        and (ctx.mode ~= "retreat")
+
+    local queued_cnt = 0
+    local issued_cnt = 0
 
     for i = 1, #ctx.unit_ids do
         local id = ctx.unit_ids[i]
         local slot = slots[i]
-        zftl_ai_scheme.set_npc_order(id, {
-            mode        = ctx.mode,
-            target_lvid = slot.lvid,
-            target_pos  = vector():set(slot.pos),
-            target_id   = ctx.target_id,
-            issued_tg   = tg,
-        })
+        local ord = build_unit_order(id, ctx.mode, slot, ctx.target_id, tg)
+
+        local cur_ord = zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(id) or nil
+        if want_queue and cur_ord and cur_ord.mode and cur_ord.mode ~= "hold" then
+            local q = order_queues[id]
+            if not q then
+                q = {}
+                order_queues[id] = q
+            end
+            q[#q + 1] = ord
+            queued_cnt = queued_cnt + 1
+        else
+            order_queues[id] = nil
+            zftl_ai_scheme.set_npc_order(id, ord)
+            issued_cnt = issued_cnt + 1
+        end
     end
 
     zftl_events.emit("zftl_on_order_issued", ctx)
-    zftl_events.debug_log("orders", "Issued %s to %d units -> lvid=%d.",
-        string.upper(ctx.mode), #ctx.unit_ids, ctx.dest_lvid)
+    zftl_events.debug_log("orders", "Issued %s (immediate=%d, queued=%d) -> lvid=%d.",
+        string.upper(ctx.mode), issued_cnt, queued_cnt, ctx.dest_lvid)
     return true
 end
 
@@ -160,12 +326,19 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
         return false
     end
 
+    local opts = {
+        queue = (mods and mods.shift == true) or false,
+    }
+
     -- Check if player right-clicked a hostile NPC/mutant (direct hit or 2D badge)
+    -- Skip enemy hijack when Patrol mode is explicitly armed so Patrol clicks set waypoints cleanly.
     local enemy_id = nil
-    if hit and hit.obj and zftl_units.is_hostile_entity(hit.obj) then
-        enemy_id = hit.obj:id()
-    elseif ui_x and ui_y and zftl_selection and zftl_selection.find_unit_near_cursor then
-        enemy_id = zftl_selection.find_unit_near_cursor(ui_x, ui_y, false)
+    if explicit_mode ~= "patrol" then
+        if hit and hit.obj and zftl_units.is_hostile_entity(hit.obj) then
+            enemy_id = hit.obj:id()
+        elseif ui_x and ui_y and zftl_selection and zftl_selection.find_unit_near_cursor then
+            enemy_id = zftl_selection.find_unit_near_cursor(ui_x, ui_y, false)
+        end
     end
 
     if enemy_id then
@@ -194,7 +367,7 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
                 end
             end
             if #combat_ids > 0 then
-                return issue_order(combat_ids, "attack_target", elvid, epos, enemy_id)
+                return issue_order(combat_ids, "attack_target", elvid, epos, enemy_id, opts)
             end
             return assigned_bounty
         end
@@ -263,7 +436,7 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
                         zftl_input.trigger_ping(click_pos, "move")
                     end
                     if #other_ids > 0 then
-                        issue_order(other_ids, "move", hit.lvid, click_pos, nil)
+                        issue_order(other_ids, "move", hit.lvid, click_pos, nil, opts)
                     end
                     return true
                 end
@@ -271,13 +444,13 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
         end
     end
 
-    -- Terrain order: Move (default) or Attack-Move
+    -- Terrain order: Move (default), Attack-Move, or Patrol
     local mode = explicit_mode or "move"
-    local ping_mode = (mode == "attack_move") and "attack" or "move"
+    local ping_mode = (mode == "attack_move" or mode == "patrol") and "attack" or "move"
     if zftl_input and zftl_input.trigger_ping then
         zftl_input.trigger_ping(hit.snapped_pos or hit.pos, ping_mode)
     end
-    return issue_order(selected, mode, hit.lvid, hit.snapped_pos or hit.pos, nil)
+    return issue_order(selected, mode, hit.lvid, hit.snapped_pos or hit.pos, nil, opts)
 end
 
 function issue_hold_selected()
@@ -290,5 +463,244 @@ function issue_stop_selected()
     local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
     if #selected == 0 then return false end
     return issue_order(selected, "stop", nil, nil, nil)
+end
+
+function issue_retreat_selected()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then return false end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+
+    local ref_pos = nil
+    for i = 1, #selected do
+        local npc = level.object_by_id(selected[i])
+        if npc and npc:alive() then
+            ref_pos = npc:position()
+            break
+        end
+    end
+    if not ref_pos then
+        ref_pos = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
+            or (db.actor and db.actor:position())
+    end
+
+    local dest_lvid, dest_pos = nil, nil
+
+    -- 1. Nearest friendly dropoff (HQ, trader_post, supply_crate, or owned territory zone)
+    if zftl_territory and zftl_territory.get_nearest_dropoff then
+        local drop = zftl_territory.get_nearest_dropoff(p_fac, ref_pos)
+        if drop then
+            local dpos = to_vector(drop.pos)
+            dest_lvid, dest_pos = snap_to_valid_lvid_pos(dpos, drop.lvid, 16.0)
+        end
+    end
+
+    -- 2. Faction HQ rally / position fallback
+    if not dest_lvid and zftl_building and zftl_building.get_hq then
+        local hq = zftl_building.get_hq(p_fac)
+        if hq then
+            local hpos = to_vector(hq.rally_pos or hq.pos)
+            dest_lvid, dest_pos = snap_to_valid_lvid_pos(hpos, hq.rally_lvid or hq.lvid, 16.0)
+        end
+    end
+
+    -- 3. Saved Commander Anchor origin fallback
+    if not dest_lvid and zftl_anchor and zftl_anchor.get_saved_origin then
+        local orig = to_vector(zftl_anchor.get_saved_origin())
+        if orig then
+            dest_lvid, dest_pos = snap_to_valid_lvid_pos(orig, nil, 24.0)
+        end
+    end
+
+    -- 4. Final actor position fallback
+    if not dest_lvid and db.actor then
+        dest_lvid, dest_pos = snap_to_valid_lvid_pos(db.actor:position(), db.actor:level_vertex_id(), 24.0)
+    end
+
+    if not zftl_raycast.is_valid_lvid(dest_lvid) then
+        zftl_events.debug_log("orders", "Retreat failed: no valid safe AI-Mesh vertex found.")
+        return false
+    end
+
+    if zftl_input and zftl_input.trigger_ping and dest_pos then
+        zftl_input.trigger_ping(dest_pos, "move")
+    end
+    return issue_order(selected, "retreat", dest_lvid, dest_pos, nil, { queue = false })
+end
+
+-- ---------------------------------------------------------------------------
+-- Tactical Stance Control
+-- ---------------------------------------------------------------------------
+function set_stance_selected(stance)
+    if not STANCE_SET[stance] then return false end
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then return false end
+
+    local tg = time_global()
+    for i = 1, #selected do
+        local id = selected[i]
+        if zftl_units and zftl_units.set_unit_stance then
+            zftl_units.set_unit_stance(id, stance)
+        end
+        local npc = level.object_by_id(id)
+        if npc and npc:alive() then
+            local cur_ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(id) or nil
+            local lvid, pos = resolve_npc_lvid_pos(npc, nil, nil)
+            if cur_ord and cur_ord.mode == "hold" then
+                if zftl_raycast.is_valid_lvid(lvid) then
+                    cur_ord.target_lvid = lvid
+                    cur_ord.target_pos  = pos
+                end
+            elseif (not cur_ord) and stance ~= "aggressive" and zftl_raycast.is_valid_lvid(lvid) then
+                if zftl_ai_scheme and zftl_ai_scheme.set_npc_order then
+                    zftl_ai_scheme.set_npc_order(id, {
+                        mode        = "hold",
+                        target_lvid = lvid,
+                        target_pos  = pos,
+                        issued_tg   = tg,
+                    })
+                end
+            end
+        end
+    end
+
+    zftl_events.debug_log("orders", "Set stance '%s' for %d units.", stance, #selected)
+    return true
+end
+
+function cycle_stance_selected()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then return nil end
+
+    local cur = (zftl_units and zftl_units.get_unit_stance and zftl_units.get_unit_stance(selected[1])) or "aggressive"
+    local next_stance = STANCE_CYCLE[1]
+    for i = 1, #STANCE_CYCLE do
+        if STANCE_CYCLE[i] == cur then
+            next_stance = STANCE_CYCLE[(i % #STANCE_CYCLE) + 1]
+            break
+        end
+    end
+
+    if set_stance_selected(next_stance) then
+        return next_stance
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Order Queue Queries, Completion Pop & Save/Load Persistence
+-- ---------------------------------------------------------------------------
+function get_order_queue(npc_id)
+    return order_queues[npc_id]
+end
+
+function clear_order_queue(npc_id)
+    if npc_id then
+        order_queues[npc_id] = nil
+    end
+end
+
+function clear_all_queues()
+    order_queues = {}
+end
+
+local function on_order_completed(ctx, reason)
+    if reason ~= "done" then return end
+    local npc_id = ctx and ctx.npc_id
+    if not npc_id then return end
+
+    local q = order_queues[npc_id]
+    if not q or #q == 0 then
+        order_queues[npc_id] = nil
+        return
+    end
+
+    local npc = level.object_by_id(npc_id)
+    if not (npc and npc:alive()) then
+        order_queues[npc_id] = nil
+        return
+    end
+
+    while #q > 0 do
+        local next_ord = table_remove(q, 1)
+        if next_ord and next_ord.mode then
+            local valid = true
+            if next_ord.mode == "attack_target" and next_ord.target_id then
+                local tgt = level.object_by_id(next_ord.target_id)
+                if not (tgt and tgt:alive()) then
+                    valid = false
+                end
+            end
+            if valid then
+                if #q == 0 then
+                    order_queues[npc_id] = nil
+                end
+                next_ord.issued_tg = time_global()
+                if zftl_ai_scheme and zftl_ai_scheme.set_npc_order then
+                    zftl_ai_scheme.set_npc_order(npc_id, next_ord)
+                end
+                return
+            end
+        end
+    end
+
+    order_queues[npc_id] = nil
+end
+
+function save_state(st)
+    if type(st) ~= "table" then return end
+    local saved = {}
+    for id, q in pairs(order_queues) do
+        local nid = tonumber(id)
+        if nid and type(q) == "table" and #q > 0 then
+            local arr = {}
+            for i = 1, #q do
+                local rec = serialize_order_entry(q[i])
+                if rec then
+                    arr[#arr + 1] = rec
+                end
+            end
+            if #arr > 0 then
+                saved[tostring(nid)] = arr
+            end
+        end
+    end
+    st.order_queues = saved
+end
+
+function load_state(st)
+    order_queues = {}
+    if type(st) ~= "table" or type(st.order_queues) ~= "table" then return end
+    for k, arr in pairs(st.order_queues) do
+        local nid = tonumber(k)
+        if nid and type(arr) == "table" then
+            local q = {}
+            for i = 1, #arr do
+                local ord = deserialize_order_entry(arr[i])
+                if ord then
+                    q[#q + 1] = ord
+                end
+            end
+            if #q > 0 then
+                order_queues[nid] = q
+            end
+        end
+    end
+end
+
+local function on_npc_death(npc)
+    if npc then order_queues[npc:id()] = nil end
+end
+
+local function on_npc_destroy(npc)
+    if npc then order_queues[npc:id()] = nil end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_order_completed", on_order_completed)
+    zftl_events.register("zftl_on_save_state", save_state)
+    zftl_events.register("zftl_on_load_state", load_state)
+    RegisterScriptCallback("npc_on_death_callback", on_npc_death)
+    RegisterScriptCallback("npc_on_net_destroy", on_npc_destroy)
 end
 

@@ -278,27 +278,73 @@
 		</card_hp_fill>
 	</sel_panel>
 
+	<!-- Interactive Tactical Minimap (above cmd_card) -->
+	<minimap_panel x="856" y="492" width="156" height="156" stretch="1">
+		<bg x="0" y="0" width="156" height="156" stretch="1">
+			<texture r="14" g="18" b="16" a="220">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<border x="6" y="18" width="144" height="132" stretch="1">
+			<texture r="32" g="42" b="36" a="210">ui_inGame2_white_rect</texture>
+		</border>
+		<hdr x="6" y="2" width="144" height="15" stretch="1">
+			<text r="205" g="190" b="125" font="letterica16" align="c" vert_align="c">TACTICAL MAP</text>
+		</hdr>
+		<fog_cell x="0" y="0" width="9" height="9" stretch="1">
+			<texture r="8" g="10" b="10" a="185">ui_inGame2_white_rect</texture>
+		</fog_cell>
+		<mm_zone x="0" y="0" width="8" height="8" stretch="1">
+			<texture r="180" g="180" b="180" a="220">ui_inGame2_white_rect</texture>
+		</mm_zone>
+		<mm_bldg x="0" y="0" width="5" height="5" stretch="1">
+			<texture r="145" g="220" b="240" a="235">ui_inGame2_white_rect</texture>
+		</mm_bldg>
+		<mm_unit x="0" y="0" width="3" height="3" stretch="1">
+			<texture r="95" g="245" b="130" a="245">ui_inGame2_white_rect</texture>
+		</mm_unit>
+		<mm_alert x="0" y="0" width="7" height="7" stretch="1">
+			<texture r="255" g="190" b="55" a="240">ui_inGame2_white_rect</texture>
+		</mm_alert>
+		<mm_cam_h x="0" y="0" width="10" height="1" stretch="1">
+			<texture r="245" g="235" b="140" a="235">ui_inGame2_white_rect</texture>
+		</mm_cam_h>
+		<mm_cam_v x="0" y="0" width="1" height="10" stretch="1">
+			<texture r="245" g="235" b="140" a="235">ui_inGame2_white_rect</texture>
+		</mm_cam_v>
+	</minimap_panel>
+
 	<!-- Streamlined Command Card (AoE2: RMB handles Move/Attack directly) -->
 	<cmd_card x="734" y="654" width="278" height="68" stretch="1">
 		<bg x="0" y="0" width="278" height="68" stretch="1">
 			<texture r="20" g="24" b="22" a="210">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<header x="10" y="4" width="258" height="18" stretch="1">
+		<header x="10" y="2" width="258" height="18" stretch="1">
 			<text r="215" g="185" b="110" font="letterica16" align="l" vert_align="c">COMMANDS  [Selected: 0]</text>
 		</header>
-		<btn_attack x="8" y="28" width="62" height="32" stretch="1">
+		<btn_attack x="8" y="22" width="62" height="20" stretch="1">
 			<text r="240" g="155" b="120" font="letterica16" align="c" vert_align="c">Atk [Z]</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_attack>
-		<btn_hold x="75" y="28" width="62" height="32" stretch="1">
+		<btn_hold x="75" y="22" width="62" height="20" stretch="1">
 			<text r="185" g="210" b="235" font="letterica16" align="c" vert_align="c">Hold [H]</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_hold>
-		<btn_spawn_ally x="142" y="28" width="62" height="32" stretch="1">
+		<btn_patrol x="142" y="22" width="62" height="20" stretch="1">
+			<text r="175" g="225" b="195" font="letterica16" align="c" vert_align="c">Pat [P]</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_patrol>
+		<btn_retreat x="209" y="22" width="62" height="20" stretch="1">
+			<text r="240" g="200" b="120" font="letterica16" align="c" vert_align="c">Ret [R]</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_retreat>
+		<btn_stance x="8" y="44" width="84" height="20" stretch="1">
+			<text r="210" g="215" b="230" font="letterica16" align="c" vert_align="c">Stance: AGG</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_stance>
+		<btn_spawn_ally x="97" y="44" width="84" height="20" stretch="1">
 			<text r="140" g="230" b="155" font="letterica16" align="c" vert_align="c">+Squad</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_spawn_ally>
-		<btn_spawn_enemy x="209" y="28" width="62" height="32" stretch="1">
+		<btn_spawn_enemy x="186" y="44" width="85" height="20" stretch="1">
 			<text r="240" g="120" b="115" font="letterica16" align="c" vert_align="c">+Enemy</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_spawn_enemy>
@@ -310,7 +356,7 @@
 			<texture r="20" g="24" b="22" a="185">ui_icons_PDA_tooltips</texture>
 		</bg>
 		<txt x="10" y="2" width="980" height="24" stretch="1">
-			<text r="180" g="185" b="180" font="letterica16" align="l" vert_align="c">LMB/Drag: Select (+Alt Solo, +Shift Add) | RMB: Move / Attack Target | Z: Atk-Move | H: Hold | X: Stop | Ctrl+1..9: Groups | Wheel: Zoom | Q/E/MMB: Orbit</text>
+			<text r="180" g="185" b="180" font="letterica16" align="l" vert_align="c">st_zftl_bottom_hint</text>
 		</txt>
 	</bottom_hint>
 

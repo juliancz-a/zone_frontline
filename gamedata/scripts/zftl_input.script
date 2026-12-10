@@ -29,7 +29,7 @@ local ping_world_pos   = nil
 local ping_color_mode  = "move" -- "move" | "attack"
 local ping_timer       = 0
 
--- Armed command targeting mode (nil | "move" | "attack_move")
+-- Armed command targeting mode (nil | "move" | "attack_move" | "patrol")
 local armed_command    = nil
 
 -- ---------------------------------------------------------------------------
@@ -239,6 +239,15 @@ function on_key_event(dik, is_pressed, is_over_hud)
         elseif dik == DIK_keys.DIK_Z then
             -- Z arms Attack-Move (keeps A free for WASD panning!)
             set_armed_command(armed_command == "attack_move" and nil or "attack_move")
+        elseif dik == DIK_keys.DIK_P then
+            -- P arms Patrol (click destination to patrol A <-> B)
+            set_armed_command(armed_command == "patrol" and nil or "patrol")
+        elseif dik == DIK_keys.DIK_R then
+            -- R issues immediate Retreat to nearest safe HQ / owned zone
+            set_armed_command(nil)
+            if zftl_orders and zftl_orders.issue_retreat_selected then
+                zftl_orders.issue_retreat_selected()
+            end
         elseif dik >= DIK_keys.DIK_1 and dik <= DIK_keys.DIK_9 then
             local slot = (dik - DIK_keys.DIK_1) + 1
             if zftl_selection then

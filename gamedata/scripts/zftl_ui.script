@@ -39,10 +39,16 @@ local MAX_TECH_BTNS    = 6
 local MAX_DIPLO_ROWS   = 6
 local MAX_ZONE_BANNERS = 8
 local MAX_BLDG_MARKERS = 12
+local MM_FOG_GRID      = 12
+local MAX_MM_ZONES     = 12
+local MAX_MM_BLDGS     = 16
+local MAX_MM_UNITS     = 48
+local MM_RECT          = { x = 862, y = 510, w = 144, h = 132 }
 
 -- Pre-computed ARGB colors
 local CLR_FRIEND_SEL   = GetARGB(245,  95, 255, 130)
 local CLR_FRIEND_IDLE  = GetARGB(190, 105, 195, 115)
+local CLR_FRIEND_OCCL  = GetARGB(245,  85, 235, 255)
 local CLR_HOSTILE      = GetARGB(225, 235,  70,  65)
 local CLR_HP_MED       = GetARGB(235, 235, 190,  65)
 local CLR_HP_LOW       = GetARGB(240, 235,  75,  65)
@@ -50,6 +56,26 @@ local CLR_PING_MOVE    = GetARGB(235, 245, 195,  65)
 local CLR_PING_ATTACK  = GetARGB(245, 245,  80,  65)
 local CLR_DMG_ENEMY    = GetARGB(255, 255,  95,  80)
 local CLR_DMG_FRIENDLY = GetARGB(255, 250, 195,  75)
+local CLR_FOG_UNEXP    = GetARGB(215,   6,   8,   8)
+local CLR_FOG_SHROUD   = GetARGB(115,  14,  18,  18)
+local CLR_MM_BLDG      = GetARGB(235, 145, 220, 240)
+
+local ROLE_SHORT = {
+    worker          = "WRK",
+    engineer        = "ENG",
+    food_hunter     = "FOD",
+    artifact_hunter = "ART",
+    bounty_hunter   = "BNT",
+    trader          = "TRD",
+    leader          = "LDR",
+}
+
+local STANCE_SHORT = {
+    aggressive   = "AGG",
+    defensive    = "DEF",
+    stand_ground = "STD",
+    passive      = "PAS",
+}
 
 -- Rank tier badge colors (Novice / Experienced / Veteran / Master)
 local RANK_COLORS = {
@@ -72,6 +98,12 @@ local cur_armed_cmd      = nil
 local dmg_entries  = {}
 local dmg_next_idx = 1
 local pre_hit_hp   = {} -- { [obj_id] = normalized 0..1 health before hit }
+
+-- Staggered camera-to-unit occlusion state + minimap combat alert ping
+local occluded_units = {} -- { [npc_id] = true }
+local occl_cursor    = 1
+local mm_alert_pos   = nil
+local mm_alert_until = 0
 
 -- ---------------------------------------------------------------------------
 -- True 0-100 HP Damage Popup Spawner
@@ -130,8 +162,14 @@ local function on_entity_hit(obj, amount, local_dir, who, bone_index)
         text        = "-" .. tostring(val),
         age         = 0.0,
         is_friendly = is_friendly,
+        entity_id   = id,
     }
     dmg_next_idx = (dmg_next_idx % MAX_DMG_POPUPS) + 1
+
+    if is_friendly then
+        mm_alert_pos   = { x = p.x, z = p.z }
+        mm_alert_until = time_global() + 4000
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -414,6 +452,52 @@ function ZFTL_HudWnd:InitControls()
     end
     self.sel_panel:Show(false)
 
+    -- Interactive Tactical Minimap (above cmd_card)
+    self.minimap_panel = xml:InitStatic("minimap_panel", self)
+    xml:InitStatic("minimap_panel:bg", self.minimap_panel)
+    xml:InitStatic("minimap_panel:border", self.minimap_panel)
+    xml:InitTextWnd("minimap_panel:hdr", self.minimap_panel)
+
+    self.mm_fog_cells = {}
+    local cw = MM_RECT.w / MM_FOG_GRID
+    local ch = MM_RECT.h / MM_FOG_GRID
+    for gy = 1, MM_FOG_GRID do
+        for gx = 1, MM_FOG_GRID do
+            local idx = (gy - 1) * MM_FOG_GRID + gx
+            local fc = xml:InitStatic("minimap_panel:fog_cell", self.minimap_panel)
+            fc:SetWndPos(vector2():set(6 + (gx - 1) * cw, 18 + (gy - 1) * ch))
+            fc:SetWndSize(vector2():set(cw + 0.5, ch + 0.5))
+            fc:Show(false)
+            self.mm_fog_cells[idx] = fc
+        end
+    end
+
+    self.mm_zones = {}
+    for i = 1, MAX_MM_ZONES do
+        local w = xml:InitStatic("minimap_panel:mm_zone", self.minimap_panel)
+        w:Show(false)
+        self.mm_zones[i] = w
+    end
+
+    self.mm_bldgs = {}
+    for i = 1, MAX_MM_BLDGS do
+        local w = xml:InitStatic("minimap_panel:mm_bldg", self.minimap_panel)
+        w:Show(false)
+        self.mm_bldgs[i] = w
+    end
+
+    self.mm_units = {}
+    for i = 1, MAX_MM_UNITS do
+        local w = xml:InitStatic("minimap_panel:mm_unit", self.minimap_panel)
+        w:Show(false)
+        self.mm_units[i] = w
+    end
+
+    self.mm_alert = xml:InitStatic("minimap_panel:mm_alert", self.minimap_panel)
+    self.mm_alert:Show(false)
+    self.mm_cam_h = xml:InitStatic("minimap_panel:mm_cam_h", self.minimap_panel)
+    self.mm_cam_v = xml:InitStatic("minimap_panel:mm_cam_v", self.minimap_panel)
+
     -- Streamlined Command Card (RMB handles Move & Attack AoE2-style)
     self.cmd_card = xml:InitStatic("cmd_card", self)
     xml:InitStatic("cmd_card:bg", self.cmd_card)
@@ -424,6 +508,15 @@ function ZFTL_HudWnd:InitControls()
 
     self.btn_hold = xml:Init3tButton("cmd_card:btn_hold", self.cmd_card)
     self:Register(self.btn_hold, "zftl_btn_hold")
+
+    self.btn_patrol = xml:Init3tButton("cmd_card:btn_patrol", self.cmd_card)
+    self:Register(self.btn_patrol, "zftl_btn_patrol")
+
+    self.btn_retreat = xml:Init3tButton("cmd_card:btn_retreat", self.cmd_card)
+    self:Register(self.btn_retreat, "zftl_btn_retreat")
+
+    self.btn_stance = xml:Init3tButton("cmd_card:btn_stance", self.cmd_card)
+    self:Register(self.btn_stance, "zftl_btn_stance")
 
     self.btn_spawn_ally = xml:Init3tButton("cmd_card:btn_spawn_ally", self.cmd_card)
     self:Register(self.btn_spawn_ally, "zftl_btn_spawn_ally")
@@ -454,6 +547,9 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_exit",          ui_events.BUTTON_CLICKED, self.OnBtnExit,         self)
     self:AddCallback("zftl_btn_attack",        ui_events.BUTTON_CLICKED, self.OnBtnAttack,       self)
     self:AddCallback("zftl_btn_hold",          ui_events.BUTTON_CLICKED, self.OnBtnHold,         self)
+    self:AddCallback("zftl_btn_patrol",        ui_events.BUTTON_CLICKED, self.OnBtnPatrol,       self)
+    self:AddCallback("zftl_btn_retreat",       ui_events.BUTTON_CLICKED, self.OnBtnRetreat,      self)
+    self:AddCallback("zftl_btn_stance",        ui_events.BUTTON_CLICKED, self.OnBtnStance,       self)
     self:AddCallback("zftl_btn_spawn_ally",    ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly,    self)
     self:AddCallback("zftl_btn_spawn_enemy",   ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy,   self)
     self:AddCallback("zftl_btn_match_restart", ui_events.BUTTON_CLICKED, self.OnBtnMatchRestart, self)
@@ -586,17 +682,26 @@ function ZFTL_HudWnd:CloseAllDrawers()
 end
 
 function ZFTL_HudWnd:RefreshCmdHeader()
-    if not self.txt_cmd_header then return end
-    if cur_armed_cmd == "attack_move" then
-        self.txt_cmd_header:SetText(string_format("ATTACK-MOVE [LMB]  [Sel: %d]", cur_selected_count))
-    else
-        self.txt_cmd_header:SetText(string_format("COMMANDS  [Selected: %d]", cur_selected_count))
+    if self.txt_cmd_header then
+        if cur_armed_cmd == "attack_move" then
+            self.txt_cmd_header:SetText(string_format("ATTACK-MOVE [LMB]  [Sel: %d]", cur_selected_count))
+        elseif cur_armed_cmd == "patrol" then
+            self.txt_cmd_header:SetText(string_format("PATROL [LMB]  [Sel: %d]", cur_selected_count))
+        else
+            self.txt_cmd_header:SetText(string_format("COMMANDS  [Selected: %d]", cur_selected_count))
+        end
+    end
+    if self.btn_stance and zftl_selection and zftl_units and zftl_units.get_unit_stance then
+        local ids = zftl_selection.get_selected_ids and zftl_selection.get_selected_ids() or {}
+        local st = (#ids > 0) and zftl_units.get_unit_stance(ids[1]) or "aggressive"
+        self.btn_stance:TextControl():SetText("Stance: " .. (STANCE_SHORT[st] or "AGG"))
     end
 end
 
 function ZFTL_HudWnd:IsCursorOverHud()
     if self.top_bar       and self.top_bar:IsCursorOverWindow()       then return true end
     if self.res_bar       and self.res_bar:IsCursorOverWindow()       then return true end
+    if self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then return true end
     if self.cmd_card      and self.cmd_card:IsCursorOverWindow()      then return true end
     if self.bottom_hint   and self.bottom_hint:IsCursorOverWindow()   then return true end
     if self.sel_panel     and self.sel_panel:IsShown()     and self.sel_panel:IsCursorOverWindow()     then return true end
@@ -792,6 +897,28 @@ function ZFTL_HudWnd:OnBtnHold()
     end
 end
 
+function ZFTL_HudWnd:OnBtnPatrol()
+    if zftl_input and zftl_input.set_armed_command then
+        zftl_input.set_armed_command(cur_armed_cmd == "patrol" and nil or "patrol")
+    end
+end
+
+function ZFTL_HudWnd:OnBtnRetreat()
+    if zftl_input and zftl_input.set_armed_command then
+        zftl_input.set_armed_command(nil)
+    end
+    if zftl_orders and zftl_orders.issue_retreat_selected then
+        zftl_orders.issue_retreat_selected()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnStance()
+    if zftl_orders and zftl_orders.cycle_stance_selected then
+        zftl_orders.cycle_stance_selected()
+        self:RefreshCmdHeader()
+    end
+end
+
 function ZFTL_HudWnd:OnBtnSpawnAlly()
     if zftl_units and zftl_units.spawn_friendly_test_squad then
         zftl_units.spawn_friendly_test_squad()
@@ -834,6 +961,13 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
     local is_released = (keyboard_action == ui_events.WINDOW_KEY_RELEASED)
 
     if is_pressed then
+        -- Interactive Minimap Clicks (LMB = pan camera, RMB = issue Move/Attack-Move)
+        if (dik == DIK_keys.MOUSE_1 or dik == DIK_keys.MOUSE_2) and self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then
+            if self:HandleMinimapClick(dik == DIK_keys.MOUSE_2) then
+                return true
+            end
+        end
+
         local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
         if (dik == toggle_dik or dik == DIK_keys.DIK_ESCAPE) and (time_global() - opened_tg > 200) then
             if dik == DIK_keys.DIK_ESCAPE then
@@ -879,15 +1013,18 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
     end
 
     local projected = zftl_raycast.world_to_ui_many(scratch_positions, false)
+    local p_fac = (zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
     local slot = 0
 
     for i = 1, ucount do
         if slot >= MAX_UNIT_MARKERS then break end
         local p = projected[i]
-        if p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
+        local u = units[i]
+        local fog_vis = (not fog_on) or u.is_friendly or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
+        if fog_vis and p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
            and p.x >= 4 and p.x <= 1020 and p.y >= 74 and p.y <= 648 then
 
-            local u = units[i]
             slot = slot + 1
             local m = self.markers[slot]
 
@@ -913,6 +1050,8 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
                 m.fill:SetTextureColor(CLR_HOSTILE)
             elseif is_sel then
                 m.fill:SetTextureColor(CLR_FRIEND_SEL)
+            elseif occluded_units[u.id] then
+                m.fill:SetTextureColor(CLR_FRIEND_OCCL)
             else
                 m.fill:SetTextureColor(CLR_FRIEND_IDLE)
             end
@@ -952,13 +1091,16 @@ end
 
 function ZFTL_HudWnd:UpdateDamagePopups(dt)
     if not self.dmg_widgets then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
     for i = 1, MAX_DMG_POPUPS do
         local entry = dmg_entries[i]
         local w = self.dmg_widgets[i]
         if entry and entry.age < DMG_DURATION then
             entry.age = entry.age + dt
             entry.pos.y = entry.pos.y + dt * 1.65
-            local ui = zftl_raycast and zftl_raycast.world_to_ui(entry.pos, false) or nil
+            local visible = (not fog_on) or entry.is_friendly or (not entry.entity_id) or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, entry.entity_id))
+            local ui = visible and zftl_raycast and zftl_raycast.world_to_ui(entry.pos, false) or nil
             if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 74 and ui.y <= 650 then
                 scratch_pos:set(ui.x - 22, ui.y - 9)
                 w:SetWndPos(scratch_pos)
@@ -1005,7 +1147,7 @@ function ZFTL_HudWnd:UpdateSelectionPanel()
             local card = self.sel_cards[i]
             card.npc_id = id
 
-            local tag = (u and u.rank_tag) or "NOV"
+            local tag = (u and u.role and ROLE_SHORT[u.role]) or (u and u.rank_tag) or "NOV"
             local short_name = (u and u.name) or "Stalker"
             -- Keep first word/short label readable inside 62px card
             local first_word = string.match(short_name, "^(%S+)") or short_name
@@ -1532,6 +1674,239 @@ function ZFTL_HudWnd:RefreshDiploPanel()
     end
 end
 
+function ZFTL_HudWnd:GetMinimapBounds()
+    local min_x, max_x, min_z, max_z = -320, 360, -420, 680
+    if zftl_registry and zftl_registry.get_map_config and level and level.name then
+        local mcfg = zftl_registry.get_map_config(level.name())
+        if mcfg and mcfg.bounds_min and mcfg.bounds_max then
+            min_x, max_x = mcfg.bounds_min.x, mcfg.bounds_max.x
+            min_z, max_z = mcfg.bounds_min.z, mcfg.bounds_max.z
+        end
+    end
+    return min_x, max_x, min_z, max_z
+end
+
+function ZFTL_HudWnd:WorldToMinimap(wx, wz, min_x, max_x, min_z, max_z)
+    local span_x = math_max(1.0, max_x - min_x)
+    local span_z = math_max(1.0, max_z - min_z)
+    local nx = math_max(0.0, math_min(1.0, (wx - min_x) / span_x))
+    local nz = math_max(0.0, math_min(1.0, (wz - min_z) / span_z))
+    -- North (+Z) is top of minimap
+    return 6 + nx * MM_RECT.w, 18 + (1.0 - nz) * MM_RECT.h
+end
+
+function ZFTL_HudWnd:HandleMinimapClick(is_rmb)
+    if not GetCursorPosition then return false end
+    local cp = GetCursorPosition()
+    if not cp then return false end
+    if cp.x < MM_RECT.x or cp.x > (MM_RECT.x + MM_RECT.w)
+       or cp.y < MM_RECT.y or cp.y > (MM_RECT.y + MM_RECT.h) then
+        return false
+    end
+
+    local min_x, max_x, min_z, max_z = self:GetMinimapBounds()
+    local nx = (cp.x - MM_RECT.x) / MM_RECT.w
+    local nz = 1.0 - ((cp.y - MM_RECT.y) / MM_RECT.h)
+    local wx = min_x + nx * (max_x - min_x)
+    local wz = min_z + nz * (max_z - min_z)
+    local wy = (zftl_raycast and zftl_raycast.get_ground_y) and select(1, zftl_raycast.get_ground_y(wx, wz, 0)) or 0
+    local wpos = vector():set(wx, wy, wz)
+
+    if not is_rmb then
+        if zftl_camera and zftl_camera.focus_on then
+            zftl_camera.focus_on(wpos)
+        end
+        return true
+    end
+
+    local sel = zftl_selection and zftl_selection.get_selected_ids and zftl_selection.get_selected_ids() or {}
+    if #sel > 0 and zftl_orders and zftl_orders.issue_order and zftl_raycast and zftl_raycast.find_nearest_lvid then
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(wpos, 24.0)
+        if lvid then
+            local mode = (cur_armed_cmd == "attack_move" or cur_armed_cmd == "patrol") and cur_armed_cmd or "move"
+            if zftl_input and zftl_input.set_armed_command then
+                zftl_input.set_armed_command(nil)
+            end
+            zftl_orders.issue_order(sel, mode, lvid, vpos or wpos, nil)
+            if zftl_input and zftl_input.trigger_ping then
+                zftl_input.trigger_ping(vpos or wpos, mode == "attack_move" and "attack" or "move")
+            end
+        end
+    elseif zftl_camera and zftl_camera.focus_on then
+        zftl_camera.focus_on(wpos)
+    end
+    return true
+end
+
+function ZFTL_HudWnd:UpdateMinimap()
+    if not self.minimap_panel then return end
+    local min_x, max_x, min_z, max_z = self:GetMinimapBounds()
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
+
+    -- 1. Fog of War coarse 12x12 overlay
+    if self.mm_fog_cells then
+        if fog_on and zftl_fog.world_to_cell and zftl_fog.get_cell_state then
+            local cw = (max_x - min_x) / MM_FOG_GRID
+            local cz = (max_z - min_z) / MM_FOG_GRID
+            for gy = 1, MM_FOG_GRID do
+                for gx = 1, MM_FOG_GRID do
+                    local idx = (gy - 1) * MM_FOG_GRID + gx
+                    local fc = self.mm_fog_cells[idx]
+                    local wx = min_x + (gx - 0.5) * cw
+                    local wz = max_z - (gy - 0.5) * cz
+                    local cx, cz_cell = zftl_fog.world_to_cell(wx, wz)
+                    local st = zftl_fog.get_cell_state(p_fac, cx, cz_cell)
+                    if st == 0 then
+                        fc:SetTextureColor(CLR_FOG_UNEXP)
+                        fc:Show(true)
+                    elseif st == 1 then
+                        fc:SetTextureColor(CLR_FOG_SHROUD)
+                        fc:Show(true)
+                    else
+                        fc:Show(false)
+                    end
+                end
+            end
+        else
+            for i = 1, #self.mm_fog_cells do
+                self.mm_fog_cells[i]:Show(false)
+            end
+        end
+    end
+
+    -- 2. Strategic zones
+    if self.mm_zones and zftl_territory and zftl_territory.get_zone_list then
+        local zones = zftl_territory.get_zone_list()
+        local slot = 0
+        for i = 1, #zones do
+            if slot >= MAX_MM_ZONES then break end
+            local z = zones[i]
+            if z.pos then
+                slot = slot + 1
+                local w = self.mm_zones[slot]
+                local mx, my = self:WorldToMinimap(z.pos.x, z.pos.z, min_x, max_x, min_z, max_z)
+                scratch_pos:set(mx - 4, my - 4)
+                w:SetWndPos(scratch_pos)
+                if z.owner == p_fac then
+                    w:SetTextureColor(CLR_FRIEND_SEL)
+                elseif z.owner then
+                    w:SetTextureColor(CLR_HOSTILE)
+                else
+                    w:SetTextureColor(RANK_COLORS[1])
+                end
+                w:Show(true)
+            end
+        end
+        for i = slot + 1, MAX_MM_ZONES do
+            self.mm_zones[i]:Show(false)
+        end
+    end
+
+    -- 3. Buildings
+    if self.mm_bldgs and zftl_building and zftl_building.get_buildings then
+        local bldgs = zftl_building.get_buildings()
+        local slot = 0
+        for _, b in pairs(bldgs) do
+            if slot >= MAX_MM_BLDGS then break end
+            if b.pos and (b.faction_id == p_fac or (not fog_on) or (zftl_fog.is_pos_visible and zftl_fog.is_pos_visible(p_fac, b.pos))) then
+                slot = slot + 1
+                local w = self.mm_bldgs[slot]
+                local mx, my = self:WorldToMinimap(b.pos.x, b.pos.z, min_x, max_x, min_z, max_z)
+                scratch_pos:set(mx - 2.5, my - 2.5)
+                w:SetWndPos(scratch_pos)
+                w:SetTextureColor((b.faction_id == p_fac) and CLR_MM_BLDG or CLR_HOSTILE)
+                w:Show(true)
+            end
+        end
+        for i = slot + 1, MAX_MM_BLDGS do
+            self.mm_bldgs[i]:Show(false)
+        end
+    end
+
+    -- 4. Units (hostiles gated by Fog of War)
+    if self.mm_units and zftl_units and zftl_units.get_tracked_units then
+        local units = zftl_units.get_tracked_units()
+        local slot = 0
+        for i = 1, #units do
+            if slot >= MAX_MM_UNITS then break end
+            local u = units[i]
+            local vis = u.is_friendly or (not fog_on) or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
+            if vis and u.ground_pos then
+                slot = slot + 1
+                local w = self.mm_units[slot]
+                local mx, my = self:WorldToMinimap(u.ground_pos.x, u.ground_pos.z, min_x, max_x, min_z, max_z)
+                scratch_pos:set(mx - 1.5, my - 1.5)
+                w:SetWndPos(scratch_pos)
+                w:SetTextureColor(u.is_friendly and CLR_FRIEND_SEL or CLR_HOSTILE)
+                w:Show(true)
+            end
+        end
+        for i = slot + 1, MAX_MM_UNITS do
+            self.mm_units[i]:Show(false)
+        end
+    end
+
+    -- 5. Combat alert ping & camera crosshair
+    if self.mm_alert then
+        if mm_alert_pos and time_global() < mm_alert_until and (math_floor(time_global() / 250) % 2 == 0) then
+            local mx, my = self:WorldToMinimap(mm_alert_pos.x, mm_alert_pos.z, min_x, max_x, min_z, max_z)
+            scratch_pos:set(mx - 3.5, my - 3.5)
+            self.mm_alert:SetWndPos(scratch_pos)
+            self.mm_alert:Show(true)
+        else
+            self.mm_alert:Show(false)
+        end
+    end
+    if self.mm_cam_h and self.mm_cam_v and zftl_camera and zftl_camera.get_focus_pos then
+        local fp = zftl_camera.get_focus_pos()
+        if fp then
+            local mx, my = self:WorldToMinimap(fp.x, fp.z, min_x, max_x, min_z, max_z)
+            scratch_pos:set(mx - 5, my)
+            self.mm_cam_h:SetWndPos(scratch_pos)
+            scratch_pos:set(mx, my - 5)
+            self.mm_cam_v:SetWndPos(scratch_pos)
+        end
+    end
+end
+
+function ZFTL_HudWnd:UpdateOcclusionBatch()
+    if not (zftl_units and zftl_units.get_tracked_units and zftl_camera and zftl_camera.get_cam_pos and ray_pick and rq_target) then
+        return
+    end
+    local cam_pos = zftl_camera.get_cam_pos()
+    if not cam_pos then return end
+    local units = zftl_units.get_tracked_units()
+    local n = #units
+    if n == 0 then
+        occluded_units = {}
+        return
+    end
+
+    local checked = 0
+    local steps = 0
+    while checked < 6 and steps < n do
+        if occl_cursor > n then occl_cursor = 1 end
+        local u = units[occl_cursor]
+        occl_cursor = occl_cursor + 1
+        steps = steps + 1
+        if u and u.is_friendly and u.ground_pos then
+            checked = checked + 1
+            local dx = u.ground_pos.x - cam_pos.x
+            local dy = u.ground_pos.y - cam_pos.y
+            local dz = u.ground_pos.z - cam_pos.z
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist > 2.5 then
+                local dir = vector():set(dx / dist, dy / dist, dz / dist)
+                local rp = ray_pick(cam_pos, dir, dist - 1.2, rq_target.rqtStatic or 2, db.actor)
+                occluded_units[u.id] = (rp and rp:query()) and true or nil
+            else
+                occluded_units[u.id] = nil
+            end
+        end
+    end
+end
+
 function ZFTL_HudWnd:UpdateTelemetry()
     if self.txt_cam and zftl_camera and zftl_camera.get_telemetry then
         local fx, fy, fz, dist, ydeg = zftl_camera.get_telemetry()
@@ -1551,6 +1926,8 @@ function ZFTL_HudWnd:UpdateTelemetry()
         end
     end
 
+    self:UpdateOcclusionBatch()
+    self:UpdateMinimap()
     self:UpdateEconomyBar()
     self:RefreshRecruitPanel()
     self:RefreshMarketPanel()
@@ -1558,6 +1935,7 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:RefreshTechPanel()
     self:RefreshDiploPanel()
     self:UpdateSelectionPanel()
+    self:RefreshCmdHeader()
 end
 
 function ZFTL_HudWnd:Update()
