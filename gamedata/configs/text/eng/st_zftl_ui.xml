@@ -240,5 +240,11 @@
 	<string id="st_zftl_bottom_hint">
 		<text>LMB/Drag: Select (+Alt Solo, +Shift Queue) | RMB: Move/Attack | Z: Atk-Move | P: Patrol | R: Retreat | H: Hold | X: Stop | Ctrl+1..9 | Wheel: Zoom | Q/E/MMB: Orbit</text>
 	</string>
+	<string id="st_zftl_btn_campaign">
+		<text>Zone</text>
+	</string>
+	<string id="st_zftl_panel_campaign">
+		<text>ZONE CAMPAIGN &amp; COMMAND MODE</text>
+	</string>
 </string_table>
 

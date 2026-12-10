@@ -193,10 +193,36 @@ function toggle_rts(target_mode)
     else
         local m = target_mode
         if not m then
-            m = zftl_config.get_bool("zftl_general", "hybrid_mode_default", false) and "hybrid" or "skirmish"
+            if zftl_campaign and zftl_campaign.is_campaign_active and zftl_campaign.is_campaign_active() then
+                m = "campaign"
+            else
+                m = zftl_config.get_bool("zftl_general", "hybrid_mode_default", false) and "hybrid" or "skirmish"
+            end
         end
         return enter_rts(m)
     end
+end
+
+function set_mode(target_mode)
+    if not target_mode then return false end
+    mode_name = target_mode
+    if is_active() then
+        local is_hyb = (mode_name == "hybrid")
+        suppress_survival_ticks(not is_hyb)
+        if zftl_anchor and zftl_anchor.set_strategy then
+            zftl_anchor.set_strategy(is_hyb and "physical_actor" or "invisible_commander")
+        end
+    end
+    return true
+end
+
+function start_campaign(player_fac)
+    if not (zftl_campaign and zftl_campaign.start_campaign) then return false end
+    local ok = zftl_campaign.start_campaign(player_fac)
+    if ok then
+        enter_rts("campaign")
+    end
+    return ok
 end
 
 -- ---------------------------------------------------------------------------
@@ -459,8 +485,9 @@ function update_frame(dt_override)
     last_frame_tg = tg
     dt = math_min(math_max(dt, 0.001), 0.1)
 
-    -- Per-frame hot path: input -> camera -> UI overlays
+    -- Per-frame hot path: input -> follow-cam -> camera -> UI overlays
     if zftl_input  and zftl_input.on_frame  then zftl_input.on_frame(dt)  end
+    if zftl_anchor and zftl_anchor.on_frame then zftl_anchor.on_frame()   end
     if zftl_camera and zftl_camera.on_frame then zftl_camera.on_frame(dt) end
     if zftl_ui     and zftl_ui.on_frame     then zftl_ui.on_frame(dt)     end
 
@@ -593,6 +620,14 @@ end
 local function on_console_execute(cmd, arg1)
     if cmd == "zftl_skirmish" then
         start_skirmish({ player_faction = arg1 })
+    elseif cmd == "zftl_campaign" then
+        start_campaign(arg1)
+    elseif cmd == "zftl_hybrid" then
+        if is_active() then
+            set_mode(mode_name == "hybrid" and "skirmish" or "hybrid")
+        else
+            enter_rts("hybrid")
+        end
     elseif cmd == "zftl_rts" then
         toggle_rts(arg1)
     end
@@ -608,6 +643,10 @@ local function actor_on_first_update()
 
         if pending_restore then
             apply_pending_restore()
+        elseif zftl_campaign and zftl_campaign.is_campaign_active and zftl_campaign.is_campaign_active() then
+            if zftl_campaign.on_level_entered and level and level.name then
+                zftl_campaign.on_level_entered(tostring(level.name()))
+            end
         elseif zftl_config.get_bool("zftl_general", "skirmish_auto_start", false)
                and not match_state.active
                and tostring(level.name()) == "l01_escape" then
@@ -625,6 +664,11 @@ local function actor_on_update()
 end
 
 local function on_before_level_changing()
+    if zftl_campaign and zftl_campaign.is_campaign_active and zftl_campaign.is_campaign_active() then
+        if zftl_campaign.on_level_leaving and level and level.name then
+            zftl_campaign.on_level_leaving(tostring(level.name()))
+        end
+    end
     if is_active() then
         exit_rts()
     end

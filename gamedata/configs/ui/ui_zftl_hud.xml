@@ -130,7 +130,44 @@
 			<text r="235" g="170" b="155" font="letterica16" align="c" vert_align="c">Diplo</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_diplo>
+		<btn_campaign x="928" y="2" width="64" height="22" stretch="1">
+			<text r="215" g="225" b="145" font="letterica16" align="c" vert_align="c">Zone</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_campaign>
 	</res_bar>
+
+	<!-- Zone Campaign & Hybrid FPS-RTS Drawer -->
+	<campaign_panel x="532" y="76" width="480" height="332" stretch="1">
+		<bg x="0" y="0" width="480" height="332" stretch="1">
+			<texture r="18" g="22" b="20" a="230">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="10" y="6" width="360" height="20" stretch="1">
+			<text r="215" g="225" b="145" font="letterica16" align="l" vert_align="c">ZONE CAMPAIGN &amp; COMMAND MODE</text>
+		</header>
+		<btn_close x="436" y="4" width="36" height="22" stretch="1">
+			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+		<btn_start_camp x="12" y="32" width="144" height="24" stretch="1">
+			<text r="145" g="235" b="160" font="letterica16" align="c" vert_align="c">Start Campaign</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_start_camp>
+		<btn_hybrid x="164" y="32" width="150" height="24" stretch="1">
+			<text r="155" g="210" b="240" font="letterica16" align="c" vert_align="c">Mode: Commander</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_hybrid>
+		<btn_follow x="322" y="32" width="146" height="24" stretch="1">
+			<text r="235" g="205" b="120" font="letterica16" align="c" vert_align="c">Follow Sel: OFF</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_follow>
+		<lvl_btn x="0" y="0" width="456" height="25" stretch="1">
+			<text r="215" g="220" b="215" font="letterica16" align="l" vert_align="c">--</text>
+			<texture>ui_button_ordinary</texture>
+		</lvl_btn>
+		<log_txt x="12" y="274" width="456" height="50" stretch="1">
+			<text r="185" g="205" b="185" font="letterica16" align="l" vert_align="t" complex_mode="1">Zone Status: Click a level to dispatch selected squad</text>
+		</log_txt>
+	</campaign_panel>
 
 	<!-- Faction Diplomacy Drawer -->
 	<diplo_panel x="562" y="76" width="450" height="252" stretch="1">

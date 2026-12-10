@@ -1,21 +1,46 @@
 --[[
-    Zone Frontline — Invisible Commander Anchor (zftl_anchor.script)
+    Zone Frontline — Commander Anchor & Possession Adapter (zftl_anchor.script)
 
-    Decouples db.actor from normal FPS gameplay while in RTS mode:
-      - Hides actor & weapon, suppresses vanilla HUD indicators, makes actor
-        invulnerable and ignored by all stalkers/mutants via `on_enemy_eval`.
-      - Follows the RTS camera ground focus point (with deadzone + navmesh snap)
-        so the observed battlefield stays online in X-Ray A-Life.
-      - Raises and guards `alife():set_switch_distance` against `xr_patch.script`.
-      - Restores every modified property symmetrically on exit.
+    Supports two actor-anchoring strategies:
+      - "invisible_commander" (Skirmish / Campaign default):
+          * Hides actor & weapon, suppresses vanilla HUD indicators, makes actor
+            invulnerable and ignored by all stalkers/mutants via `on_enemy_eval`.
+          * Follows the RTS camera ground focus point (with deadzone + navmesh snap)
+            so the observed battlefield stays online in X-Ray A-Life.
+          * Tops off survival meters on slow tick and restores every property
+            symmetrically on exit.
+      - "physical_actor" (Hybrid FPS <-> RTS mode):
+          * Leaves db.actor physically in the world (visible, vulnerable, NOT
+            moved to camera focus, NOT ignored in `on_enemy_eval`).
+          * Hides FPS weapon & HUD indicators while in RTS view and raises/guards
+            A-Life `switch_distance`, restoring everything symmetrically on exit
+            right where the player's stalker is standing.
+
+    Also provides direct unit follow-cam (`set_follow_unit` / `toggle_follow_selected`)
+    and explicit `teleport_actor_to_focus()` helper.
 --]]
 
 local alife       = alife
 local level       = level
 local vector      = vector
-local math_max    = math.max
+local tonumber    = tonumber
+local tostring    = tostring
+local pcall       = pcall
 
-local active = false
+local INVALID_LVID = 4294967295
+
+local STRATEGY_INVISIBLE = "invisible_commander"
+local STRATEGY_PHYSICAL  = "physical_actor"
+
+local VALID_STRATEGIES = {
+    [STRATEGY_INVISIBLE] = true,
+    [STRATEGY_PHYSICAL]  = true,
+}
+
+local active   = false
+local strategy = STRATEGY_INVISIBLE
+local follow_npc_id = nil
+
 local saved = {
     actor_pos       = nil,
     switch_distance = nil,
@@ -39,14 +64,197 @@ local function apply_switch_distance()
 end
 
 -- ---------------------------------------------------------------------------
--- Enemy Eval Override (Stalkers & Mutants ignore Commander Anchor)
+-- Strategy Configuration ("invisible_commander" vs "physical_actor")
+-- ---------------------------------------------------------------------------
+function get_strategy()
+    return strategy
+end
+
+function set_strategy(new_strategy)
+    if not VALID_STRATEGIES[new_strategy] then
+        zftl_events.log("anchor", "Invalid anchor strategy '%s'; keeping '%s'.",
+            tostring(new_strategy), tostring(strategy))
+        return false
+    end
+
+    if new_strategy == strategy then
+        return true
+    end
+
+    -- Handle live strategy switch cleanly if already active
+    if active and db.actor then
+        if new_strategy == STRATEGY_PHYSICAL then
+            pcall(function()
+                db.actor:set_invisible(false)
+            end)
+            pcall(function()
+                db.actor:invulnerable(saved.was_invuln == true)
+            end)
+            saved.actor_pos  = nil
+            saved.was_invuln = false
+        else
+            saved.actor_pos = vector():set(db.actor:position())
+            pcall(function()
+                db.actor:set_invisible(true)
+            end)
+            pcall(function()
+                saved.was_invuln = db.actor:invulnerable() == true
+                db.actor:invulnerable(true)
+            end)
+        end
+    end
+
+    strategy = new_strategy
+    zftl_events.debug_log("anchor", "Anchor strategy set to '%s'.", strategy)
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Enemy Eval Override (Stalkers & Mutants ignore Invisible Commander Anchor)
 -- ---------------------------------------------------------------------------
 local function on_enemy_eval(obj, enemy, flags)
     if not active then return end
+    if strategy ~= STRATEGY_INVISIBLE then return end
     if enemy and enemy:id() == AC_ID then
         flags.override = true
         flags.result   = false
     end
+end
+
+-- ---------------------------------------------------------------------------
+-- Direct Unit Follow-Cam Helpers
+-- ---------------------------------------------------------------------------
+function clear_follow_unit()
+    if follow_npc_id ~= nil then
+        zftl_events.debug_log("anchor", "Follow-cam cleared (was %d).", follow_npc_id)
+        follow_npc_id = nil
+    end
+end
+
+function get_follow_unit()
+    if not follow_npc_id then return nil end
+    if level.present and not level.present() then
+        return nil
+    end
+    local obj = level.object_by_id(follow_npc_id)
+    if not (obj and obj:alive()) then
+        follow_npc_id = nil
+        return nil
+    end
+    return follow_npc_id
+end
+
+function set_follow_unit(npc_id)
+    local id = tonumber(npc_id)
+    if not id then
+        clear_follow_unit()
+        return false
+    end
+
+    local obj = level.object_by_id(id)
+    if not (obj and obj:alive()) then
+        zftl_events.debug_log("anchor", "Cannot follow unit %d: offline or dead.", id)
+        return false
+    end
+
+    follow_npc_id = id
+    if active and zftl_camera and zftl_camera.focus_on then
+        zftl_camera.focus_on(obj:position())
+    end
+    zftl_events.debug_log("anchor", "Follow-cam locked onto unit %d.", id)
+    return true
+end
+
+function toggle_follow_selected()
+    local ids = (zftl_selection and zftl_selection.get_selected_ids)
+        and zftl_selection.get_selected_ids() or {}
+
+    if #ids == 0 then
+        clear_follow_unit()
+        return false
+    end
+
+    -- Pick deterministic target (lowest ID) and check if already following selection
+    local best_id = nil
+    local following_selection = false
+    for i = 1, #ids do
+        local nid = tonumber(ids[i])
+        if nid then
+            if follow_npc_id and nid == follow_npc_id then
+                following_selection = true
+            end
+            if not best_id or nid < best_id then
+                best_id = nid
+            end
+        end
+    end
+
+    if following_selection then
+        clear_follow_unit()
+        return false
+    end
+
+    if best_id then
+        return set_follow_unit(best_id)
+    end
+    return false
+end
+
+function update_follow()
+    if not active then return end
+    if not follow_npc_id then return end
+
+    local obj = level.object_by_id(follow_npc_id)
+    if not (obj and obj:alive()) then
+        zftl_events.debug_log("anchor", "Followed unit %d died or went offline; clearing follow-cam.", follow_npc_id)
+        follow_npc_id = nil
+        return
+    end
+
+    if zftl_camera and zftl_camera.focus_on then
+        zftl_camera.focus_on(obj:position())
+    end
+end
+
+function on_frame()
+    update_follow()
+end
+
+-- ---------------------------------------------------------------------------
+-- Hybrid / Debug Teleport Helper
+-- ---------------------------------------------------------------------------
+function teleport_actor_to_focus()
+    if not (db.actor and db.actor:alive()) then return false end
+    if not (zftl_camera and zftl_camera.get_focus_pos) then return false end
+
+    local focus = zftl_camera.get_focus_pos()
+    if not focus then return false end
+
+    local lvid, vpos = nil, nil
+    if zftl_raycast and zftl_raycast.find_nearest_lvid then
+        lvid, vpos = zftl_raycast.find_nearest_lvid(focus, 14.0)
+    else
+        local direct = level.vertex_id(focus)
+        if direct ~= nil and direct < INVALID_LVID then
+            lvid = direct
+            vpos = level.vertex_position(direct)
+        end
+    end
+
+    if not (lvid ~= nil and lvid < INVALID_LVID and vpos) then
+        zftl_events.debug_log("anchor", "teleport_actor_to_focus failed: no valid AI-Mesh vertex near focus.")
+        return false
+    end
+
+    local ok = pcall(function()
+        db.actor:set_actor_position(vpos)
+    end)
+    if ok then
+        zftl_events.debug_log("anchor", "Teleported actor to focus lvid=%d (%.1f, %.1f, %.1f).",
+            lvid, vpos.x, vpos.y, vpos.z)
+        return true
+    end
+    return false
 end
 
 -- ---------------------------------------------------------------------------
@@ -61,14 +269,17 @@ function enter()
     follow_deadzone_sqr = dz * dz
     snap_to_navmesh = zftl_config.get_bool("zftl_anchor", "snap_to_navmesh", true)
 
-    -- Snapshot original actor & A-Life state for clean symmetric restore
-    saved.actor_pos = vector():set(db.actor:position())
+    -- Reset and snapshot A-Life switch_distance
+    saved.actor_pos       = nil
+    saved.switch_distance = nil
+    saved.was_invuln      = false
+
     local sim = alife()
     if sim and sim.switch_distance then
         saved.switch_distance = sim:switch_distance()
     end
 
-    -- Hide FPS presentation & protect actor
+    -- Hide FPS weapon & HUD indicators in both modes
     pcall(function()
         level.show_weapon(false)
         level.hide_indicators_safe()
@@ -76,37 +287,44 @@ function enter()
     pcall(function()
         db.actor:hide_weapon()
     end)
-    pcall(function()
-        db.actor:set_invisible(true)
-    end)
-    pcall(function()
-        saved.was_invuln = db.actor:invulnerable() == true
-        db.actor:invulnerable(true)
-    end)
+
+    if strategy == STRATEGY_INVISIBLE then
+        saved.actor_pos = vector():set(db.actor:position())
+        pcall(function()
+            db.actor:set_invisible(true)
+        end)
+        pcall(function()
+            saved.was_invuln = db.actor:invulnerable() == true
+            db.actor:invulnerable(true)
+        end)
+    end
 
     apply_switch_distance()
     active = true
-    zftl_events.debug_log("anchor", "Invisible Commander Anchor active (saved switch_dist=%s, rts_min=%.0f).",
-        tostring(saved.switch_distance), target_switch_distance)
+    zftl_events.debug_log("anchor", "Anchor active (strategy=%s, saved switch_dist=%s, rts_min=%.0f).",
+        strategy, tostring(saved.switch_distance), target_switch_distance)
 end
 
 function exit()
     if not active then return end
     active = false
+    clear_follow_unit()
 
-    -- Restore actor position & visibility safely
+    -- Restore actor state symmetrically according to active strategy
     if db.actor then
-        if saved.actor_pos then
+        if strategy == STRATEGY_INVISIBLE then
+            if saved.actor_pos then
+                pcall(function()
+                    db.actor:set_actor_position(saved.actor_pos)
+                end)
+            end
             pcall(function()
-                db.actor:set_actor_position(saved.actor_pos)
+                db.actor:set_invisible(false)
+            end)
+            pcall(function()
+                db.actor:invulnerable(saved.was_invuln == true)
             end)
         end
-        pcall(function()
-            db.actor:set_invisible(false)
-        end)
-        pcall(function()
-            db.actor:invulnerable(saved.was_invuln == true)
-        end)
         pcall(function()
             db.actor:restore_weapon()
         end)
@@ -122,7 +340,11 @@ function exit()
         sim:set_switch_distance(saved.switch_distance)
     end
 
-    zftl_events.debug_log("anchor", "Invisible Commander Anchor restored.")
+    saved.actor_pos       = nil
+    saved.switch_distance = nil
+    saved.was_invuln      = false
+
+    zftl_events.debug_log("anchor", "Anchor restored (strategy=%s).", strategy)
 end
 
 -- ---------------------------------------------------------------------------
@@ -130,6 +352,10 @@ end
 -- ---------------------------------------------------------------------------
 function on_fast_tick()
     if not active or not db.actor then return end
+
+    update_follow()
+
+    if strategy ~= STRATEGY_INVISIBLE then return end
     if not (zftl_camera and zftl_camera.get_focus_pos) then return end
 
     local focus = zftl_camera.get_focus_pos()
@@ -163,8 +389,8 @@ function on_slow_tick()
     -- Guard against vanilla xr_patch.script resetting switch_distance
     apply_switch_distance()
 
-    -- Keep basic survival meters topped off while in commander mode
-    if db.actor then
+    -- Keep basic survival meters topped off while in invisible commander mode
+    if strategy == STRATEGY_INVISIBLE and db.actor then
         pcall(function()
             db.actor.health    = 1.0
             db.actor.power     = 1.0
@@ -175,10 +401,12 @@ function on_slow_tick()
 end
 
 function get_saved_origin()
+    if strategy == STRATEGY_PHYSICAL and db.actor then
+        return db.actor:position()
+    end
     return saved.actor_pos
 end
 
 function on_game_start()
     RegisterScriptCallback("on_enemy_eval", on_enemy_eval)
 end
-

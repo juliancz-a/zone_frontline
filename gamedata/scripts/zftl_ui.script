@@ -37,6 +37,7 @@ local MAX_MARKET_BTNS  = 5
 local MAX_BUILD_BTNS   = 9
 local MAX_TECH_BTNS    = 6
 local MAX_DIPLO_ROWS   = 6
+local MAX_CAMP_LVLS    = 7
 local MAX_ZONE_BANNERS = 8
 local MAX_BLDG_MARKERS = 12
 local MM_FOG_GRID      = 12
@@ -301,6 +302,8 @@ function ZFTL_HudWnd:InitControls()
     self:Register(self.btn_market, "zftl_btn_market")
     self.btn_diplo   = xml:Init3tButton("res_bar:btn_diplo", self.res_bar)
     self:Register(self.btn_diplo, "zftl_btn_diplo")
+    self.btn_campaign = xml:Init3tButton("res_bar:btn_campaign", self.res_bar)
+    self:Register(self.btn_campaign, "zftl_btn_campaign")
 
     -- Recruitment & Production Drawer
     self.recruit_panel = xml:InitStatic("recruit_panel", self)
@@ -414,6 +417,29 @@ function ZFTL_HudWnd:InitControls()
         }
     end
     self.diplo_panel:Show(false)
+
+    -- Zone Campaign & Hybrid FPS-RTS Drawer
+    self.campaign_panel = xml:InitStatic("campaign_panel", self)
+    xml:InitStatic("campaign_panel:bg", self.campaign_panel)
+    xml:InitTextWnd("campaign_panel:header", self.campaign_panel)
+    self.btn_camp_close = xml:Init3tButton("campaign_panel:btn_close", self.campaign_panel)
+    self:Register(self.btn_camp_close, "zftl_btn_camp_close")
+    self.btn_start_camp = xml:Init3tButton("campaign_panel:btn_start_camp", self.campaign_panel)
+    self:Register(self.btn_start_camp, "zftl_btn_start_camp")
+    self.btn_hybrid = xml:Init3tButton("campaign_panel:btn_hybrid", self.campaign_panel)
+    self:Register(self.btn_hybrid, "zftl_btn_hybrid")
+    self.btn_follow = xml:Init3tButton("campaign_panel:btn_follow", self.campaign_panel)
+    self:Register(self.btn_follow, "zftl_btn_follow")
+    self.txt_camp_log = xml:InitTextWnd("campaign_panel:log_txt", self.campaign_panel)
+    self.camp_lvl_btns = {}
+    for i = 1, MAX_CAMP_LVLS do
+        local btn = xml:Init3tButton("campaign_panel:lvl_btn", self.campaign_panel)
+        btn:SetWndPos(vector2():set(12, 62 + (i - 1) * 29))
+        self:Register(btn, "zftl_camp_lvl_" .. i)
+        btn:Show(false)
+        self.camp_lvl_btns[i] = { btn = btn, level_name = nil }
+    end
+    self.campaign_panel:Show(false)
 
     -- AoE2-Style Bottom Selection Panel
     self.sel_panel = xml:InitStatic("sel_panel", self)
@@ -565,6 +591,18 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_tech_close",    ui_events.BUTTON_CLICKED, self.OnBtnTechClose,    self)
     self:AddCallback("zftl_btn_diplo",         ui_events.BUTTON_CLICKED, self.OnBtnDiplo,        self)
     self:AddCallback("zftl_btn_diplo_close",   ui_events.BUTTON_CLICKED, self.OnBtnDiploClose,   self)
+    self:AddCallback("zftl_btn_campaign",      ui_events.BUTTON_CLICKED, self.OnBtnCampaign,     self)
+    self:AddCallback("zftl_btn_camp_close",    ui_events.BUTTON_CLICKED, self.OnBtnCampClose,    self)
+    self:AddCallback("zftl_btn_start_camp",    ui_events.BUTTON_CLICKED, self.OnBtnStartCamp,    self)
+    self:AddCallback("zftl_btn_hybrid",        ui_events.BUTTON_CLICKED, self.OnBtnHybrid,       self)
+    self:AddCallback("zftl_btn_follow",        ui_events.BUTTON_CLICKED, self.OnBtnFollow,       self)
+
+    for i = 1, MAX_CAMP_LVLS do
+        local idx = i
+        self:AddCallback("zftl_camp_lvl_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnCampLevelClicked(idx)
+        end, self)
+    end
 
     for i = 1, MAX_RECRUIT_BTNS do
         local idx = i
@@ -674,11 +712,12 @@ function ZFTL_HudWnd:HideAllBldgMarkers()
 end
 
 function ZFTL_HudWnd:CloseAllDrawers()
-    if self.recruit_panel then self.recruit_panel:Show(false) end
-    if self.market_panel  then self.market_panel:Show(false)  end
-    if self.build_panel   then self.build_panel:Show(false)   end
-    if self.tech_panel    then self.tech_panel:Show(false)    end
-    if self.diplo_panel   then self.diplo_panel:Show(false)   end
+    if self.recruit_panel  then self.recruit_panel:Show(false)  end
+    if self.market_panel   then self.market_panel:Show(false)   end
+    if self.build_panel    then self.build_panel:Show(false)    end
+    if self.tech_panel     then self.tech_panel:Show(false)     end
+    if self.diplo_panel    then self.diplo_panel:Show(false)    end
+    if self.campaign_panel then self.campaign_panel:Show(false) end
 end
 
 function ZFTL_HudWnd:RefreshCmdHeader()
@@ -709,8 +748,9 @@ function ZFTL_HudWnd:IsCursorOverHud()
     if self.market_panel  and self.market_panel:IsShown()  and self.market_panel:IsCursorOverWindow()  then return true end
     if self.build_panel   and self.build_panel:IsShown()   and self.build_panel:IsCursorOverWindow()   then return true end
     if self.tech_panel    and self.tech_panel:IsShown()    and self.tech_panel:IsCursorOverWindow()    then return true end
-    if self.diplo_panel   and self.diplo_panel:IsShown()   and self.diplo_panel:IsCursorOverWindow()   then return true end
-    if self.match_panel   and self.match_panel:IsShown()   and self.match_panel:IsCursorOverWindow()   then return true end
+    if self.diplo_panel    and self.diplo_panel:IsShown()    and self.diplo_panel:IsCursorOverWindow()    then return true end
+    if self.campaign_panel and self.campaign_panel:IsShown() and self.campaign_panel:IsCursorOverWindow() then return true end
+    if self.match_panel    and self.match_panel:IsShown()    and self.match_panel:IsCursorOverWindow()    then return true end
     return false
 end
 
@@ -789,6 +829,50 @@ end
 
 function ZFTL_HudWnd:OnBtnDiploClose()
     if self.diplo_panel then self.diplo_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBtnCampaign()
+    if not self.campaign_panel then return end
+    local show = not self.campaign_panel:IsShown()
+    self:CloseAllDrawers()
+    self.campaign_panel:Show(show)
+    if show then
+        self:RefreshCampaignPanel()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnCampClose()
+    if self.campaign_panel then self.campaign_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBtnStartCamp()
+    if zftl_core and zftl_core.start_campaign then
+        zftl_core.start_campaign()
+    elseif zftl_campaign and zftl_campaign.start_campaign then
+        zftl_campaign.start_campaign()
+    end
+    self:RefreshCampaignPanel()
+end
+
+function ZFTL_HudWnd:OnBtnHybrid()
+    if not (zftl_core and zftl_core.set_mode and zftl_core.get_mode) then return end
+    local cur = zftl_core.get_mode()
+    zftl_core.set_mode(cur == "hybrid" and "skirmish" or "hybrid")
+    self:RefreshCampaignPanel()
+end
+
+function ZFTL_HudWnd:OnBtnFollow()
+    if zftl_anchor and zftl_anchor.toggle_follow_selected then
+        zftl_anchor.toggle_follow_selected()
+    end
+    self:RefreshCampaignPanel()
+end
+
+function ZFTL_HudWnd:OnCampLevelClicked(idx)
+    local item = self.camp_lvl_btns and self.camp_lvl_btns[idx]
+    if not (item and item.level_name and zftl_campaign and zftl_campaign.dispatch_selected_to_level) then return end
+    zftl_campaign.dispatch_selected_to_level(item.level_name)
+    self:RefreshCampaignPanel()
 end
 
 function ZFTL_HudWnd:OnDiploAction(idx, action)
@@ -1907,6 +1991,63 @@ function ZFTL_HudWnd:UpdateOcclusionBatch()
     end
 end
 
+function ZFTL_HudWnd:RefreshCampaignPanel()
+    if not (self.campaign_panel and self.campaign_panel:IsShown()) then return end
+
+    if self.btn_hybrid and zftl_core and zftl_core.get_mode then
+        local m = zftl_core.get_mode()
+        self.btn_hybrid:TextControl():SetText(m == "hybrid" and "Mode: FPS-Hybrid" or "Mode: Commander")
+    end
+    if self.btn_follow and zftl_anchor and zftl_anchor.get_follow_unit then
+        local fid = zftl_anchor.get_follow_unit()
+        self.btn_follow:TextControl():SetText(fid and ("Follow: #" .. tostring(fid)) or "Follow Sel: OFF")
+    end
+
+    if zftl_campaign and zftl_campaign.get_level_list then
+        local cur_lvl = level and level.name and tostring(level.name()) or "l01_escape"
+        local graph = zftl_campaign.get_world_map and zftl_campaign.get_world_map() or {}
+        local adj = (graph[cur_lvl] and graph[cur_lvl].neighbors) or {}
+        local adj_set = {}
+        for i = 1, #adj do adj_set[adj[i]] = true end
+
+        local lvls = zftl_campaign.get_level_list() or {}
+        -- Prioritize current level + adjacent levels first
+        table.sort(lvls, function(a, b)
+            local a_prio = (a.level_name == cur_lvl and 0) or (adj_set[a.level_name] and 1) or 2
+            local b_prio = (b.level_name == cur_lvl and 0) or (adj_set[b.level_name] and 1) or 2
+            if a_prio ~= b_prio then return a_prio < b_prio end
+            return tostring(a.level_name) < tostring(b.level_name)
+        end)
+
+        for i = 1, MAX_CAMP_LVLS do
+            local slot = self.camp_lvl_btns[i]
+            local l = lvls[i]
+            if slot and l then
+                slot.level_name = l.level_name
+                local rosters = zftl_campaign.get_rosters and zftl_campaign.get_rosters(l.level_name) or {}
+                local tag = (l.level_name == cur_lvl and "[HERE] ") or (adj_set[l.level_name] and "[ADJ] " or "")
+                slot.btn:TextControl():SetText(string_format("%s%s | Owner: %s | Squads: %d",
+                    tag, tostring(l.label or l.level_name), tostring(l.owner or "none"), #rosters))
+                slot.btn:Show(true)
+            elseif slot then
+                slot.level_name = nil
+                slot.btn:Show(false)
+            end
+        end
+
+        if self.txt_camp_log and zftl_campaign.get_recent_events then
+            local evs = zftl_campaign.get_recent_events() or {}
+            if #evs > 0 then
+                self.txt_camp_log:SetText(evs[1])
+            elseif zftl_campaign.is_campaign_active and zftl_campaign.is_campaign_active() then
+                self.txt_camp_log:SetText("Campaign active. Click an [ADJ] level to dispatch selected squad.")
+            else
+                self.txt_camp_log:SetText("Click 'Start Campaign' for persistent multi-level Zone conquest.")
+            end
+        end
+    end
+end
+
 function ZFTL_HudWnd:UpdateTelemetry()
     if self.txt_cam and zftl_camera and zftl_camera.get_telemetry then
         local fx, fy, fz, dist, ydeg = zftl_camera.get_telemetry()
@@ -1934,6 +2075,7 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:RefreshBuildPanel()
     self:RefreshTechPanel()
     self:RefreshDiploPanel()
+    self:RefreshCampaignPanel()
     self:UpdateSelectionPanel()
     self:RefreshCmdHeader()
 end

@@ -1,0 +1,1540 @@
+--[[
+    Zone Frontline — Persistent Multi-Level Zone Campaign & Offline A-Life (zftl_campaign.script)
+
+    Manages:
+      1. Connected 13-level Zone Strategic Graph (`ZONE_GRAPH`) verified against
+         Anomaly's `game_levels.ltx` topology.
+      2. Persistent campaign state (`active`, `player_faction`, `levels`,
+         `rosters`, `event_log`) serialized via `zftl_on_save_state` / `zftl_on_load_state`.
+      3. Offline A-Life simulation (`on_slow_tick(dt)`):
+           - Offline economy income per owned unloaded level
+           - Cross-level squad transit countdown & active-map deployment
+           - Periodic offline auto-battles with rank weighting, 1.2x defender
+             bonus, attrition, veterancy XP (+25), and ownership flips
+      4. Cross-level dispatch (`dispatch_squad_to_level`,
+         `dispatch_active_squad_to_level`, `dispatch_selected_to_level`).
+      5. Level transition bridge (`on_level_leaving`, `on_level_entered`) syncing
+         online squads, territory ownership, and per-level RTS subsystems.
+
+    Stores plain primitives and numeric IDs only (never caches C++ userdata).
+--]]
+
+local pairs               = pairs
+local ipairs              = ipairs
+local type                = type
+local tonumber            = tonumber
+local tostring            = tostring
+local pcall               = pcall
+local math_floor          = math.floor
+local math_max            = math.max
+local math_min            = math.min
+local table_remove        = table.remove
+local table_sort          = table.sort
+local string_format       = string.format
+local string_gsub         = string.gsub
+local level               = level
+local vector              = vector
+local alife               = alife
+local alife_object        = alife_object
+local alife_release       = alife_release
+local character_community = character_community
+
+local INVALID_LVID          = 4294967295
+local TRANSIT_TIME_SEC      = 25.0
+local SKIRMISH_INTERVAL_SEC = 10.0
+local MAX_EVENT_LOG         = 15
+local VET_XP_WIN            = 25
+local DEFENDER_POWER_BONUS  = 1.2
+
+local VET_TIER_THRESHOLDS = {
+    { tier = 4, xp = 250 },
+    { tier = 3, xp = 120 },
+    { tier = 2, xp = 50 },
+    { tier = 1, xp = 0 },
+}
+
+local LEVEL_ORDER = {
+    "l01_escape",
+    "k00_marsh",
+    "l02_garbage",
+    "k01_darkscape",
+    "l03_agroprom",
+    "l04_darkvalley",
+    "l05_bar",
+    "l08_yantar",
+    "l07_military",
+    "l09_deadcity",
+    "l10_red_forest",
+    "zaton",
+    "jupiter",
+}
+
+-- ---------------------------------------------------------------------------
+-- 1. Connected Zone Strategic Graph (13 Anomaly Levels)
+-- ---------------------------------------------------------------------------
+ZONE_GRAPH = {
+    l01_escape = {
+        id            = "l01_escape",
+        display_name  = "Cordon",
+        neighbors     = { "k00_marsh", "l02_garbage", "k01_darkscape" },
+        base_rubles   = 180,
+        base_supplies = 20,
+        default_owner = "stalker",
+    },
+    k00_marsh = {
+        id            = "k00_marsh",
+        display_name  = "Great Swamps",
+        neighbors     = { "l01_escape", "l03_agroprom" },
+        base_rubles   = 150,
+        base_supplies = 18,
+        default_owner = "csky",
+    },
+    l02_garbage = {
+        id            = "l02_garbage",
+        display_name  = "Garbage",
+        neighbors     = { "l01_escape", "l03_agroprom", "l04_darkvalley", "l05_bar" },
+        base_rubles   = 220,
+        base_supplies = 30,
+        default_owner = "bandit",
+    },
+    k01_darkscape = {
+        id            = "k01_darkscape",
+        display_name  = "Darkscape",
+        neighbors     = { "l01_escape", "l04_darkvalley" },
+        base_rubles   = 140,
+        base_supplies = 15,
+        default_owner = "bandit",
+    },
+    l03_agroprom = {
+        id            = "l03_agroprom",
+        display_name  = "Agroprom",
+        neighbors     = { "k00_marsh", "l02_garbage", "l08_yantar" },
+        base_rubles   = 240,
+        base_supplies = 32,
+        default_owner = "army",
+    },
+    l04_darkvalley = {
+        id            = "l04_darkvalley",
+        display_name  = "Dark Valley",
+        neighbors     = { "k01_darkscape", "l02_garbage" },
+        base_rubles   = 230,
+        base_supplies = 28,
+        default_owner = "bandit",
+    },
+    l05_bar = {
+        id            = "l05_bar",
+        display_name  = "Rostok / Bar",
+        neighbors     = { "l02_garbage", "l07_military", "l08_yantar" },
+        base_rubles   = 300,
+        base_supplies = 35,
+        default_owner = "dolg",
+    },
+    l08_yantar = {
+        id            = "l08_yantar",
+        display_name  = "Yantar",
+        neighbors     = { "l03_agroprom", "l05_bar", "l09_deadcity" },
+        base_rubles   = 260,
+        base_supplies = 22,
+        default_owner = "ecolog",
+    },
+    l07_military = {
+        id            = "l07_military",
+        display_name  = "Army Warehouses",
+        neighbors     = { "l05_bar", "l09_deadcity", "l10_red_forest" },
+        base_rubles   = 280,
+        base_supplies = 34,
+        default_owner = "freedom",
+    },
+    l09_deadcity = {
+        id            = "l09_deadcity",
+        display_name  = "Dead City",
+        neighbors     = { "l08_yantar", "l07_military", "l10_red_forest" },
+        base_rubles   = 270,
+        base_supplies = 30,
+        default_owner = "killer",
+    },
+    l10_red_forest = {
+        id            = "l10_red_forest",
+        display_name  = "Red Forest",
+        neighbors     = { "l07_military", "l09_deadcity", "zaton", "jupiter" },
+        base_rubles   = 320,
+        base_supplies = 40,
+        default_owner = nil,
+    },
+    zaton = {
+        id            = "zaton",
+        display_name  = "Zaton",
+        neighbors     = { "l10_red_forest", "jupiter" },
+        base_rubles   = 350,
+        base_supplies = 42,
+        default_owner = "stalker",
+    },
+    jupiter = {
+        id            = "jupiter",
+        display_name  = "Jupiter",
+        neighbors     = { "l10_red_forest", "zaton" },
+        base_rubles   = 350,
+        base_supplies = 42,
+        default_owner = "freedom",
+    },
+}
+
+-- ---------------------------------------------------------------------------
+-- 2. Persistent Campaign State (Primitives Only)
+-- ---------------------------------------------------------------------------
+local active               = false
+local player_faction       = "stalker"
+local current_active_level = nil
+local pending_level_enter  = nil
+local next_roster_seq      = 1
+local skirmish_timer       = 0
+local levels               = {} -- { [lvl] = { id, owner, garrison_power, contested } }
+local rosters              = {} -- { [uid] = { uid, faction_id, template_id, rank_tier, vet_xp, health_ratio, level_name, transit_to, transit_eta } }
+local event_log            = {} -- array of strings (max MAX_EVENT_LOG)
+local econ_accum           = {} -- { [fac] = { rubles = number, supplies = number } }
+
+-- ---------------------------------------------------------------------------
+-- Internal Helpers
+-- ---------------------------------------------------------------------------
+local function normalize_faction(fac)
+    if type(fac) ~= "string" or fac == "" then
+        return nil
+    end
+    local clean = string_gsub(fac, "^actor_", "")
+    if clean == "" then
+        return nil
+    end
+    return clean
+end
+
+local function get_current_level_name()
+    if level and level.present and level.present() and level.name then
+        local lvl = level.name()
+        if lvl and lvl ~= "" then
+            return tostring(lvl)
+        end
+    end
+    return nil
+end
+
+local function get_level_display_name(lvl)
+    local def = ZONE_GRAPH[lvl]
+    return (def and def.display_name) or tostring(lvl or "Unknown")
+end
+
+local function is_hostile(fac_a, fac_b)
+    if not fac_a or not fac_b or fac_a == fac_b then
+        return false
+    end
+    if zftl_factions and zftl_factions.is_hostile then
+        return zftl_factions.is_hostile(fac_a, fac_b) == true
+    end
+    if game_relations and game_relations.is_factions_enemies then
+        local ok, res = pcall(game_relations.is_factions_enemies, fac_a, fac_b)
+        if ok then
+            return res == true
+        end
+    end
+    return false
+end
+
+local function is_allied_or_player(fac)
+    if not fac or fac == "" then return false end
+    if fac == player_faction then return true end
+    if zftl_factions and zftl_factions.is_allied then
+        return zftl_factions.is_allied(player_faction, fac) == true
+    end
+    return false
+end
+
+local function are_neighbors(lvl_a, lvl_b)
+    local def = ZONE_GRAPH[lvl_a]
+    if not (def and type(def.neighbors) == "table") then
+        return false
+    end
+    for i = 1, #def.neighbors do
+        if def.neighbors[i] == lvl_b then
+            return true
+        end
+    end
+    return false
+end
+
+local function allocate_roster_uid()
+    local uid = "c_" .. tostring(next_roster_seq)
+    next_roster_seq = next_roster_seq + 1
+    while rosters[uid] do
+        uid = "c_" .. tostring(next_roster_seq)
+        next_roster_seq = next_roster_seq + 1
+    end
+    return uid
+end
+
+local function recompute_rank_tier(entry)
+    local xp = tonumber(entry.vet_xp) or 0
+    local best = tonumber(entry.rank_tier) or 1
+    for i = 1, #VET_TIER_THRESHOLDS do
+        local row = VET_TIER_THRESHOLDS[i]
+        if xp >= row.xp then
+            if row.tier > best then
+                best = row.tier
+            end
+            break
+        end
+    end
+    entry.rank_tier = math_max(1, math_min(4, best))
+end
+
+local function push_event(fmt, ...)
+    local ok, msg = pcall(string_format, fmt, ...)
+    if not ok then
+        msg = tostring(fmt)
+    end
+    event_log[#event_log + 1] = msg
+    while #event_log > MAX_EVENT_LOG do
+        table_remove(event_log, 1)
+    end
+    zftl_events.log("campaign", "%s", msg)
+    return msg
+end
+
+local function compute_squad_power(entry, level_owner)
+    local tier = math_max(1, tonumber(entry.rank_tier) or 1)
+    local hp = math_max(0.1, math_min(1.0, tonumber(entry.health_ratio) or 1.0))
+    local p = tier * 18.0 * hp
+    if level_owner and entry.faction_id == level_owner then
+        p = p * DEFENDER_POWER_BONUS
+    end
+    return p
+end
+
+local function resolve_starter_template(fac)
+    if zftl_registry and zftl_registry.get_faction then
+        local fcfg = zftl_registry.get_faction(fac)
+        if fcfg then
+            if type(fcfg.starter_squads) == "table" and fcfg.starter_squads[1] then
+                return tostring(fcfg.starter_squads[1])
+            end
+            if fcfg.default_hq_unit and fcfg.default_hq_unit ~= "" then
+                return tostring(fcfg.default_hq_unit)
+            end
+        end
+    end
+    return tostring(fac) .. "_novice"
+end
+
+local function resolve_veteran_template(fac)
+    local cand = tostring(fac) .. "_veteran"
+    if zftl_registry and zftl_registry.get_unit then
+        if zftl_registry.get_unit(cand) then
+            return cand
+        end
+        local adv = tostring(fac) .. "_advanced"
+        if zftl_registry.get_unit(adv) then
+            return adv
+        end
+    end
+    return resolve_starter_template(fac)
+end
+
+local function collect_campaign_factions(p_fac)
+    local seen = {}
+    local list = {}
+
+    local function add_fac(f)
+        local nf = normalize_faction(f)
+        if nf and not seen[nf] then
+            seen[nf] = true
+            list[#list + 1] = nf
+        end
+    end
+
+    add_fac(p_fac)
+    for i = 1, #LEVEL_ORDER do
+        local def = ZONE_GRAPH[LEVEL_ORDER[i]]
+        if def and def.default_owner then
+            add_fac(def.default_owner)
+        end
+    end
+    if zftl_registry and zftl_registry.get_factions then
+        local facs = zftl_registry.get_factions()
+        if type(facs) == "table" then
+            for fac_id, _ in pairs(facs) do
+                add_fac(fac_id)
+            end
+        end
+    end
+
+    return list
+end
+
+local function resolve_online_spawn_point(lvl, fac)
+    local map_cfg = (zftl_registry and zftl_registry.get_map_config)
+        and zftl_registry.get_map_config(lvl)
+        or nil
+
+    -- 1. Try nearest friendly dropoff in zftl_territory
+    if zftl_territory and zftl_territory.get_nearest_dropoff then
+        local drop = zftl_territory.get_nearest_dropoff(fac, nil)
+        if drop and drop.pos then
+            local p = vector():set(drop.pos.x or 0, drop.pos.y or 0, drop.pos.z or 0)
+            local lvid = tonumber(drop.lvid)
+            if lvid and lvid < INVALID_LVID then
+                return p, lvid
+            end
+            return p, nil
+        end
+    end
+
+    -- 2. Try faction_starts zone center in map_cfg
+    if map_cfg and map_cfg.faction_starts and map_cfg.zones then
+        local zid = map_cfg.faction_starts[fac]
+        local z = zid and map_cfg.zones[zid] or nil
+        if z then
+            if z.smart_terrain and SIMBOARD and SIMBOARD.smarts_by_names then
+                local sm = SIMBOARD.smarts_by_names[z.smart_terrain]
+                if sm and sm.position then
+                    local lvid = tonumber(sm.m_level_vertex_id)
+                    if not (lvid and lvid < INVALID_LVID) then lvid = nil end
+                    return vector():set(sm.position.x, sm.position.y, sm.position.z), lvid
+                end
+            end
+            if z.center then
+                return vector():set(z.center.x, z.center.y, z.center.z), nil
+            end
+        end
+    end
+
+    -- 3. Fallback to first zone on the map, camera focus, or actor position
+    if zftl_territory and zftl_territory.get_zone_list then
+        local zlist = zftl_territory.get_zone_list()
+        if zlist and zlist[1] and zlist[1].pos then
+            local zp = zlist[1].pos
+            local lvid = tonumber(zlist[1].lvid)
+            if not (lvid and lvid < INVALID_LVID) then lvid = nil end
+            return vector():set(zp.x or 0, zp.y or 0, zp.z or 0), lvid
+        end
+    end
+
+    if zftl_camera and zftl_camera.get_focus_pos then
+        local fpos = zftl_camera.get_focus_pos()
+        if fpos then
+            return fpos, nil
+        end
+    end
+
+    if db and db.actor then
+        return db.actor:position(), nil
+    end
+
+    return nil, nil
+end
+
+local function deploy_roster_squad_online(entry, lvl)
+    if not (entry and zftl_units and zftl_units.spawn_unit_template) then
+        return nil
+    end
+    if not (level and level.present and level.present() and db and db.actor) then
+        return nil
+    end
+
+    local pos, lvid = resolve_online_spawn_point(lvl, entry.faction_id)
+    if not pos then
+        return nil
+    end
+
+    local handle = zftl_units.spawn_unit_template(entry.template_id, entry.faction_id, pos, lvid)
+    if not handle then
+        return nil
+    end
+
+    local target_tier = math_max(1, math_min(4, tonumber(entry.rank_tier) or 1))
+    local target_xp = tonumber(entry.vet_xp) or 0
+    handle.rank_tier = target_tier
+    handle.vet_xp = target_xp
+    handle.level_name = lvl
+
+    if zftl_tech and zftl_tech.promote_unit and target_tier >= 2 then
+        pcall(zftl_tech.promote_unit, handle, target_tier)
+    end
+
+    -- Apply persisted health ratio if wounded in offline combat
+    local hp_ratio = tonumber(entry.health_ratio) or 1.0
+    if hp_ratio > 0 and hp_ratio < 0.99 and type(handle.member_ids) == "table" then
+        local clamped_hp = math_max(0.20, math_min(1.0, hp_ratio))
+        for i = 1, #handle.member_ids do
+            local obj = level.object_by_id(handle.member_ids[i])
+            if obj and obj:alive() then
+                pcall(function() obj.health = clamped_hp end)
+            end
+        end
+    end
+
+    -- Remove deployed offline entry so active handle owns live state until leaving level
+    rosters[entry.uid] = nil
+    return handle
+end
+
+local function update_unloaded_level_metrics(cur_lvl)
+    local by_lvl = {}
+    for _, sq in pairs(rosters) do
+        if sq and not sq.transit_to and sq.level_name and sq.level_name ~= cur_lvl then
+            local lvl = sq.level_name
+            if not by_lvl[lvl] then
+                by_lvl[lvl] = {}
+            end
+            by_lvl[lvl][#by_lvl[lvl] + 1] = sq
+        end
+    end
+
+    for i = 1, #LEVEL_ORDER do
+        local lvl = LEVEL_ORDER[i]
+        if lvl ~= cur_lvl and levels[lvl] then
+            local lst = levels[lvl]
+            local squads = by_lvl[lvl] or {}
+            local facs_seen = {}
+            local facs_list = {}
+            local owner_power = 0
+
+            for k = 1, #squads do
+                local sq = squads[k]
+                local f = sq.faction_id
+                if f and not facs_seen[f] then
+                    facs_seen[f] = true
+                    facs_list[#facs_list + 1] = f
+                end
+                if lst.owner and f == lst.owner then
+                    owner_power = owner_power + compute_squad_power(sq, lst.owner)
+                end
+            end
+
+            local has_clash = false
+            if #facs_list >= 2 then
+                for a = 1, #facs_list - 1 do
+                    for b = a + 1, #facs_list do
+                        if is_hostile(facs_list[a], facs_list[b]) then
+                            has_clash = true
+                            break
+                        end
+                    end
+                    if has_clash then break end
+                end
+            end
+
+            lst.contested = has_clash
+            lst.garrison_power = math_floor(owner_power + 0.5)
+        end
+    end
+
+    return by_lvl
+end
+
+local function resolve_offline_battles(cur_lvl, by_lvl)
+    for i = 1, #LEVEL_ORDER do
+        local lvl = LEVEL_ORDER[i]
+        local lst = levels[lvl]
+        if lvl ~= cur_lvl and lst then
+            local squads = by_lvl[lvl]
+            if squads and #squads > 0 then
+                local fac_power = {}
+                local facs_list = {}
+                for k = 1, #squads do
+                    local sq = squads[k]
+                    local f = sq.faction_id
+                    if f then
+                        if not fac_power[f] then
+                            fac_power[f] = 0
+                            facs_list[#facs_list + 1] = f
+                        end
+                        fac_power[f] = fac_power[f] + compute_squad_power(sq, lst.owner)
+                    end
+                end
+
+                if lst.contested then
+                    local wiped_count = 0
+                    local survivors = {}
+
+                    for k = 1, #squads do
+                        local sq = squads[k]
+                        local own_fac = sq.faction_id
+                        local enemy_power = 0
+                        for f, pwr in pairs(fac_power) do
+                            if is_hostile(own_fac, f) then
+                                enemy_power = enemy_power + pwr
+                            end
+                        end
+
+                        if enemy_power > 0 then
+                            local own_pwr = math_max(1.0, fac_power[own_fac] or 1.0)
+                            local ratio = enemy_power / own_pwr
+                            local dmg = math_min(0.45, math_max(0.08, 0.18 * ratio))
+                            sq.health_ratio = (tonumber(sq.health_ratio) or 1.0) - dmg
+                            if sq.health_ratio <= 0 then
+                                rosters[sq.uid] = nil
+                                wiped_count = wiped_count + 1
+                            else
+                                sq.vet_xp = (tonumber(sq.vet_xp) or 0) + VET_XP_WIN
+                                recompute_rank_tier(sq)
+                                survivors[#survivors + 1] = sq
+                            end
+                        else
+                            survivors[#survivors + 1] = sq
+                        end
+                    end
+
+                    -- Re-evaluate defenders and surviving factions
+                    local surv_power = {}
+                    local owner_alive = false
+                    for k = 1, #survivors do
+                        local sq = survivors[k]
+                        local f = sq.faction_id
+                        if lst.owner and f == lst.owner then
+                            owner_alive = true
+                        end
+                        surv_power[f] = (surv_power[f] or 0) + compute_squad_power(sq, lst.owner)
+                    end
+
+                    local flipped = false
+                    if (not lst.owner or not owner_alive) and #survivors > 0 then
+                        local best_fac = nil
+                        local best_pwr = -1
+                        for f, pwr in pairs(surv_power) do
+                            if pwr > best_pwr then
+                                best_pwr = pwr
+                                best_fac = f
+                            elseif pwr == best_pwr and best_fac and f < best_fac then
+                                best_fac = f
+                            end
+                        end
+                        if best_fac and best_fac ~= lst.owner then
+                            local prev_owner = lst.owner
+                            lst.owner = best_fac
+                            flipped = true
+                            push_event("%s captured %s%s!",
+                                best_fac,
+                                get_level_display_name(lvl),
+                                prev_owner and (" from " .. prev_owner) or "")
+                        end
+                    end
+
+                    if not flipped and (wiped_count > 0 or #survivors > 0) then
+                        push_event("Skirmish in %s: %d squad(s) lost (%s holds).",
+                            get_level_display_name(lvl),
+                            wiped_count,
+                            tostring(lst.owner or "neutral"))
+                    end
+                elseif not lst.owner and #facs_list > 0 then
+                    -- Uncontested neutral level claimed by dominant stationed faction
+                    local best_fac = nil
+                    local best_pwr = -1
+                    for f, pwr in pairs(fac_power) do
+                        if pwr > best_pwr then
+                            best_pwr = pwr
+                            best_fac = f
+                        elseif pwr == best_pwr and best_fac and f < best_fac then
+                            best_fac = f
+                        end
+                    end
+                    if best_fac then
+                        lst.owner = best_fac
+                        push_event("%s claimed %s.", best_fac, get_level_display_name(lvl))
+                    end
+                end
+            end
+        end
+    end
+
+    update_unloaded_level_metrics(cur_lvl)
+end
+
+-- ---------------------------------------------------------------------------
+-- 3. Campaign Start & Queries
+-- ---------------------------------------------------------------------------
+function start_campaign(player_fac)
+    if zftl_registry and zftl_registry.load_all then
+        zftl_registry.load_all(false)
+    end
+
+    local p_fac = normalize_faction(player_fac)
+        or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction())
+        or "stalker"
+
+    active               = true
+    player_faction       = p_fac
+    current_active_level = nil
+    pending_level_enter  = nil
+    next_roster_seq      = 1
+    skirmish_timer       = 0
+    levels               = {}
+    rosters              = {}
+    event_log            = {}
+    econ_accum           = {}
+
+    -- Initialize strategic level map & starter veteran rosters
+    for i = 1, #LEVEL_ORDER do
+        local lvl = LEVEL_ORDER[i]
+        local def = ZONE_GRAPH[lvl]
+        local owner = def.default_owner
+        levels[lvl] = {
+            id             = lvl,
+            display_name   = def.display_name,
+            owner          = owner,
+            garrison_power = owner and 100 or 0,
+            contested      = false,
+        }
+
+        if owner then
+            local uid1 = allocate_roster_uid()
+            rosters[uid1] = {
+                uid          = uid1,
+                faction_id   = owner,
+                template_id  = resolve_starter_template(owner),
+                rank_tier    = 1,
+                vet_xp       = 15,
+                health_ratio = 1.0,
+                level_name   = lvl,
+                transit_to   = nil,
+                transit_eta  = 0,
+            }
+            local uid2 = allocate_roster_uid()
+            rosters[uid2] = {
+                uid          = uid2,
+                faction_id   = owner,
+                template_id  = resolve_veteran_template(owner),
+                rank_tier    = 2,
+                vet_xp       = 60,
+                health_ratio = 1.0,
+                level_name   = lvl,
+                transit_to   = nil,
+                transit_eta  = 0,
+            }
+        end
+    end
+
+    -- Initialize economy & diplomacy for all Zone factions
+    local all_facs = collect_campaign_factions(p_fac)
+    if zftl_economy and zftl_economy.init_faction then
+        for i = 1, #all_facs do
+            zftl_economy.init_faction(all_facs[i])
+        end
+    end
+
+    local ai_facs = {}
+    for i = 1, #all_facs do
+        if all_facs[i] ~= p_fac then
+            ai_facs[#ai_facs + 1] = all_facs[i]
+        end
+    end
+    if zftl_factions and zftl_factions.init_skirmish then
+        zftl_factions.init_skirmish(p_fac, ai_facs)
+    end
+
+    local cur_lvl = get_current_level_name()
+    if cur_lvl and level and level.present and level.present() and db and db.actor then
+        on_level_entered(cur_lvl)
+    else
+        update_unloaded_level_metrics(nil)
+    end
+
+    push_event("Zone Campaign started as %s.", p_fac)
+    return true
+end
+
+function is_campaign_active()
+    return active == true
+end
+
+function get_player_faction()
+    return player_faction
+end
+
+function get_level_info(lvl)
+    if not lvl or not ZONE_GRAPH[lvl] then
+        return nil
+    end
+    local def = ZONE_GRAPH[lvl]
+    local st = levels[lvl] or {
+        id             = lvl,
+        owner          = def.default_owner,
+        garrison_power = def.default_owner and 100 or 0,
+        contested      = false,
+    }
+
+    local stationed_count = 0
+    local incoming_count = 0
+    for _, sq in pairs(rosters) do
+        if sq.transit_to == lvl then
+            incoming_count = incoming_count + 1
+        elseif not sq.transit_to and sq.level_name == lvl then
+            stationed_count = stationed_count + 1
+        end
+    end
+
+    local neighbors_copy = {}
+    for i = 1, #def.neighbors do
+        neighbors_copy[i] = def.neighbors[i]
+    end
+
+    return {
+        id              = lvl,
+        display_name    = def.display_name,
+        neighbors       = neighbors_copy,
+        base_rubles     = def.base_rubles,
+        base_supplies   = def.base_supplies,
+        default_owner   = def.default_owner,
+        owner           = st.owner,
+        garrison_power  = st.garrison_power or 0,
+        contested       = (st.contested == true),
+        stationed_count = stationed_count,
+        incoming_count  = incoming_count,
+        is_current      = (get_current_level_name() == lvl),
+    }
+end
+
+function get_level_list()
+    local out = {}
+    for i = 1, #LEVEL_ORDER do
+        local info = get_level_info(LEVEL_ORDER[i])
+        if info then
+            out[#out + 1] = info
+        end
+    end
+    return out
+end
+
+function get_world_map()
+    local map_levels = {}
+    for i = 1, #LEVEL_ORDER do
+        local lvl = LEVEL_ORDER[i]
+        map_levels[lvl] = get_level_info(lvl)
+    end
+    return {
+        active         = (active == true),
+        player_faction = player_faction,
+        current_level  = get_current_level_name(),
+        levels         = map_levels,
+        graph          = ZONE_GRAPH,
+    }
+end
+
+function get_rosters(level_filter)
+    local out = {}
+    for _, sq in pairs(rosters) do
+        if not level_filter or sq.level_name == level_filter or sq.transit_to == level_filter then
+            out[#out + 1] = {
+                uid          = sq.uid,
+                faction_id   = sq.faction_id,
+                template_id  = sq.template_id,
+                rank_tier    = sq.rank_tier,
+                vet_xp       = sq.vet_xp,
+                health_ratio = sq.health_ratio,
+                level_name   = sq.level_name,
+                transit_to   = sq.transit_to,
+                transit_eta  = sq.transit_eta,
+                online       = false,
+            }
+        end
+    end
+
+    -- Include online combat/leader handles on the active level if queried for all or active level
+    local cur_lvl = get_current_level_name()
+    if cur_lvl and (not level_filter or level_filter == cur_lvl) and zftl_units and zftl_units.get_all_handles then
+        for _, h in pairs(zftl_units.get_all_handles()) do
+            if type(h) == "table" and (h.role == "combat" or h.role == "leader") then
+                local alive_count = 0
+                local hp_sum = 0
+                if type(h.member_ids) == "table" then
+                    for i = 1, #h.member_ids do
+                        local obj = level and level.object_by_id and level.object_by_id(h.member_ids[i]) or nil
+                        if obj and obj:alive() then
+                            alive_count = alive_count + 1
+                            hp_sum = hp_sum + (tonumber(obj.health) or 1.0)
+                        end
+                    end
+                end
+                if alive_count > 0 then
+                    out[#out + 1] = {
+                        uid          = h.uid,
+                        faction_id   = h.faction_id,
+                        template_id  = h.template_id,
+                        rank_tier    = tonumber(h.rank_tier) or 1,
+                        vet_xp       = tonumber(h.vet_xp) or 0,
+                        health_ratio = math_max(0.1, math_min(1.0, hp_sum / alive_count)),
+                        level_name   = cur_lvl,
+                        transit_to   = nil,
+                        transit_eta  = 0,
+                        online       = true,
+                    }
+                end
+            end
+        end
+    end
+
+    table_sort(out, function(a, b)
+        return tostring(a.uid) < tostring(b.uid)
+    end)
+    return out
+end
+
+function get_recent_events()
+    local copy = {}
+    for i = 1, #event_log do
+        copy[i] = event_log[i]
+    end
+    return copy
+end
+
+-- ---------------------------------------------------------------------------
+-- 4. Offline A-Life Simulation Slow Tick
+-- ---------------------------------------------------------------------------
+function on_slow_tick(dt)
+    if not active then return end
+    dt = tonumber(dt) or 0
+    if dt <= 0 then return end
+
+    if pending_level_enter then
+        local target = pending_level_enter
+        pending_level_enter = nil
+        on_level_entered(target)
+    end
+
+    local cur_lvl = get_current_level_name()
+
+    -- A. Offline Economy Income per unloaded owned level
+    if zftl_economy and zftl_economy.add_resource then
+        local scale = dt / 60.0
+        for i = 1, #LEVEL_ORDER do
+            local lvl = LEVEL_ORDER[i]
+            if lvl ~= cur_lvl then
+                local lst = levels[lvl]
+                local def = ZONE_GRAPH[lvl]
+                local owner = lst and lst.owner or nil
+                if owner and owner ~= "" and def then
+                    if not econ_accum[owner] then
+                        econ_accum[owner] = { rubles = 0, supplies = 0 }
+                    end
+                    local acc = econ_accum[owner]
+                    acc.rubles = (acc.rubles or 0) + ((tonumber(def.base_rubles) or 0) * scale)
+                    acc.supplies = (acc.supplies or 0) + ((tonumber(def.base_supplies) or 0) * scale)
+
+                    if acc.rubles >= 1.0 then
+                        local whole_r = math_floor(acc.rubles)
+                        acc.rubles = acc.rubles - whole_r
+                        zftl_economy.add_resource(owner, "rubles", whole_r, "campaign_offline:" .. lvl)
+                    end
+                    if acc.supplies >= 1.0 then
+                        local whole_s = math_floor(acc.supplies)
+                        acc.supplies = acc.supplies - whole_s
+                        zftl_economy.add_resource(owner, "supplies", whole_s, "campaign_offline:" .. lvl)
+                    end
+                end
+            end
+        end
+    end
+
+    -- B. Cross-Level Squad Transit & Active-Map Deployment
+    local moving_uids = {}
+    for uid, sq in pairs(rosters) do
+        if sq and sq.transit_to and sq.transit_to ~= "" then
+            moving_uids[#moving_uids + 1] = uid
+        end
+    end
+
+    for i = 1, #moving_uids do
+        local sq = rosters[moving_uids[i]]
+        if sq and sq.transit_to then
+            sq.transit_eta = (tonumber(sq.transit_eta) or 0) - dt
+            if sq.transit_eta <= 0 then
+                local dest = sq.transit_to
+                sq.level_name = dest
+                sq.transit_to = nil
+                sq.transit_eta = 0
+
+                push_event("[%s] %s arrived in %s.",
+                    tostring(sq.faction_id), tostring(sq.template_id), get_level_display_name(dest))
+
+                if dest == cur_lvl and level and level.present and level.present() and db and db.actor then
+                    deploy_roster_squad_online(sq, cur_lvl)
+                end
+            end
+        end
+    end
+
+    -- C. Offline Auto-Battles on Unloaded Contested Levels
+    local by_lvl = update_unloaded_level_metrics(cur_lvl)
+    skirmish_timer = skirmish_timer + dt
+    if skirmish_timer >= SKIRMISH_INTERVAL_SEC then
+        skirmish_timer = 0
+        resolve_offline_battles(cur_lvl, by_lvl)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- 5. Cross-Level Squad Dispatch
+-- ---------------------------------------------------------------------------
+function dispatch_active_squad_to_level(npc_id, target_level)
+    if not active then return false, "campaign_inactive" end
+    if not (npc_id and target_level and ZONE_GRAPH[target_level]) then
+        return false, "invalid_target"
+    end
+
+    local cur_lvl = get_current_level_name()
+    if not (cur_lvl and ZONE_GRAPH[cur_lvl]) then
+        return false, "unknown_current_level"
+    end
+    if cur_lvl == target_level then
+        return false, "same_level"
+    end
+    if not are_neighbors(cur_lvl, target_level) then
+        return false, "not_adjacent"
+    end
+
+    local handle = nil
+    if zftl_units then
+        if type(npc_id) == "string" and zftl_units.get_handle then
+            handle = zftl_units.get_handle(npc_id)
+        elseif zftl_units.get_handle_by_npc then
+            handle = zftl_units.get_handle_by_npc(tonumber(npc_id))
+        end
+    end
+
+    local fac = handle and handle.faction_id or nil
+    local tpl_id = handle and handle.template_id or nil
+    local rank_tier = handle and (tonumber(handle.rank_tier) or 1) or 1
+    local vet_xp = handle and (tonumber(handle.vet_xp) or 0) or 0
+    local squad_id = handle and tonumber(handle.squad_id) or nil
+    local member_ids = handle and handle.member_ids or nil
+
+    -- Fallback resolution if NPC isn't tracked by a UnitHandle yet
+    local obj = (type(npc_id) == "number" or tonumber(npc_id))
+        and (level and level.object_by_id and level.object_by_id(tonumber(npc_id)))
+        or nil
+
+    if not fac and obj and obj:alive() and character_community then
+        fac = normalize_faction(character_community(obj))
+    end
+    if not fac then fac = player_faction end
+    if not tpl_id or tpl_id == "" then
+        tpl_id = resolve_starter_template(fac)
+    end
+
+    if not squad_id and obj and get_object_squad then
+        local sq_obj = get_object_squad(obj)
+        if sq_obj then
+            squad_id = sq_obj.id
+        end
+    end
+
+    -- Calculate surviving average health ratio before releasing online squad
+    local hp_sum = 0
+    local alive_cnt = 0
+    if type(member_ids) == "table" and #member_ids > 0 then
+        for i = 1, #member_ids do
+            local m = level and level.object_by_id and level.object_by_id(member_ids[i]) or nil
+            if m and m:alive() then
+                alive_cnt = alive_cnt + 1
+                hp_sum = hp_sum + (tonumber(m.health) or 1.0)
+            end
+        end
+    elseif obj and obj:alive() then
+        alive_cnt = 1
+        hp_sum = tonumber(obj.health) or 1.0
+    end
+    local hp_ratio = (alive_cnt > 0) and math_max(0.1, math_min(1.0, hp_sum / alive_cnt)) or 1.0
+
+    -- Cleanly remove online squad via alife_release and purge runtime handle
+    if squad_id and alife_object and alife_release then
+        local se_squad = alife_object(squad_id)
+        if se_squad then
+            pcall(alife_release, se_squad)
+        end
+    elseif type(member_ids) == "table" and alife_object and alife_release then
+        for i = 1, #member_ids do
+            local se_npc = alife_object(member_ids[i])
+            if se_npc then
+                pcall(alife_release, se_npc)
+            end
+        end
+    elseif tonumber(npc_id) and alife_object and alife_release then
+        local se_npc = alife_object(tonumber(npc_id))
+        if se_npc then
+            pcall(alife_release, se_npc)
+        end
+    end
+
+    if handle and handle.uid and zftl_units and zftl_units.get_all_handles then
+        zftl_units.get_all_handles()[handle.uid] = nil
+    end
+    if zftl_selection and zftl_selection.prune_dead then
+        pcall(zftl_selection.prune_dead)
+    end
+    if zftl_units and zftl_units.refresh_tracked_units then
+        pcall(zftl_units.refresh_tracked_units)
+    end
+
+    local uid = allocate_roster_uid()
+    local entry = {
+        uid          = uid,
+        faction_id   = fac,
+        template_id  = tpl_id,
+        rank_tier    = rank_tier,
+        vet_xp       = vet_xp,
+        health_ratio = hp_ratio,
+        level_name   = cur_lvl,
+        transit_to   = target_level,
+        transit_eta  = TRANSIT_TIME_SEC,
+    }
+    rosters[uid] = entry
+
+    push_event("[%s] %s dispatched %s -> %s (ETA %.0fs).",
+        tostring(fac), tostring(tpl_id), get_level_display_name(cur_lvl),
+        get_level_display_name(target_level), TRANSIT_TIME_SEC)
+    return true, entry
+end
+
+function dispatch_squad_to_level(squad_uid, target_level)
+    if not active then return false, "campaign_inactive" end
+    if not (squad_uid and target_level and ZONE_GRAPH[target_level]) then
+        return false, "invalid_args"
+    end
+
+    local sq = rosters[squad_uid]
+    if not sq then
+        -- Allow dispatching an online unit handle UID directly
+        if zftl_units and zftl_units.get_handle then
+            local h = zftl_units.get_handle(squad_uid)
+            if h then
+                local rep_id = (type(h.member_ids) == "table" and h.member_ids[1]) or h.uid
+                return dispatch_active_squad_to_level(rep_id, target_level)
+            end
+        end
+        return false, "unknown_squad"
+    end
+
+    if sq.transit_to then
+        return false, "already_in_transit"
+    end
+    if sq.level_name == target_level then
+        return false, "same_level"
+    end
+    if not are_neighbors(sq.level_name, target_level) then
+        return false, "not_adjacent"
+    end
+
+    sq.transit_to = target_level
+    sq.transit_eta = TRANSIT_TIME_SEC
+
+    push_event("[%s] %s marching %s -> %s (ETA %.0fs).",
+        tostring(sq.faction_id), tostring(sq.template_id),
+        get_level_display_name(sq.level_name),
+        get_level_display_name(target_level), TRANSIT_TIME_SEC)
+    return true, sq
+end
+
+function dispatch_selected_to_level(target_level)
+    if not active then return false, 0, "campaign_inactive" end
+    if not (target_level and ZONE_GRAPH[target_level]) then
+        return false, 0, "invalid_target"
+    end
+    if not (zftl_selection and zftl_selection.get_selected_ids) then
+        return false, 0, "no_selection"
+    end
+
+    local sel = zftl_selection.get_selected_ids()
+    if type(sel) ~= "table" or #sel == 0 then
+        return false, 0, "nothing_selected"
+    end
+
+    local seen_squads = {}
+    local reps = {}
+    for i = 1, #sel do
+        local nid = sel[i]
+        local h = (zftl_units and zftl_units.get_handle_by_npc)
+            and zftl_units.get_handle_by_npc(nid)
+            or nil
+        local key = (h and h.uid) or ("npc_" .. tostring(nid))
+        if not seen_squads[key] then
+            seen_squads[key] = true
+            reps[#reps + 1] = nid
+        end
+    end
+
+    local dispatched = 0
+    local last_err = nil
+    for i = 1, #reps do
+        local ok, res = dispatch_active_squad_to_level(reps[i], target_level)
+        if ok then
+            dispatched = dispatched + 1
+        else
+            last_err = res
+        end
+    end
+
+    return dispatched > 0, dispatched, last_err
+end
+
+-- ---------------------------------------------------------------------------
+-- 6. Level Transition Bridge
+-- ---------------------------------------------------------------------------
+function on_level_leaving(prev_level)
+    if not active then return false end
+    local lvl = prev_level or current_active_level or get_current_level_name()
+    if not lvl or lvl == "" then return false end
+
+    -- 1. Snapshot dominant territory owner on prev_level
+    if levels[lvl] and zftl_territory and zftl_territory.get_zone_list then
+        local zlist = zftl_territory.get_zone_list()
+        if type(zlist) == "table" and #zlist > 0 then
+            local counts = {}
+            local any_contested = false
+            for i = 1, #zlist do
+                local z = zlist[i]
+                if z.contested then
+                    any_contested = true
+                end
+                if z.owner and z.owner ~= "" then
+                    counts[z.owner] = (counts[z.owner] or 0) + 1
+                end
+            end
+
+            local dom_fac = levels[lvl].owner
+            local best_cnt = -1
+            for fac, cnt in pairs(counts) do
+                if cnt > best_cnt then
+                    best_cnt = cnt
+                    dom_fac = fac
+                elseif cnt == best_cnt then
+                    if fac == levels[lvl].owner then
+                        dom_fac = fac
+                    elseif dom_fac ~= levels[lvl].owner and fac == player_faction then
+                        dom_fac = fac
+                    elseif dom_fac ~= levels[lvl].owner and dom_fac ~= player_faction and fac < dom_fac then
+                        dom_fac = fac
+                    end
+                end
+            end
+
+            levels[lvl].owner = dom_fac
+            levels[lvl].contested = any_contested
+        end
+    end
+
+    -- 2. Snapshot surviving player/allied (and garrison) zftl_units handles into rosters
+    if zftl_units and zftl_units.get_all_handles then
+        local all_handles = zftl_units.get_all_handles()
+        for uid, h in pairs(all_handles) do
+            if type(h) == "table" and (h.role == "combat" or h.role == "leader") then
+                local fac = h.faction_id
+                local keep = is_allied_or_player(fac)
+                    or (levels[lvl] and levels[lvl].owner and fac == levels[lvl].owner)
+                if keep then
+                    local alive_cnt = 0
+                    local hp_sum = 0
+                    if type(h.member_ids) == "table" then
+                        for i = 1, #h.member_ids do
+                            local nid = h.member_ids[i]
+                            local obj = level and level.object_by_id and level.object_by_id(nid) or nil
+                            if obj and obj:alive() then
+                                alive_cnt = alive_cnt + 1
+                                hp_sum = hp_sum + (tonumber(obj.health) or 1.0)
+                            elseif not obj and alife_object then
+                                local se = alife_object(nid)
+                                if se and (not se.alive or se:alive()) then
+                                    alive_cnt = alive_cnt + 1
+                                    hp_sum = hp_sum + 1.0
+                                end
+                            end
+                        end
+                    end
+
+                    if alive_cnt > 0 then
+                        local r_uid = allocate_roster_uid()
+                        rosters[r_uid] = {
+                            uid          = r_uid,
+                            faction_id   = tostring(fac or player_faction),
+                            template_id  = tostring(h.template_id or resolve_starter_template(fac or player_faction)),
+                            rank_tier    = math_max(1, tonumber(h.rank_tier) or 1),
+                            vet_xp       = tonumber(h.vet_xp) or 0,
+                            health_ratio = math_max(0.1, math_min(1.0, hp_sum / alive_cnt)),
+                            level_name   = lvl,
+                            transit_to   = nil,
+                            transit_eta  = 0,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    current_active_level = nil
+    update_unloaded_level_metrics(nil)
+    zftl_events.log("campaign", "Left level '%s' (owner=%s).",
+        tostring(lvl), tostring(levels[lvl] and levels[lvl].owner))
+    return true
+end
+
+function on_level_entered(new_level)
+    if not active then return false end
+    local lvl = new_level or get_current_level_name()
+    if not lvl or lvl == "" then return false end
+
+    current_active_level = lvl
+    pending_level_enter  = nil
+
+    if zftl_registry and zftl_registry.load_all then
+        zftl_registry.load_all(false)
+    end
+
+    -- Restore/ensure faction treasuries & diplomacy
+    local all_facs = collect_campaign_factions(player_faction)
+    if zftl_economy and zftl_economy.ensure_faction then
+        for i = 1, #all_facs do
+            zftl_economy.ensure_faction(all_facs[i])
+        end
+    end
+    if zftl_factions and zftl_factions.is_initialized and not zftl_factions.is_initialized() then
+        local ai_facs = {}
+        for i = 1, #all_facs do
+            if all_facs[i] ~= player_faction then
+                ai_facs[#ai_facs + 1] = all_facs[i]
+            end
+        end
+        if zftl_factions.init_skirmish then
+            zftl_factions.init_skirmish(player_faction, ai_facs)
+        end
+    end
+
+    -- Clear prior level's runtime handles/orders before hydrating new_level
+    if zftl_units and zftl_units.clear_all_handles then
+        zftl_units.clear_all_handles()
+    end
+    if zftl_units and zftl_units.clear_production_queues then
+        zftl_units.clear_production_queues()
+    end
+    if zftl_ai_scheme and zftl_ai_scheme.clear_all_orders then
+        zftl_ai_scheme.clear_all_orders()
+    end
+
+    -- Initialize per-level RTS subsystems
+    if zftl_territory and zftl_territory.init_level then zftl_territory.init_level(lvl) end
+    if zftl_building  and zftl_building.init_level  then zftl_building.init_level(lvl)  end
+    if zftl_workers   and zftl_workers.init_level   then zftl_workers.init_level(lvl)   end
+    if zftl_fog       and zftl_fog.init_level       then zftl_fog.init_level(lvl)       end
+    if zftl_mutants   and zftl_mutants.init_level   then zftl_mutants.init_level(lvl)   end
+
+    -- Sync zone ownership & starting HQ for new_level
+    local lst = levels[lvl]
+    local lvl_owner = lst and lst.owner or nil
+    if lvl_owner and lvl_owner ~= "" and zftl_territory then
+        local map_cfg = (zftl_registry and zftl_registry.get_map_config)
+            and zftl_registry.get_map_config(lvl)
+            or nil
+        local start_zid = map_cfg and map_cfg.faction_starts and map_cfg.faction_starts[lvl_owner] or nil
+        if start_zid and zftl_territory.set_zone_owner then
+            zftl_territory.set_zone_owner(start_zid, lvl_owner, true)
+            if zftl_building and zftl_building.place_starting_hq then
+                pcall(zftl_building.place_starting_hq, lvl_owner, start_zid)
+            end
+        elseif zftl_territory.get_zone_list and zftl_territory.set_zone_owner then
+            local zlist = zftl_territory.get_zone_list()
+            if zlist and zlist[1] then
+                zftl_territory.set_zone_owner(zlist[1].id, lvl_owner, true)
+            end
+        end
+    end
+
+    -- Spawn stationed rosters squads onto new_level
+    if level and level.present and level.present() and db and db.actor then
+        local to_deploy = {}
+        for uid, sq in pairs(rosters) do
+            if sq and sq.level_name == lvl and not sq.transit_to then
+                to_deploy[#to_deploy + 1] = uid
+            end
+        end
+        for i = 1, #to_deploy do
+            local sq = rosters[to_deploy[i]]
+            if sq then
+                deploy_roster_squad_online(sq, lvl)
+            end
+        end
+        if zftl_units and zftl_units.refresh_tracked_units then
+            zftl_units.refresh_tracked_units()
+        end
+    end
+
+    update_unloaded_level_metrics(lvl)
+    push_event("Entered %s (control: %s).",
+        get_level_display_name(lvl), tostring(lvl_owner or "neutral"))
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- 7. Save / Load Serialization (Primitives Only)
+-- ---------------------------------------------------------------------------
+function save_state(st)
+    if type(st) ~= "table" then return end
+
+    local saved_levels = {}
+    for lvl, l in pairs(levels) do
+        if type(l) == "table" then
+            saved_levels[tostring(lvl)] = {
+                id             = tostring(l.id or lvl),
+                owner          = l.owner and tostring(l.owner) or nil,
+                garrison_power = tonumber(l.garrison_power) or 0,
+                contested      = (l.contested == true),
+            }
+        end
+    end
+
+    local saved_rosters = {}
+    for uid, sq in pairs(rosters) do
+        if type(sq) == "table" then
+            saved_rosters[tostring(uid)] = {
+                uid          = tostring(sq.uid or uid),
+                faction_id   = tostring(sq.faction_id or "stalker"),
+                template_id  = tostring(sq.template_id or ""),
+                rank_tier    = tonumber(sq.rank_tier) or 1,
+                vet_xp       = tonumber(sq.vet_xp) or 0,
+                health_ratio = tonumber(sq.health_ratio) or 1.0,
+                level_name   = tostring(sq.level_name or ""),
+                transit_to   = sq.transit_to and tostring(sq.transit_to) or nil,
+                transit_eta  = tonumber(sq.transit_eta) or 0,
+            }
+        end
+    end
+
+    local saved_log = {}
+    for i = 1, #event_log do
+        saved_log[i] = tostring(event_log[i])
+    end
+
+    local saved_accum = {}
+    for fac, acc in pairs(econ_accum) do
+        if type(acc) == "table" then
+            saved_accum[tostring(fac)] = {
+                rubles   = tonumber(acc.rubles) or 0,
+                supplies = tonumber(acc.supplies) or 0,
+            }
+        end
+    end
+
+    st.campaign = {
+        active               = (active == true),
+        player_faction       = tostring(player_faction or "stalker"),
+        current_active_level = current_active_level and tostring(current_active_level) or nil,
+        next_roster_seq      = tonumber(next_roster_seq) or 1,
+        skirmish_timer       = tonumber(skirmish_timer) or 0,
+        levels               = saved_levels,
+        rosters              = saved_rosters,
+        event_log            = saved_log,
+        econ_accum           = saved_accum,
+    }
+end
+
+function load_state(st)
+    active               = false
+    player_faction       = "stalker"
+    current_active_level = nil
+    pending_level_enter  = nil
+    next_roster_seq      = 1
+    skirmish_timer       = 0
+    levels               = {}
+    rosters              = {}
+    event_log            = {}
+    econ_accum           = {}
+
+    if type(st) ~= "table" then return end
+    local data = st.campaign
+    if type(data) ~= "table" then return end
+
+    active               = (data.active == true)
+    player_faction       = normalize_faction(data.player_faction) or "stalker"
+    current_active_level = data.current_active_level and tostring(data.current_active_level) or nil
+    next_roster_seq      = tonumber(data.next_roster_seq) or 1
+    skirmish_timer       = tonumber(data.skirmish_timer) or 0
+
+    if type(data.levels) == "table" then
+        for lvl, l in pairs(data.levels) do
+            if type(l) == "table" and ZONE_GRAPH[tostring(lvl)] then
+                local key = tostring(lvl)
+                levels[key] = {
+                    id             = key,
+                    display_name   = ZONE_GRAPH[key].display_name,
+                    owner          = (l.owner and l.owner ~= "") and tostring(l.owner) or nil,
+                    garrison_power = tonumber(l.garrison_power) or 0,
+                    contested      = (l.contested == true),
+                }
+            end
+        end
+    end
+
+    if type(data.rosters) == "table" then
+        for uid, sq in pairs(data.rosters) do
+            if type(sq) == "table" then
+                local key = tostring(sq.uid or uid)
+                rosters[key] = {
+                    uid          = key,
+                    faction_id   = tostring(sq.faction_id or "stalker"),
+                    template_id  = tostring(sq.template_id or ""),
+                    rank_tier    = math_max(1, math_min(4, tonumber(sq.rank_tier) or 1)),
+                    vet_xp       = tonumber(sq.vet_xp) or 0,
+                    health_ratio = math_max(0.05, math_min(1.0, tonumber(sq.health_ratio) or 1.0)),
+                    level_name   = tostring(sq.level_name or ""),
+                    transit_to   = (sq.transit_to and sq.transit_to ~= "") and tostring(sq.transit_to) or nil,
+                    transit_eta  = tonumber(sq.transit_eta) or 0,
+                }
+            end
+        end
+    end
+
+    if type(data.event_log) == "table" then
+        local start_idx = math_max(1, #data.event_log - MAX_EVENT_LOG + 1)
+        for i = start_idx, #data.event_log do
+            event_log[#event_log + 1] = tostring(data.event_log[i])
+        end
+    end
+
+    if type(data.econ_accum) == "table" then
+        for fac, acc in pairs(data.econ_accum) do
+            if type(acc) == "table" then
+                econ_accum[tostring(fac)] = {
+                    rubles   = tonumber(acc.rubles) or 0,
+                    supplies = tonumber(acc.supplies) or 0,
+                }
+            end
+        end
+    end
+
+    -- Detect level transition across save/load boundaries and schedule deferred hydration
+    local cur_lvl = get_current_level_name()
+    if active and cur_lvl and current_active_level ~= cur_lvl then
+        pending_level_enter = cur_lvl
+        if type(CreateTimeEvent) == "function" then
+            CreateTimeEvent("zftl_campaign", "enter_level", 0.05, function()
+                if active and pending_level_enter then
+                    local target = pending_level_enter
+                    pending_level_enter = nil
+                    on_level_entered(target)
+                end
+                return true
+            end)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Engine Callbacks
+-- ---------------------------------------------------------------------------
+local function on_before_level_changing()
+    if active then
+        on_level_leaving(get_current_level_name())
+    end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_save_state", save_state)
+    zftl_events.register("zftl_on_load_state", load_state)
+    if type(RegisterScriptCallback) == "function" then
+        RegisterScriptCallback("on_before_level_changing", on_before_level_changing)
+    end
+end
