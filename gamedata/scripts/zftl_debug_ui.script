@@ -17,11 +17,24 @@ local widget_registered    = false
 local show_detached_window = false
 local export_counter       = 0
 
+-- Debug Mode overlay flags (read by zftl_ui.script)
+local debug_flags = {
+    show_paths        = true,
+    show_telemetry    = true,
+    show_worker_slots = true,
+    selected_only     = false,
+}
+
+function get_debug_flags()
+    return debug_flags
+end
+
 -- ---------------------------------------------------------------------------
--- Strict -dbg Gate
+-- Debug Gate: allowed when F8 Debug Mode is active OR -dbg is set
 -- ---------------------------------------------------------------------------
 function is_debug_allowed()
-    local dbg = (type(IsDebugMode) == "function" and IsDebugMode()) or (DEV_DEBUG == true)
+    local f8_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+    local dbg = f8_on or (type(IsDebugMode) == "function" and IsDebugMode()) or (DEV_DEBUG == true)
     if not dbg then
         return false
     end
@@ -202,6 +215,80 @@ local function render_panel_body()
 
     if ImGui.Separator then ImGui.Separator() end
 
+    -- Debug Mode Overlays & Diagnostics (F8)
+    if ImGui.Checkbox then
+        local ch_p, v_p = ImGui.Checkbox("Show AI Paths", debug_flags.show_paths)
+        if ch_p then debug_flags.show_paths = (v_p == true) end
+        if ImGui.SameLine then ImGui.SameLine() end
+        local ch_t, v_t = ImGui.Checkbox("Unit Telemetry", debug_flags.show_telemetry)
+        if ch_t then debug_flags.show_telemetry = (v_t == true) end
+
+        local ch_s, v_s = ImGui.Checkbox("Worker Slots", debug_flags.show_worker_slots)
+        if ch_s then debug_flags.show_worker_slots = (v_s == true) end
+        if ImGui.SameLine then ImGui.SameLine() end
+        local ch_o, v_o = ImGui.Checkbox("Selected Only", debug_flags.selected_only)
+        if ch_o then debug_flags.selected_only = (v_o == true) end
+
+        if zftl_core and zftl_core.is_ai_frozen and zftl_core.set_ai_frozen then
+            local ch_f, v_f = ImGui.Checkbox("Freeze Rival AI Commanders", zftl_core.is_ai_frozen())
+            if ch_f then zftl_core.set_ai_frozen(v_f == true) end
+        end
+    end
+
+    if ImGui.Button("Force Unstick Selected") then
+        if zftl_selection and zftl_selection.get_selected_ids then
+            local sel = zftl_selection.get_selected_ids() or {}
+            for i = 1, #sel do
+                local id = sel[i]
+                if zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                    zftl_ai_scheme.force_unstick(id)
+                end
+                if zftl_workers and zftl_workers.force_unstick_worker then
+                    zftl_workers.force_unstick_worker(id)
+                end
+            end
+            zftl_events.log("debug_ui", "Force-unstuck %d selected unit(s).", #sel)
+        end
+    end
+
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("Dump Selected State") then
+        if zftl_selection and zftl_selection.get_selected_ids then
+            local sel = zftl_selection.get_selected_ids() or {}
+            for i = 1, #sel do
+                local id = sel[i]
+                local npc = level and level.object_by_id and level.object_by_id(id) or nil
+                local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(id) or nil
+                local wtask = zftl_workers and zftl_workers.get_task and zftl_workers.get_task(id) or nil
+                local goap_id = -1
+                if npc and npc.motivation_action_manager then
+                    local ok_m, mgr = pcall(function() return npc:motivation_action_manager() end)
+                    if ok_m and mgr and mgr.current_action_id then
+                        local ok_a, aid = pcall(function() return mgr:current_action_id() end)
+                        if ok_a and aid then goap_id = aid end
+                    end
+                end
+                local pos = npc and npc:position() or nil
+                zftl_events.log("debug_ui",
+                    "UNIT #%d | alive=%s | lvid=%s | pos=(%.1f,%.1f,%.1f) | goap=%s | ord=%s (arr=%s,stg=%d) | wtask=%s/%s (stg=%d)",
+                    id,
+                    tostring(npc and npc:alive() or false),
+                    tostring(npc and npc:level_vertex_id() or -1),
+                    pos and pos.x or 0, pos and pos.y or 0, pos and pos.z or 0,
+                    tostring(goap_id),
+                    tostring(ord and ord.mode or "none"),
+                    tostring(ord and ord.arrived or false),
+                    tonumber(ord and ord.stuck_stage) or 0,
+                    tostring(wtask and wtask.task_type or "none"),
+                    tostring(wtask and wtask.state or "idle"),
+                    tonumber(wtask and wtask.stuck_stage) or 0
+                )
+            end
+        end
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+
     -- Fog of War Toggle
     if zftl_fog and zftl_fog.is_enabled then
         local cur_fog = zftl_fog.is_enabled() == true
@@ -341,9 +428,10 @@ local function attach_imgui_render_hook()
 end
 
 function on_game_start()
-    if not is_debug_allowed() then
-        return
-    end
-    register_imgui_widget()
+    -- Always attach the ImGui render hook so F8 Debug Mode can toggle the panel
+    -- cleanly at runtime without requiring -dbg on the command line.
     attach_imgui_render_hook()
+    if is_debug_allowed() then
+        register_imgui_widget()
+    end
 end

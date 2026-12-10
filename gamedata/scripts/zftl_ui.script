@@ -44,6 +44,8 @@ local MAX_ZONE_BANNERS   = 8
 local MAX_BLDG_MARKERS   = 16
 local MAX_NODE_MARKERS   = 18
 local MAX_SOCKET_MARKERS = 16
+local MAX_DBG_DOTS       = 160
+local MAX_DBG_LABELS     = 36
 local MM_FOG_GRID        = 16
 local MAX_MM_NODES       = 18
 local MAX_MM_ZONES       = 12
@@ -75,6 +77,14 @@ local CLR_BLDG_IDLE_BG   = GetARGB(175, 14, 20, 16)
 local CLR_SOCK_OPEN      = GetARGB(215, 35, 155, 70)
 local CLR_SOCK_HOVER     = GetARGB(240, 225, 185, 45)
 local CLR_SOCK_CLOSED    = GetARGB(150, 55, 58, 56)
+
+-- Debug Mode (F8) overlay colors
+local CLR_DBG_MOVE       = GetARGB(235, 70, 225, 255)
+local CLR_DBG_ATTACK     = GetARGB(245, 255, 85, 75)
+local CLR_DBG_GATHER     = GetARGB(240, 250, 195, 65)
+local CLR_DBG_STUCK      = GetARGB(255, 255, 70, 235)
+local CLR_DBG_SLOT_FREE  = GetARGB(215, 95, 245, 130)
+local CLR_DBG_SLOT_BUSY  = GetARGB(235, 255, 165, 65)
 
 -- Resource node colors (Supplies = Amber, Food = Green, Carcass = Salmon-Red, Artifacts = Cyan)
 local NODE_COLORS        = {
@@ -340,6 +350,23 @@ function ZFTL_HudWnd:InitControls()
         stx:Show(false)
         self.socket_markers[i] = { bg = sbg, txt = stx }
     end
+
+    -- Pre-allocated Debug Mode (F8) Path Dots, Telemetry Labels & Banner
+    self.dbg_dots = {}
+    for i = 1, MAX_DBG_DOTS do
+        local d = xml:InitStatic("dbg_dot", self)
+        d:Show(false)
+        self.dbg_dots[i] = d
+    end
+    self.dbg_labels = {}
+    for i = 1, MAX_DBG_LABELS do
+        local l = xml:InitTextWnd("dbg_label", self)
+        l:Show(false)
+        self.dbg_labels[i] = l
+    end
+    self.dbg_banner = xml:InitTextWnd("dbg_banner", self)
+    if self.dbg_banner then self.dbg_banner:Show(false) end
+    self.dbg_was_shown = false
 
     -- Placement ghost cursor label
     self.place_ghost_txt = xml:InitTextWnd("place_ghost_txt", self)
@@ -1733,6 +1760,187 @@ function ZFTL_HudWnd:UpdatePlacementGhost()
     self.place_ghost_txt:Show(true)
 end
 
+function ZFTL_HudWnd:HideAllDebugOverlays()
+    if self.dbg_banner then self.dbg_banner:Show(false) end
+    if self.dbg_dots then
+        for i = 1, #self.dbg_dots do
+            self.dbg_dots[i]:Show(false)
+        end
+    end
+    if self.dbg_labels then
+        for i = 1, #self.dbg_labels do
+            self.dbg_labels[i]:Show(false)
+        end
+    end
+    self.dbg_was_shown = false
+end
+
+function ZFTL_HudWnd:UpdateDebugOverlays()
+    local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+    if not dbg_on then
+        if self.dbg_was_shown then
+            self:HideAllDebugOverlays()
+        end
+        return
+    end
+    self.dbg_was_shown = true
+    if self.dbg_banner then self.dbg_banner:Show(true) end
+
+    if not (zftl_raycast and zftl_raycast.world_to_ui_many) then return end
+
+    local flags = (zftl_debug_ui and zftl_debug_ui.get_debug_flags and zftl_debug_ui.get_debug_flags()) or {
+        show_paths        = true,
+        show_telemetry    = true,
+        show_worker_slots = true,
+        selected_only     = false,
+    }
+
+    local dot_positions = {}
+    local dot_colors    = {}
+    local dot_sizes     = {}
+    local lbl_positions = {}
+    local lbl_texts     = {}
+    local lbl_colors    = {}
+
+    local function push_dot(wx, wy, wz, clr, sz)
+        if #dot_positions >= MAX_DBG_DOTS then return end
+        dot_positions[#dot_positions + 1] = vector():set(wx, wy, wz)
+        dot_colors[#dot_colors + 1]       = clr
+        dot_sizes[#dot_sizes + 1]         = sz or 4
+    end
+
+    local function push_segment(p0, p1, clr, steps)
+        if not (p0 and p1) then return end
+        local n = steps or 6
+        for s = 1, n do
+            if #dot_positions >= MAX_DBG_DOTS then break end
+            local t = s / n
+            local wx = p0.x + (p1.x - p0.x) * t
+            local wy = p0.y + (p1.y - p0.y) * t + 0.35
+            local wz = p0.z + (p1.z - p0.z) * t
+            push_dot(wx, wy, wz, clr, (s == n) and 7 or 4)
+        end
+    end
+
+    -- 1. Unit AI Paths & Floating GOAP/Worker Telemetry
+    local units = (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
+    local sel_map = {}
+    if zftl_selection and zftl_selection.get_selected_ids then
+        local sids = zftl_selection.get_selected_ids() or {}
+        for i = 1, #sids do sel_map[sids[i]] = true end
+    end
+
+    for i = 1, #units do
+        local u = units[i]
+        if u and u.id and u.ground_pos and ((not flags.selected_only) or sel_map[u.id]) then
+            local ord   = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(u.id) or nil
+            local wtask = zftl_workers and zftl_workers.get_task and zftl_workers.get_task(u.id) or nil
+            local stg   = math_max(tonumber(ord and ord.stuck_stage) or 0, tonumber(wtask and wtask.stuck_stage) or 0)
+
+            -- Path breadcrumbs
+            if flags.show_paths and ord and ord.target_pos and (not ord.arrived or ord.mode == "patrol") then
+                local clr = CLR_DBG_MOVE
+                if stg > 0 then
+                    clr = CLR_DBG_STUCK
+                elseif ord.mode == "attack_target" or ord.mode == "attack_move" then
+                    clr = CLR_DBG_ATTACK
+                elseif wtask ~= nil then
+                    clr = CLR_DBG_GATHER
+                end
+
+                local dist_m = u.ground_pos:distance_to(ord.target_pos)
+                local steps = math_min(10, math_max(3, math_floor(dist_m / 4.5)))
+                if ord.detour_pos then
+                    push_segment(u.ground_pos, ord.detour_pos, CLR_DBG_STUCK, 3)
+                    push_segment(ord.detour_pos, ord.target_pos, clr, math_max(3, steps - 2))
+                else
+                    push_segment(u.ground_pos, ord.target_pos, clr, steps)
+                end
+            end
+
+            -- Per-unit floating GOAP / Worker telemetry
+            if flags.show_telemetry and #lbl_positions < MAX_DBG_LABELS then
+                local npc = level and level.object_by_id and level.object_by_id(u.id) or nil
+                local goap_tag = "?"
+                if npc and npc.motivation_action_manager then
+                    local ok_m, mgr = pcall(function() return npc:motivation_action_manager() end)
+                    if ok_m and mgr and mgr.current_action_id then
+                        local ok_a, aid = pcall(function() return mgr:current_action_id() end)
+                        if ok_a and aid then
+                            goap_tag = (aid == (zftl_ai_scheme and zftl_ai_scheme.actid or 198401)) and "ZFTL" or tostring(aid)
+                        end
+                    end
+                end
+                local omode = (ord and ord.mode) or "idle"
+                local wtag  = wtask and ("|" .. tostring(wtask.state or "")) or ""
+                local stag  = (stg > 0) and string_format("|ST%d!", stg) or ""
+                lbl_positions[#lbl_positions + 1] = vector():set(u.ground_pos.x, u.ground_pos.y + 2.65, u.ground_pos.z)
+                lbl_texts[#lbl_texts + 1]         = string_format("#%d %s:%s%s%s", u.id, goap_tag, omode, wtag, stag)
+                lbl_colors[#lbl_colors + 1]       = (stg > 0) and CLR_DBG_STUCK
+                    or ((wtask ~= nil) and CLR_DBG_GATHER or CLR_DBG_MOVE)
+            end
+        end
+    end
+
+    -- 2. Worker Perimeter Gather & Dropoff Slots
+    if flags.show_worker_slots and zftl_workers and zftl_workers.get_debug_slots then
+        local slots = zftl_workers.get_debug_slots() or {}
+        for i = 1, #slots do
+            if #dot_positions >= MAX_DBG_DOTS then break end
+            local s = slots[i]
+            if s and s.pos then
+                push_dot(s.pos.x, s.pos.y + 0.35, s.pos.z, s.occupied and CLR_DBG_SLOT_BUSY or CLR_DBG_SLOT_FREE, 6)
+            end
+        end
+    end
+
+    -- Batch project & render dots
+    local used_dots = 0
+    if #dot_positions > 0 then
+        local proj = zftl_raycast.world_to_ui_many(dot_positions, false)
+        for i = 1, #dot_positions do
+            local p = proj[i]
+            if p and p.z > 0.5 and p.z < MAX_MARKER_DEPTH and p.x >= -10 and p.x <= 1034 and p.y >= -10 and p.y <= 778 then
+                used_dots = used_dots + 1
+                local w = self.dbg_dots[used_dots]
+                if not w then break end
+                local sz = dot_sizes[i] or 4
+                w:SetTextureColor(dot_colors[i] or CLR_DBG_MOVE)
+                scratch_size:set(sz, sz)
+                w:SetWndSize(scratch_size)
+                scratch_pos:set(p.x - sz * 0.5, p.y - sz * 0.5)
+                w:SetWndPos(scratch_pos)
+                w:Show(true)
+            end
+        end
+    end
+    for i = used_dots + 1, #self.dbg_dots do
+        self.dbg_dots[i]:Show(false)
+    end
+
+    -- Batch project & render telemetry labels
+    local used_lbls = 0
+    if #lbl_positions > 0 then
+        local proj = zftl_raycast.world_to_ui_many(lbl_positions, false)
+        for i = 1, #lbl_positions do
+            local p = proj[i]
+            if p and p.z > 0.5 and p.z < MAX_MARKER_DEPTH and p.x >= -40 and p.x <= 1064 and p.y >= -20 and p.y <= 788 then
+                used_lbls = used_lbls + 1
+                local l = self.dbg_labels[used_lbls]
+                if not l then break end
+                l:SetText(lbl_texts[i] or "")
+                l:SetTextColor(lbl_colors[i] or CLR_DBG_MOVE)
+                scratch_pos:set(p.x - 80, p.y - 7)
+                l:SetWndPos(scratch_pos)
+                l:Show(true)
+            end
+        end
+    end
+    for i = used_lbls + 1, #self.dbg_labels do
+        self.dbg_labels[i]:Show(false)
+    end
+end
+
 function ZFTL_HudWnd:UpdateOverlays(dt)
     self:UpdateZoneBanners()
     self:UpdateNodeMarkers()
@@ -1741,6 +1949,7 @@ function ZFTL_HudWnd:UpdateOverlays(dt)
     self:UpdateUnitMarkers()
     self:UpdateDamagePopups(dt or 0.016)
     self:UpdatePlacementGhost()
+    self:UpdateDebugOverlays()
 
     -- Marquee drag rectangle
     if self.marquee_fill and zftl_input and zftl_input.get_marquee_rect then
@@ -2695,6 +2904,7 @@ function close()
         GUI:HideAllBldgMarkers()
         GUI:HideAllNodeMarkers()
         GUI:HideAllSocketMarkers()
+        GUI:HideAllDebugOverlays()
         GUI:CloseAllDrawers()
         if GUI.place_ghost_txt then GUI.place_ghost_txt:Show(false) end
         GUI:HideMarquee()

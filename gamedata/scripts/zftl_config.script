@@ -126,9 +126,26 @@ function get_string(section, key, default_val)
 end
 
 function get_dik(section, key, fallback_dik)
+    local mval = mcm_get(section, key)
+    if mval ~= nil then
+        local num = tonumber(mval)
+        if num and num > 0 then
+            return num
+        end
+        if DIK_keys and DIK_keys[tostring(mval)] then
+            return DIK_keys[tostring(mval)]
+        end
+    end
+
     local name = get_string(section, key, nil)
-    if name and DIK_keys and DIK_keys[name] then
-        return DIK_keys[name]
+    if name then
+        local num = tonumber(name)
+        if num and num > 0 then
+            return num
+        end
+        if DIK_keys and DIK_keys[name] then
+            return DIK_keys[name]
+        end
     end
     return fallback_dik
 end

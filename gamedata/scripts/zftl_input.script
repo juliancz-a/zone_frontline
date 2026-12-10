@@ -246,6 +246,16 @@ function on_key_event(dik, is_pressed, is_over_hud)
 
     -- Utility & Order single-press hotkeys
     if is_pressed then
+        local dbg_dik = (zftl_config and zftl_config.get_dik)
+            and zftl_config.get_dik("zftl_general", "debug_mode_key", DIK_keys.DIK_F8)
+            or DIK_keys.DIK_F8
+        if dik == dbg_dik then
+            if zftl_core and zftl_core.toggle_debug_mode then
+                zftl_core.toggle_debug_mode()
+            end
+            return
+        end
+
         local mods = get_modifiers()
         if dik == DIK_keys.DIK_SPACE or dik == DIK_keys.DIK_HOME then
             if zftl_camera and zftl_camera.reset_to_origin then

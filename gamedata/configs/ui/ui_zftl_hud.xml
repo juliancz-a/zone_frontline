@@ -57,6 +57,17 @@
 		<text r="120" g="255" b="140" font="letterica16" align="c" vert_align="c">[BUILD]</text>
 	</place_ghost_txt>
 
+	<!-- Debug Mode (F8) 2D World Path Breadcrumbs, Slot Dots & GOAP Telemetry Labels -->
+	<dbg_dot x="0" y="0" width="4" height="4" stretch="1">
+		<texture r="80" g="235" b="255" a="230">ui_inGame2_white_rect</texture>
+	</dbg_dot>
+	<dbg_label x="0" y="0" width="160" height="14" stretch="1">
+		<text r="185" g="245" b="255" font="letterica16" align="c" vert_align="c"></text>
+	</dbg_label>
+	<dbg_banner x="402" y="44" width="220" height="18" stretch="1">
+		<text r="255" g="120" b="220" font="letterica16" align="c" vert_align="c">[DEBUG MODE - F8]</text>
+	</dbg_banner>
+
 	<!-- Marquee box-select overlay: solid translucent fill + 4 crisp border edges -->
 	<marquee_fill x="0" y="0" width="1" height="1" stretch="1">
 		<texture r="75" g="220" b="130" a="42">ui_inGame2_white_rect</texture>

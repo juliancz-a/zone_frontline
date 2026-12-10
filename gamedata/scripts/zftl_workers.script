@@ -86,6 +86,7 @@ local tasks_by_npc              = {} -- { [npc_id]  = WorkerTask }
 local carried_cargo             = {} -- { [npc_id]  = { resource = ..., amount = ... } } (persisted across manual moves!)
 local idle_cycle_idx            = {} -- { [faction_id] = integer }
 local node_prop_ids             = {} -- { prop_id1, prop_id2, ... }
+local dropoff_slots_cache       = {} -- { [key] = { { lvid=..., pos=..., claimed_by=... }, ... } }
 
 local NODE_PROP_SECTIONS        = {
     salvage        = { "zftl_node_prop_salvage", "box_wood_02", "box_metall_01" },
@@ -228,6 +229,199 @@ local function resolve_walkable_lvid(pos, radius)
     end
 
     return nil, to_plain_pos(vec)
+end
+
+-- ---------------------------------------------------------------------------
+-- Perimeter Gather & Dropoff Slot Rings (Prevents Crate/HQ Prop Wedging)
+-- ---------------------------------------------------------------------------
+local function compute_perimeter_slots(center_pos, min_r, max_r, count)
+    local c = to_plain_pos(center_pos)
+    if not (c and level and level.get_nearby_vertices) then return {} end
+    local n_sec = count or 6
+    local ideal_r = (min_r + max_r) * 0.5
+    local verts = level.get_nearby_vertices(vector():set(c.x, c.y, c.z), max_r + 1.5)
+    if type(verts) ~= "table" then return {} end
+
+    local best_by_sec = {}
+    local two_pi = math.pi * 2.0
+    for vid, _ in pairs(verts) do
+        if vid and vid < INVALID_LVID then
+            local vp = level.vertex_position(vid)
+            if vp and math.abs(vp.y - c.y) <= 2.2 then
+                local dx = vp.x - c.x
+                local dz = vp.z - c.z
+                local r = math.sqrt(dx * dx + dz * dz)
+                if r >= min_r and r <= max_r then
+                    local ang = math.atan2(dz, dx)
+                    if ang < 0 then ang = ang + two_pi end
+                    local sec_idx = math_min(n_sec, math_floor((ang / two_pi) * n_sec) + 1)
+                    local score = math.abs(r - ideal_r)
+                    local prev = best_by_sec[sec_idx]
+                    if (not prev) or score < prev.score then
+                        best_by_sec[sec_idx] = {
+                            lvid  = vid,
+                            pos   = { x = vp.x, y = vp.y, z = vp.z },
+                            score = score,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    local slots = {}
+    for s = 1, n_sec do
+        if best_by_sec[s] then
+            slots[#slots + 1] = {
+                lvid       = best_by_sec[s].lvid,
+                pos        = best_by_sec[s].pos,
+                claimed_by = nil,
+            }
+        end
+    end
+    return slots
+end
+
+local function ensure_node_slots(node)
+    if not node or not node.pos then return {} end
+    if type(node.gather_slots) == "table" and #node.gather_slots > 0 then
+        return node.gather_slots
+    end
+    local min_r = (node.node_type == "anomaly_field") and 4.0 or 2.6
+    local max_r = (node.node_type == "anomaly_field") and 6.5 or 4.5
+    node.gather_slots = compute_perimeter_slots(node.pos, min_r, max_r, 6)
+    return node.gather_slots
+end
+
+local function get_dropoff_slots(dpos)
+    local p = to_plain_pos(dpos)
+    if not p then return {} end
+    local key = string.format("%d_%d", math_floor(p.x / 4), math_floor(p.z / 4))
+    local cached = dropoff_slots_cache[key]
+    if cached and #cached > 0 then
+        return cached
+    end
+    local slots = compute_perimeter_slots(p, 4.2, 7.5, 6)
+    dropoff_slots_cache[key] = slots
+    return slots
+end
+
+local function claim_perimeter_slot(slots, npc_id, ref_pos, exclude_lvid)
+    if type(slots) ~= "table" or #slots == 0 then return nil end
+    local ref = to_plain_pos(ref_pos)
+
+    -- Release stale claims (dead/idle workers) and check if already claimed by this npc
+    local current_slot = nil
+    for i = 1, #slots do
+        local s = slots[i]
+        if s.claimed_by then
+            local owner_task = tasks_by_npc[s.claimed_by]
+            if (not owner_task) or (not is_npc_alive_or_offline_alive(s.claimed_by)) then
+                s.claimed_by = nil
+            elseif s.claimed_by == npc_id then
+                if exclude_lvid and s.lvid == exclude_lvid then
+                    s.claimed_by = nil
+                else
+                    current_slot = s
+                end
+            end
+        end
+    end
+    if current_slot then return current_slot end
+
+    local best_free, best_free_d2 = nil, math_huge
+    local best_any, best_any_d2   = nil, math_huge
+    for i = 1, #slots do
+        local s = slots[i]
+        if (not exclude_lvid) or (s.lvid ~= exclude_lvid) then
+            local d2 = ref and dist_sqr_pos(ref, s.pos) or 0
+            if (not s.claimed_by) and d2 < best_free_d2 then
+                best_free_d2 = d2
+                best_free    = s
+            end
+            if d2 < best_any_d2 then
+                best_any_d2 = d2
+                best_any    = s
+            end
+        end
+    end
+
+    local chosen = best_free or best_any or slots[1]
+    if chosen then
+        chosen.claimed_by = npc_id
+    end
+    return chosen
+end
+
+-- Worker-level 3-stage stall tracker: returns current stuck_stage (0..3) and whether stage just escalated
+local function track_worker_stall(task, npc_pos)
+    local tg = time_global()
+    if not task.last_prog_pos then
+        task.last_prog_pos = to_plain_pos(npc_pos)
+        task.last_prog_tg  = tg
+        task.stuck_stage   = 0
+        return 0, false
+    end
+    if dist_sqr_pos(npc_pos, task.last_prog_pos) >= (0.9 * 0.9) then
+        task.last_prog_pos = to_plain_pos(npc_pos)
+        task.last_prog_tg  = tg
+        task.stuck_stage   = 0
+        return 0, false
+    end
+    local elapsed = tg - (task.last_prog_tg or tg)
+    local new_stage = 0
+    if elapsed >= 9000 then
+        new_stage = 3
+    elseif elapsed >= 6000 then
+        new_stage = 2
+    elseif elapsed >= 3000 then
+        new_stage = 1
+    end
+    local escalated = (new_stage > (task.stuck_stage or 0))
+    task.stuck_stage = new_stage
+    return new_stage, escalated
+end
+
+local function reset_worker_stall(task, npc_pos)
+    task.last_prog_pos = to_plain_pos(npc_pos)
+    task.last_prog_tg  = time_global()
+    task.stuck_stage   = 0
+end
+
+function get_debug_slots()
+    local out = {}
+    for _, node in pairs(nodes_by_id) do
+        if type(node.gather_slots) == "table" then
+            for i = 1, #node.gather_slots do
+                local s = node.gather_slots[i]
+                if s and s.pos then
+                    out[#out + 1] = { pos = s.pos, occupied = (s.claimed_by ~= nil), kind = "gather" }
+                end
+            end
+        end
+    end
+    for _, slots in pairs(dropoff_slots_cache) do
+        if type(slots) == "table" then
+            for i = 1, #slots do
+                local s = slots[i]
+                if s and s.pos then
+                    out[#out + 1] = { pos = s.pos, occupied = (s.claimed_by ~= nil), kind = "dropoff" }
+                end
+            end
+        end
+    end
+    return out
+end
+
+function force_unstick_worker(npc_id)
+    local task = npc_id and tasks_by_npc[npc_id] or nil
+    if not task then return false end
+    task.exclude_lvid  = task.slot_lvid
+    task.slot_lvid     = nil
+    task.last_order_tg = 0
+    task.stuck_stage   = 0
+    task.last_prog_pos = nil
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -408,8 +602,9 @@ function init_level(level_name)
     end
 
     release_all_node_props()
-    current_level = lvl
-    nodes_by_id   = {}
+    current_level       = lvl
+    nodes_by_id         = {}
+    dropoff_slots_cache = {}
 
     local map_cfg = zftl_registry and zftl_registry.get_map_config and zftl_registry.get_map_config(lvl) or nil
     if not (map_cfg and type(map_cfg.nodes) == "table") then
@@ -1067,13 +1262,43 @@ local function tick_gather_task(npc, npc_id, task, dt)
         end
 
         local arrival_sqr = is_artifact_hunter and ARRIVAL_ANOMALY_DIST_SQR or ARRIVAL_DIST_SQR
-        if dist_sqr_pos(npc_pos, node.pos) <= arrival_sqr then
+        local cur_ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(npc_id) or nil
+        local dist_to_node_sqr = dist_sqr_pos(npc_pos, node.pos)
+        local arrived_node = (dist_to_node_sqr <= arrival_sqr)
+            or (cur_ord and cur_ord.arrived and dist_to_node_sqr <= (10.5 * 10.5))
+
+        local stg, escalated = track_worker_stall(task, npc_pos)
+        if stg >= 3 and dist_to_node_sqr <= (16.0 * 16.0) then
+            -- Stage-3 failsafe near node: accept arrival so worker never freezes outside crates
+            arrived_node = true
+        end
+
+        if arrived_node then
+            reset_worker_stall(task, npc_pos)
             task.harvest_elapsed = 0
             task.state = is_artifact_hunter and "SCAN_EXTRACT" or "ENGAGE_HARVEST"
             return
         end
 
-        issue_worker_move(npc, npc_id, node.lvid, node.pos)
+        local slots = ensure_node_slots(node)
+        local exclude = (escalated and stg == 1) and task.slot_lvid or task.exclude_lvid
+        task.exclude_lvid = nil
+        local slot = claim_perimeter_slot(slots, npc_id, npc_pos, exclude)
+        local dest_lvid = (slot and slot.lvid) or node.lvid
+        local dest_pos  = (slot and slot.pos) or node.pos
+        task.slot_lvid  = dest_lvid
+
+        if escalated then
+            task.last_order_tg = 0
+            if stg == 2 and zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                zftl_ai_scheme.force_unstick(npc_id, false)
+            elseif stg >= 3 and zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                zftl_ai_scheme.force_unstick(npc_id, true)
+                reset_worker_stall(task, npc_pos)
+            end
+        end
+
+        issue_worker_move(npc, npc_id, dest_lvid, dest_pos)
         return
     end
 
@@ -1115,10 +1340,12 @@ local function tick_gather_task(npc, npc_id, task, dt)
             end
         end
 
-        -- Stay near node while harvesting
-        local max_work_d2 = is_artifact_hunter and (12.0 * 12.0) or (9.0 * 9.0)
+        -- Stay near node while harvesting (16.5m tolerance matches Stage-3 fallback so workers never bounce)
+        local max_work_d2 = is_artifact_hunter and (16.5 * 16.5) or (16.5 * 16.5)
         if dist_sqr_pos(npc_pos, node.pos) > max_work_d2 then
-            issue_worker_move(npc, npc_id, node.lvid, node.pos)
+            local slots = ensure_node_slots(node)
+            local slot = claim_perimeter_slot(slots, npc_id, npc_pos, nil)
+            issue_worker_move(npc, npc_id, (slot and slot.lvid) or node.lvid, (slot and slot.pos) or node.pos)
             return
         end
 
@@ -1203,9 +1430,16 @@ local function tick_gather_task(npc, npc_id, task, dt)
         local d2 = dist_sqr_pos(npc_pos, dpos)
         local near_arrived = (d2 <= ARRIVAL_DROPOFF_DIST_SQR)
             or (npc:level_vertex_id() == dlvid)
-            or (cur_ord and cur_ord.mode == "move" and cur_ord.arrived and d2 <= (16.0 * 16.0))
+            or (cur_ord and cur_ord.arrived and d2 <= (16.0 * 16.0))
+
+        local stg, escalated = track_worker_stall(task, npc_pos)
+        if stg >= 3 and d2 <= (18.0 * 18.0) then
+            -- Stage-3 failsafe near HQ: complete dropoff so worker never deadlocks at base perimeter
+            near_arrived = true
+        end
 
         if near_arrived then
+            reset_worker_stall(task, npc_pos)
             if amt > 0 and zftl_economy and zftl_economy.add_resource then
                 zftl_economy.add_resource(faction_id, res, amt, "worker_gather")
             end
@@ -1221,7 +1455,25 @@ local function tick_gather_task(npc, npc_id, task, dt)
             return
         end
 
-        issue_worker_move(npc, npc_id, dlvid, dpos)
+        local dslots = get_dropoff_slots(dpos)
+        local exclude = (escalated and stg == 1) and task.slot_lvid or task.exclude_lvid
+        task.exclude_lvid = nil
+        local slot = claim_perimeter_slot(dslots, npc_id, npc_pos, exclude)
+        local nav_lvid = (slot and slot.lvid) or dlvid
+        local nav_pos  = (slot and slot.pos) or dpos
+        task.slot_lvid = nav_lvid
+
+        if escalated then
+            task.last_order_tg = 0
+            if stg == 2 and zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                zftl_ai_scheme.force_unstick(npc_id, false)
+            elseif stg >= 3 and zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                zftl_ai_scheme.force_unstick(npc_id, true)
+                reset_worker_stall(task, npc_pos)
+            end
+        end
+
+        issue_worker_move(npc, npc_id, nav_lvid, nav_pos)
     end
 end
 
@@ -1524,7 +1776,10 @@ function assign_gather(npc_id, node_id)
         last_order_tg   = 0,
     }
 
-    issue_worker_move(npc, npc_id, node.lvid, node.pos)
+    local slots = ensure_node_slots(node)
+    local slot = claim_perimeter_slot(slots, npc_id, npc:position(), nil)
+    tasks_by_npc[npc_id].slot_lvid = (slot and slot.lvid) or node.lvid
+    issue_worker_move(npc, npc_id, (slot and slot.lvid) or node.lvid, (slot and slot.pos) or node.pos)
     return true
 end
 
@@ -1883,15 +2138,36 @@ function on_medium_tick(dt)
                             local npc_pos = npc:position()
                             local d2 = dist_sqr_pos(npc_pos, dpos)
                             local cur_ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(npc_id) or nil
-                            if d2 <= ARRIVAL_DROPOFF_DIST_SQR or npc:level_vertex_id() == dlvid
-                                or (cur_ord and cur_ord.mode == "move" and cur_ord.arrived and d2 <= (16.0 * 16.0)) then
+                            local stg, escalated = track_worker_stall(task, npc_pos)
+                            local arrived = d2 <= ARRIVAL_DROPOFF_DIST_SQR
+                                or npc:level_vertex_id() == dlvid
+                                or (cur_ord and cur_ord.arrived and d2 <= (16.0 * 16.0))
+                                or (stg >= 3 and d2 <= (18.0 * 18.0))
+                            if arrived then
+                                reset_worker_stall(task, npc_pos)
                                 if zftl_economy and zftl_economy.add_resource then
                                     zftl_economy.add_resource(task.faction_id, res, amt, "worker_gather")
                                 end
                                 carried_cargo[npc_id] = nil
                                 clear_task(npc_id)
                             else
-                                issue_worker_move(npc, npc_id, dlvid, dpos)
+                                local dslots = get_dropoff_slots(dpos)
+                                local exclude = (escalated and stg == 1) and task.slot_lvid or task.exclude_lvid
+                                task.exclude_lvid = nil
+                                local slot = claim_perimeter_slot(dslots, npc_id, npc_pos, exclude)
+                                local nav_lvid = (slot and slot.lvid) or dlvid
+                                local nav_pos  = (slot and slot.pos) or dpos
+                                task.slot_lvid = nav_lvid
+                                if escalated then
+                                    task.last_order_tg = 0
+                                    if stg == 2 and zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                                        zftl_ai_scheme.force_unstick(npc_id, false)
+                                    elseif stg >= 3 and zftl_ai_scheme and zftl_ai_scheme.force_unstick then
+                                        zftl_ai_scheme.force_unstick(npc_id, true)
+                                        reset_worker_stall(task, npc_pos)
+                                    end
+                                end
+                                issue_worker_move(npc, npc_id, nav_lvid, nav_pos)
                             end
                         end
                     elseif task.task_type == "trade" then

@@ -20,6 +20,8 @@ local mode_name = "skirmish"
 
 local initialized       = false
 local pending_restore   = nil
+local debug_mode_active = false
+local ai_frozen         = false
 local last_frame_tg     = 0
 local next_fast_tg      = 0
 local next_medium_tg    = 0
@@ -79,6 +81,37 @@ function is_rts_save()
         end
     end
     return match_state.active == true
+end
+
+function is_debug_mode()
+    return debug_mode_active == true
+end
+
+function set_debug_mode(enabled)
+    local on = (enabled == true)
+    if debug_mode_active == on then return on end
+    debug_mode_active = on
+    if zftl_debug_ui and zftl_debug_ui.set_window_visible then
+        zftl_debug_ui.set_window_visible(on)
+    end
+    if zftl_audio and zftl_audio.play_ui_click then
+        zftl_audio.play_ui_click()
+    end
+    zftl_events.log("core", "Debug Mode %s (F8).", on and "ENABLED" or "DISABLED")
+    return on
+end
+
+function toggle_debug_mode()
+    return set_debug_mode(not debug_mode_active)
+end
+
+function is_ai_frozen()
+    return ai_frozen == true
+end
+
+function set_ai_frozen(frozen)
+    ai_frozen = (frozen == true)
+    zftl_events.log("core", "Rival AI Commanders %s.", ai_frozen and "FROZEN" or "ACTIVE")
 end
 
 -- ---------------------------------------------------------------------------
@@ -631,7 +664,7 @@ function update_frame(dt_override)
         local s_dt = slow_ms * 0.001
         if zftl_anchor   and zftl_anchor.on_slow_tick   then zftl_anchor.on_slow_tick()         end
         if zftl_economy  and zftl_economy.on_slow_tick  then zftl_economy.on_slow_tick(s_dt)    end
-        if zftl_factions and zftl_factions.on_slow_tick then zftl_factions.on_slow_tick(s_dt)   end
+        if zftl_factions and zftl_factions.on_slow_tick and (not ai_frozen) then zftl_factions.on_slow_tick(s_dt)   end
         if zftl_mutants  and zftl_mutants.on_slow_tick  then zftl_mutants.on_slow_tick(s_dt)    end
         if zftl_campaign and zftl_campaign.on_slow_tick then zftl_campaign.on_slow_tick(s_dt)   end
         evaluate_match_victory(s_dt)

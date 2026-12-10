@@ -164,6 +164,13 @@
 		<text>Scale factor for world-projected unit health bars and selection markers.</text>
 	</string>
 
+	<string id="ui_mcm_zftl_debug_mode_key">
+		<text>Debug Mode Toggle Key</text>
+	</string>
+	<string id="ui_mcm_zftl_debug_mode_key_desc">
+		<text>Hotkey to toggle Zone Frontline Debug Mode (AI path breadcrumbs, GOAP telemetry, worker slots, and ImGui dev panel). Default: F8.</text>
+	</string>
+
 	<string id="ui_mcm_zftl_debug_imgui_enabled">
 		<text>Enable ImGui Debug Panel (-dbg)</text>
 	</string>
