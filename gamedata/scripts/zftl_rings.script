@@ -27,7 +27,15 @@ local RING_SHADERS = {
 local CONSTRUCT_SHADER = "models\\zftl_construct"
 local FALLBACK_TEX     = "act\\act_stalker_neutral_1"
 
--- { [zone_id] = { proxy_id = number, applied_kind = string|nil } }
+-- 4 quadrant midpoints at 22.63m (32 * cos(45 deg)): N (+Z, yaw=0), W (-X, yaw=pi/2), S (-Z, yaw=pi), E (+X, yaw=3pi/2)
+local QUAD_OFFSETS = {
+    { dx =  0.0,   dz =  22.63, yaw = 0.0 },
+    { dx = -22.63, dz =  0.0,   yaw = math.pi * 0.5 },
+    { dx =  0.0,   dz = -22.63, yaw = math.pi },
+    { dx =  22.63, dz =  0.0,   yaw = math.pi * 1.5 },
+}
+
+-- { [zone_id] = { proxy_ids = { id1..id4 }, applied_kinds = { k1..k4 } } }
 local zone_rings      = {}
 -- { [prop_id] = { idx1, idx2, ... } }
 local construct_props = {}
@@ -75,9 +83,14 @@ end
 function clear_all()
     if alife_object and alife_release then
         for zid, rec in pairs(zone_rings) do
-            if rec and rec.proxy_id then
-                local se = alife_object(rec.proxy_id)
-                if se then pcall(alife_release, se) end
+            if rec and type(rec.proxy_ids) == "table" then
+                for i = 1, #rec.proxy_ids do
+                    local pid = rec.proxy_ids[i]
+                    if pid then
+                        local se = alife_object(pid)
+                        if se then pcall(alife_release, se) end
+                    end
+                end
             end
         end
     end
@@ -115,27 +128,37 @@ local function sync_zone_rings()
         local zpos = z and (z.center or z.pos) or nil
         if zpos and zpos.x and zpos.z then
             local rec = zone_rings[zid]
-            local se_ok = rec and rec.proxy_id and alife_object and alife_object(rec.proxy_id)
-            if not se_ok then
-                local lvid = db.actor:level_vertex_id()
-                if zftl_raycast and zftl_raycast.find_nearest_lvid then
-                    local lv = zftl_raycast.find_nearest_lvid(vector():set(zpos.x, zpos.y, zpos.z), 20.0)
-                    if lv and lv < 4294967295 then lvid = lv end
-                end
-                local ok, se = pcall(alife_create, "zftl_ring_proxy", vector():set(zpos.x, zpos.y, zpos.z), lvid, gvid)
-                if ok and se then
-                    rec = { proxy_id = se.id, applied_kind = nil }
-                    zone_rings[zid] = rec
-                end
+            if not rec then
+                rec = { proxy_ids = {}, applied_kinds = {} }
+                zone_rings[zid] = rec
             end
 
-            if rec and rec.proxy_id then
-                local obj = level and level.object_by_id and level.object_by_id(rec.proxy_id) or nil
-                if obj then
-                    local want_kind = classify_zone_kind(z, p_fac)
-                    if rec.applied_kind ~= want_kind then
+            local want_kind = classify_zone_kind(z, p_fac)
+            for q = 1, 4 do
+                local qo = QUAD_OFFSETS[q]
+                local pid = rec.proxy_ids[q]
+                local se_ok = pid and alife_object and alife_object(pid)
+                if not se_ok then
+                    local px, py, pz = zpos.x + qo.dx, zpos.y, zpos.z + qo.dz
+                    local lvid = db.actor:level_vertex_id()
+                    if zftl_raycast and zftl_raycast.find_nearest_lvid then
+                        local lv = zftl_raycast.find_nearest_lvid(vector():set(px, py, pz), 24.0)
+                        if lv and lv < 4294967295 then lvid = lv end
+                    end
+                    local ok, se = pcall(alife_create, "zftl_ring_proxy", vector():set(px, py, pz), lvid, gvid)
+                    if ok and se then
+                        pcall(function() se.angle = vector():set(0, qo.yaw, 0) end)
+                        rec.proxy_ids[q]     = se.id
+                        rec.applied_kinds[q] = nil
+                        pid = se.id
+                    end
+                end
+
+                if pid then
+                    local obj = level and level.object_by_id and level.object_by_id(pid) or nil
+                    if obj and rec.applied_kinds[q] ~= want_kind then
                         if apply_shader_to_obj(obj, RING_SHADERS[want_kind] or RING_SHADERS.neutral) then
-                            rec.applied_kind = want_kind
+                            rec.applied_kinds[q] = want_kind
                         end
                     end
                 end

@@ -4,6 +4,7 @@ struct v2p_zftl_ring
 {
 	float3 center_w : TEXCOORD0;
 	float4 clip_p   : TEXCOORD1;
+	float2 quad_dir : TEXCOORD2;
 	float4 hpos     : SV_Position;
 };
 
@@ -31,6 +32,8 @@ float4 main(v2p_zftl_ring I) : SV_Target
 
 	float2 d = Pw.xz - I.center_w.xz;
 	float  r = length(d);
+	if (r < 1.0 || dot(d / r, I.quad_dir) < 0.70710678)
+		discard;
 	float  band = 1.0 - smoothstep(0.20, 0.55, abs(r - 32.0));
 	if (band <= 0.005)
 		discard;
