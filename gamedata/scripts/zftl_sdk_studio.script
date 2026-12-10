@@ -78,10 +78,20 @@ local function ensure_vanilla_props_scanned()
     local function classify_and_add(sec)
         if not sec or seen[sec] or SKIP_PROP_SECTIONS[sec] then return end
         local low = string.lower(sec)
-        -- Skip doors, quest artifacts, actor-hideout invisible stubs, and dead-body/ragdoll proxies
+        -- Skip doors, scripted bridges/helicopters/gates, quest artifacts, explosives & invisible stubs
         if string.find(low, "door", 1, true) or string.find(low, "_af_", 1, true)
-            or string.find(low, "hideout", 1, true) or string.find(low, "explosive", 1, true) then
+            or string.find(low, "hideout", 1, true) or string.find(low, "explosive", 1, true)
+            or string.find(low, "bridge", 1, true) or string.find(low, "heli", 1, true)
+            or string.find(low, "helli", 1, true) or string.find(low, "gate", 1, true)
+            or string.find(low, "cutscene", 1, true) or string.find(low, "museum_", 1, true) then
             return
+        end
+        -- Skip any section with a custom non-generic script_binding (e.g. bind_red_forest_bridge)
+        if ini_sys and ini_sys:line_exist(sec, "script_binding") then
+            local sb = ini_sys:r_string_ex(sec, "script_binding")
+            if sb and sb ~= "" and sb ~= "bind_physic_object.init" then
+                return
+            end
         end
         seen[sec] = true
         all_list[#all_list + 1] = sec

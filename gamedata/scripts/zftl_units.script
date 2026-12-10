@@ -312,7 +312,8 @@ function refresh_tracked_units()
     local n = 0
 
     for id, st in pairs(db.storage) do
-        local obj = st and st.object
+        -- Always validate via level.object_by_id so destroyed/stale db.storage entries never trigger C++ errors
+        local obj = (st and st.object) and level.object_by_id(id) or nil
         if obj and id ~= AC_ID and (IsStalker(obj) or IsMonster(obj)) and obj:alive() then
             local friendly = is_commandable_npc(obj)
             local hostile  = (not friendly) and is_hostile_entity(obj)
