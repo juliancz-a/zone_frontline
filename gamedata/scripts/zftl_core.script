@@ -302,6 +302,7 @@ function start_skirmish(cfg)
     -- Initialize content-layer subsystems when present
     if zftl_territory and zftl_territory.init_level then zftl_territory.init_level(lvl) end
     if zftl_building  and zftl_building.init_level  then zftl_building.init_level(lvl)  end
+    if zftl_workers   and zftl_workers.init_level   then zftl_workers.init_level(lvl)   end
     if zftl_economy   and zftl_economy.init_faction then
         zftl_economy.init_faction(p_fac)
         for i = 1, #ai_facs do

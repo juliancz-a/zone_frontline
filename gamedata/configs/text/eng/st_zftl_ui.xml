@@ -192,5 +192,20 @@
 	<string id="st_zftl_match_defeat">
 		<text>DEFEAT - HQ LOST</text>
 	</string>
+	<string id="st_zftl_res_bar_idle">
+		<text>Idle Workers</text>
+	</string>
+	<string id="st_zftl_btn_recruit">
+		<text>Recruit</text>
+	</string>
+	<string id="st_zftl_btn_market">
+		<text>Market</text>
+	</string>
+	<string id="st_zftl_panel_recruit">
+		<text>RECRUITMENT &amp; PRODUCTION</text>
+	</string>
+	<string id="st_zftl_panel_market">
+		<text>TRADER EXCHANGE</text>
+	</string>
 </string_table>
 

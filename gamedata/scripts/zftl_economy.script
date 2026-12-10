@@ -1,0 +1,943 @@
+--[[
+    Zone Frontline — Per-Faction Economy, Upkeep & Trader Market (zftl_economy.script)
+
+    Manages per-faction resource ledgers (`rubles`, `supplies`, `food`, `artifacts`
+    plus addon-registered resources), cost validation, population caps, smooth
+    fractional passive income / upkeep ticks, Trader Post market exchanges, and
+    save/load serialization via `zftl_on_save_state` / `zftl_on_load_state`.
+--]]
+
+local pairs               = pairs
+local ipairs              = ipairs
+local type                = type
+local tonumber            = tonumber
+local tostring            = tostring
+local pcall               = pcall
+local math_floor          = math.floor
+local math_ceil           = math.ceil
+local math_max            = math.max
+local string_sub          = string.sub
+local level               = level
+local alife_object        = alife_object
+local IsWeapon            = IsWeapon
+local character_community = character_community
+
+local DEFAULT_RESOURCES = { "rubles", "supplies", "food", "artifacts" }
+
+local DEFAULT_STARTING = {
+    rubles    = 3500,
+    supplies  = 250,
+    food      = 30,
+    artifacts = 0,
+}
+
+local VET_TIER_THRESHOLDS = {
+    { tier = 4, xp = 250 },
+    { tier = 3, xp = 120 },
+    { tier = 2, xp = 50 },
+    { tier = 1, xp = 0 },
+}
+
+local SQUAD_GEAR_KIT_XP = 35
+local TRADER_UNIT_BONUS = 1.20
+
+-- Serializable state (primitives only)
+local ledgers = {} -- { [faction_id] = { [res] = number } }
+local accum   = {} -- { [faction_id] = { [res] = fractional_number } }
+
+-- ---------------------------------------------------------------------------
+-- Config & Resource Metadata Helpers
+-- ---------------------------------------------------------------------------
+local function get_economy_cfg()
+    if zftl_registry and zftl_registry.get_economy_cfg then
+        local cfg = zftl_registry.get_economy_cfg()
+        if type(cfg) == "table" then
+            return cfg
+        end
+    end
+    return {
+        general   = {},
+        resources = {},
+        nodes     = {},
+        trades    = {},
+    }
+end
+
+local function get_resource_keys()
+    local list = {}
+    local seen = {}
+
+    local function add_res(r)
+        if type(r) == "string" and r ~= "" and not seen[r] then
+            seen[r] = true
+            list[#list + 1] = r
+        end
+    end
+
+    for i = 1, #DEFAULT_RESOURCES do
+        add_res(DEFAULT_RESOURCES[i])
+    end
+
+    local cfg = get_economy_cfg()
+    if type(cfg.general) == "table" and type(cfg.general.resources) == "table" then
+        for i = 1, #cfg.general.resources do
+            add_res(cfg.general.resources[i])
+        end
+    end
+    if type(cfg.resources) == "table" then
+        for r_id, _ in pairs(cfg.resources) do
+            add_res(r_id)
+        end
+    end
+
+    return list, seen
+end
+
+local function is_member_alive(mid)
+    if not mid then return false end
+    local obj = (level and level.object_by_id) and level.object_by_id(mid) or nil
+    if obj then
+        return obj:alive() == true
+    end
+    if alife_object then
+        local se = alife_object(mid)
+        if se then
+            if se.alive then
+                return se:alive() == true
+            end
+            return true
+        end
+        return false
+    end
+    return true
+end
+
+local function is_building_completed(b)
+    if type(b) ~= "table" then return false end
+    if b.completed ~= nil then
+        return b.completed == true
+    end
+    if b.state ~= nil then
+        return b.state == "completed" or b.state == "active"
+    end
+    if b.progress ~= nil then
+        return (tonumber(b.progress) or 0) >= 1.0
+    end
+    return true
+end
+
+local function has_building_type_completed(fac, target_type)
+    if not (fac and target_type and zftl_building) then
+        return false
+    end
+    if zftl_building.has_building_type then
+        return zftl_building.has_building_type(fac, target_type) == true
+    end
+    if zftl_building.has_completed_building then
+        return zftl_building.has_completed_building(fac, target_type) == true
+    end
+    if zftl_building.get_faction_buildings then
+        local bldgs = zftl_building.get_faction_buildings(fac)
+        if type(bldgs) == "table" then
+            for _, b in pairs(bldgs) do
+                local btype = b.building_type or b.type or b.template_id
+                if btype == target_type and is_building_completed(b) then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+    if zftl_building.has_building then
+        return zftl_building.has_building(fac, target_type) == true
+    end
+    return false
+end
+
+local function has_live_trader_unit(fac)
+    if not (fac and zftl_units and zftl_units.get_faction_handles) then
+        return false
+    end
+    local handles = zftl_units.get_faction_handles(fac)
+    if type(handles) ~= "table" then
+        return false
+    end
+    for _, h in pairs(handles) do
+        if h and h.role == "trader" then
+            if type(h.member_ids) == "table" and #h.member_ids > 0 then
+                for i = 1, #h.member_ids do
+                    if is_member_alive(h.member_ids[i]) then
+                        return true
+                    end
+                end
+            else
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Per-Faction Resource Ledgers
+-- ---------------------------------------------------------------------------
+function init_faction(fac, custom_starting)
+    if not fac or fac == "" then return nil end
+    fac = tostring(fac)
+
+    local cfg = get_economy_cfg()
+    local gen = (type(cfg.general) == "table") and cfg.general or {}
+    local res_list = get_resource_keys()
+
+    local ledger = {}
+    local fac_acc = {}
+
+    for i = 1, #res_list do
+        local res = res_list[i]
+        local val = nil
+        if type(custom_starting) == "table" then
+            if custom_starting[res] ~= nil then
+                val = tonumber(custom_starting[res])
+            elseif custom_starting["starting_" .. res] ~= nil then
+                val = tonumber(custom_starting["starting_" .. res])
+            end
+        end
+        if val == nil then
+            local gen_key = "starting_" .. res
+            if gen[gen_key] ~= nil then
+                val = tonumber(gen[gen_key])
+            else
+                val = DEFAULT_STARTING[res] or 0
+            end
+        end
+        ledger[res] = math_max(0, val or 0)
+        fac_acc[res] = 0
+    end
+
+    -- Allow custom_starting to seed extra ad-hoc resource keys
+    if type(custom_starting) == "table" then
+        for k, v in pairs(custom_starting) do
+            if type(k) == "string" then
+                local res = (string_sub(k, 1, 9) == "starting_") and string_sub(k, 10) or k
+                if res ~= "" and ledger[res] == nil then
+                    local n = tonumber(v)
+                    if n then
+                        ledger[res] = math_max(0, n)
+                        fac_acc[res] = 0
+                    end
+                end
+            end
+        end
+    end
+
+    ledgers[fac] = ledger
+    accum[fac]   = fac_acc
+
+    zftl_events.debug_log("economy", "Initialized ledger for '%s' (R=%d, S=%d, F=%d, A=%d).",
+        fac, ledger.rubles or 0, ledger.supplies or 0, ledger.food or 0, ledger.artifacts or 0)
+    return ledger
+end
+
+function ensure_faction(fac)
+    if not fac or fac == "" then return nil end
+    fac = tostring(fac)
+
+    if not ledgers[fac] then
+        return init_faction(fac)
+    end
+
+    local ledger = ledgers[fac]
+    local fac_acc = accum[fac]
+    if not fac_acc then
+        fac_acc = {}
+        accum[fac] = fac_acc
+    end
+
+    local res_list = get_resource_keys()
+    for i = 1, #res_list do
+        local res = res_list[i]
+        if ledger[res] == nil then
+            ledger[res] = 0
+        end
+        if fac_acc[res] == nil then
+            fac_acc[res] = 0
+        end
+    end
+
+    return ledger
+end
+
+function get_ledger(fac)
+    return ensure_faction(fac)
+end
+
+function get_all_ledgers()
+    return ledgers
+end
+
+function clear_all()
+    ledgers = {}
+    accum   = {}
+end
+
+function get_resource(fac, res)
+    local ledger = ensure_faction(fac)
+    if not (ledger and res) then return 0 end
+    return tonumber(ledger[tostring(res)]) or 0
+end
+
+local function extract_costs(cost_tbl, maybe_amt)
+    local out = {}
+    if type(cost_tbl) == "string" then
+        local amt = tonumber(maybe_amt) or 0
+        if amt > 0 then
+            out[cost_tbl] = amt
+        end
+        return out
+    end
+    if type(cost_tbl) ~= "table" then
+        return out
+    end
+
+    if type(cost_tbl.costs) == "table" then
+        for res, amt in pairs(cost_tbl.costs) do
+            local n = tonumber(amt) or 0
+            if type(res) == "string" and res ~= "" and n > 0 then
+                out[res] = n
+            end
+        end
+    end
+
+    local _, res_set = get_resource_keys()
+    local is_config_record = (cost_tbl.id ~= nil)
+        or (cost_tbl.section ~= nil)
+        or (cost_tbl.action_type ~= nil)
+        or (cost_tbl.squad_section ~= nil)
+        or (cost_tbl.prop_section ~= nil)
+        or (cost_tbl.research_time ~= nil)
+
+    for k, v in pairs(cost_tbl) do
+        if type(k) == "string" then
+            if string_sub(k, 1, 5) == "cost_" then
+                local res = string_sub(k, 6)
+                local n = tonumber(v) or 0
+                if res ~= "" and n > 0 and out[res] == nil then
+                    out[res] = n
+                end
+            elseif res_set[k] then
+                local n = tonumber(v) or 0
+                if n > 0 then
+                    out[k] = n
+                end
+            elseif not is_config_record and k ~= "costs" and type(v) == "number" and v > 0 then
+                out[k] = v
+            end
+        end
+    end
+
+    return out
+end
+
+function can_afford(fac, cost_tbl, maybe_amt)
+    local ledger = ensure_faction(fac)
+    if not ledger then return false end
+
+    local costs = extract_costs(cost_tbl, maybe_amt)
+    for res, amt in pairs(costs) do
+        if amt > 0 and (tonumber(ledger[res]) or 0) < amt then
+            return false
+        end
+    end
+    return true
+end
+
+function add_resource(fac, res, amount, reason)
+    local ledger = ensure_faction(fac)
+    if not (ledger and res) then return 0 end
+
+    fac = tostring(fac)
+    res = tostring(res)
+    local amt = tonumber(amount) or 0
+    local prev = tonumber(ledger[res]) or 0
+    if amt == 0 then
+        return prev
+    end
+
+    local next_val = math_max(0, prev + amt)
+    ledger[res] = next_val
+    local delta = next_val - prev
+
+    if delta ~= 0 and zftl_events and zftl_events.emit then
+        zftl_events.emit("zftl_on_resource_changed", fac, res, delta, next_val, reason or "adjust")
+    end
+    return next_val
+end
+
+function spend(fac, cost_tbl, reason_or_amt, maybe_reason)
+    local is_scalar = (type(cost_tbl) == "string")
+    local maybe_amt = is_scalar and reason_or_amt or nil
+    local reason = is_scalar and maybe_reason or reason_or_amt
+
+    if not can_afford(fac, cost_tbl, maybe_amt) then
+        return false
+    end
+
+    fac = tostring(fac)
+    local ledger = ensure_faction(fac)
+    local costs = extract_costs(cost_tbl, maybe_amt)
+
+    for res, amt in pairs(costs) do
+        if amt > 0 then
+            local prev = tonumber(ledger[res]) or 0
+            local next_val = math_max(0, prev - amt)
+            ledger[res] = next_val
+            local delta = next_val - prev
+            if delta ~= 0 and zftl_events and zftl_events.emit then
+                zftl_events.emit("zftl_on_resource_changed", fac, res, delta, next_val, reason or "spend")
+            end
+        end
+    end
+    return true
+end
+
+function spend_bundle(fac, cost_tbl, reason)
+    return spend(fac, cost_tbl, reason)
+end
+
+function try_spend(fac, cost_tbl, reason)
+    return spend(fac, cost_tbl, reason)
+end
+
+function refund_bundle(fac, cost_tbl, reason)
+    if not fac then return end
+    local costs = extract_costs(cost_tbl)
+    for res, amt in pairs(costs) do
+        if amt > 0 then
+            add_resource(fac, res, amt, reason or "refund")
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Population Cap & Income Rates
+-- ---------------------------------------------------------------------------
+function get_pop_usage(fac)
+    if not fac or fac == "" then return 0, 0 end
+    fac = tostring(fac)
+
+    local used = 0
+
+    if zftl_units and zftl_units.get_faction_handles then
+        local handles = zftl_units.get_faction_handles(fac)
+        if type(handles) == "table" then
+            for _, h in pairs(handles) do
+                if type(h) == "table" then
+                    if type(h.member_ids) == "table" and #h.member_ids > 0 then
+                        for i = 1, #h.member_ids do
+                            if is_member_alive(h.member_ids[i]) then
+                                used = used + 1
+                            end
+                        end
+                    else
+                        used = used + 1
+                    end
+                end
+            end
+        end
+    end
+
+    if zftl_units and zftl_units.get_production_queue then
+        local q = zftl_units.get_production_queue(fac)
+        if type(q) == "table" then
+            for i = 1, #q do
+                local entry = q[i]
+                if type(entry) == "table" then
+                    local tpl = (entry.template_id and zftl_registry and zftl_registry.get_unit)
+                        and zftl_registry.get_unit(entry.template_id)
+                        or nil
+                    local pop_cost = tpl
+                        and (tonumber(tpl.pop_cost) or ((tpl.kind == "individual") and 1 or 3))
+                        or 1
+                    used = used + pop_cost
+                end
+            end
+        end
+    end
+
+    local cfg = get_economy_cfg()
+    local gen = (type(cfg.general) == "table") and cfg.general or {}
+    local cap = tonumber(gen.base_pop_cap) or 16
+    local per_hq = tonumber(gen.pop_per_hq) or 8
+    local per_brk = tonumber(gen.pop_per_barracks) or 6
+
+    if zftl_building and zftl_building.get_faction_buildings then
+        local bldgs = zftl_building.get_faction_buildings(fac)
+        if type(bldgs) == "table" then
+            for _, b in pairs(bldgs) do
+                if is_building_completed(b) then
+                    local btype = b.building_type or b.type or b.template_id
+                    if btype == "hq" then
+                        cap = cap + per_hq
+                    elseif btype == "barracks" then
+                        cap = cap + per_brk
+                    end
+                end
+            end
+        end
+    end
+
+    return used, cap
+end
+
+function get_pop_used(fac)
+    local used, _ = get_pop_usage(fac)
+    return used
+end
+
+function get_pop_cap(fac)
+    local _, cap = get_pop_usage(fac)
+    return cap
+end
+
+function can_add_pop(fac, pop_cost)
+    local used, cap = get_pop_usage(fac)
+    return (used + (tonumber(pop_cost) or 1)) <= cap
+end
+
+function check_pop_cap(fac, pop_cost)
+    return can_add_pop(fac, pop_cost)
+end
+
+function has_pop_space(fac, pop_cost)
+    return can_add_pop(fac, pop_cost)
+end
+
+function get_income_rates(fac)
+    local rates = {}
+    local res_list = get_resource_keys()
+    for i = 1, #res_list do
+        rates[res_list[i]] = 0
+    end
+    if not fac or fac == "" then
+        return rates
+    end
+    fac = tostring(fac)
+
+    -- 1. Passive territory income (per minute)
+    if zftl_territory and zftl_territory.get_faction_income then
+        local inc = zftl_territory.get_faction_income(fac)
+        if type(inc) == "table" then
+            for k, v in pairs(inc) do
+                if type(k) == "string" then
+                    local n = tonumber(v) or 0
+                    local res = (string_sub(k, 1, 7) == "income_") and string_sub(k, 8) or k
+                    if res ~= "" then
+                        rates[res] = (rates[res] or 0) + n
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Subtract active unit upkeep (per minute)
+    if zftl_units and zftl_units.get_faction_handles then
+        local handles = zftl_units.get_faction_handles(fac)
+        if type(handles) == "table" then
+            for _, h in pairs(handles) do
+                if type(h) == "table" then
+                    local alive_any = true
+                    if type(h.member_ids) == "table" and #h.member_ids > 0 then
+                        alive_any = false
+                        for i = 1, #h.member_ids do
+                            if is_member_alive(h.member_ids[i]) then
+                                alive_any = true
+                                break
+                            end
+                        end
+                    end
+                    if alive_any and h.template_id and zftl_registry and zftl_registry.get_unit then
+                        local tpl = zftl_registry.get_unit(h.template_id)
+                        if type(tpl) == "table" then
+                            for k, v in pairs(tpl) do
+                                if type(k) == "string" and string_sub(k, 1, 7) == "upkeep_" then
+                                    local res = string_sub(k, 8)
+                                    local n = tonumber(v) or 0
+                                    if res ~= "" and n ~= 0 then
+                                        rates[res] = (rates[res] or 0) - n
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return rates
+end
+
+-- ---------------------------------------------------------------------------
+-- Slow Tick (Fractional Accumulator for Smooth Integer Income & Upkeep)
+-- ---------------------------------------------------------------------------
+function on_slow_tick(dt)
+    if not dt or dt <= 0 then return end
+    local scale = dt / 60.0
+
+    for fac, ledger in pairs(ledgers) do
+        local fac_acc = accum[fac]
+        if not fac_acc then
+            fac_acc = {}
+            accum[fac] = fac_acc
+        end
+
+        local rates = get_income_rates(fac)
+        for res, rate in pairs(rates) do
+            local r = tonumber(rate) or 0
+            if r ~= 0 then
+                local cur_acc = (tonumber(fac_acc[res]) or 0) + (r * scale)
+                if cur_acc >= 1.0 then
+                    local whole = math_floor(cur_acc)
+                    fac_acc[res] = cur_acc - whole
+                    add_resource(fac, res, whole, "income_tick")
+                elseif cur_acc <= -1.0 then
+                    local whole = math_ceil(cur_acc)
+                    fac_acc[res] = cur_acc - whole
+                    if (tonumber(ledger[res]) or 0) > 0 then
+                        add_resource(fac, res, whole, "upkeep")
+                    end
+                    if (tonumber(ledger[res]) or 0) <= 0 then
+                        fac_acc[res] = 0
+                    end
+                else
+                    if cur_acc < 0 and (tonumber(ledger[res]) or 0) <= 0 then
+                        fac_acc[res] = 0
+                    else
+                        fac_acc[res] = cur_acc
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Trader & Market System
+-- ---------------------------------------------------------------------------
+function has_trader_access(fac)
+    if not fac or fac == "" then return false end
+    fac = tostring(fac)
+    if has_building_type_completed(fac, "trader_post") then
+        return true
+    end
+    if has_live_trader_unit(fac) then
+        return true
+    end
+    return false
+end
+
+function get_trader_bonus_mult(fac)
+    if not fac or fac == "" then return 1.0 end
+    if has_live_trader_unit(tostring(fac)) then
+        return TRADER_UNIT_BONUS
+    end
+    return 1.0
+end
+
+function get_trades()
+    local cfg = get_economy_cfg()
+    return cfg.trades or {}
+end
+
+local function recompute_handle_rank_tier(handle)
+    local best = tonumber(handle.rank_tier) or 1
+    local xp = tonumber(handle.vet_xp) or 0
+    for i = 1, #VET_TIER_THRESHOLDS do
+        local entry = VET_TIER_THRESHOLDS[i]
+        if xp >= entry.xp then
+            if entry.tier > best then
+                best = entry.tier
+            end
+            break
+        end
+    end
+    handle.rank_tier = best
+end
+
+local function collect_upgrade_target_ids(fac)
+    local targets = {}
+    local seen = {}
+
+    local function add_npc_id(id)
+        id = tonumber(id)
+        if id and not seen[id] then
+            seen[id] = true
+            targets[#targets + 1] = id
+        end
+    end
+
+    -- Prefer currently selected friendly units belonging to `fac`
+    if zftl_selection and zftl_selection.get_selected_ids then
+        local sel = zftl_selection.get_selected_ids()
+        if type(sel) == "table" then
+            for i = 1, #sel do
+                local nid = sel[i]
+                local h = (zftl_units and zftl_units.get_handle_by_npc)
+                    and zftl_units.get_handle_by_npc(nid)
+                    or nil
+                local belongs = false
+                if h then
+                    belongs = (h.faction_id == fac)
+                else
+                    local obj = (level and level.object_by_id) and level.object_by_id(nid) or nil
+                    if obj and obj:alive() and character_community then
+                        belongs = (character_community(obj) == fac)
+                    end
+                end
+                if belongs then
+                    add_npc_id(nid)
+                end
+            end
+        end
+    end
+
+    if #targets > 0 then
+        return targets
+    end
+
+    -- Otherwise apply to faction combat units (falling back to all faction handles)
+    if zftl_units and zftl_units.get_faction_handles then
+        local handles = zftl_units.get_faction_handles(fac)
+        if type(handles) == "table" then
+            for _, h in pairs(handles) do
+                if type(h) == "table" and (h.role == "combat" or h.role == "leader") then
+                    if type(h.member_ids) == "table" then
+                        for i = 1, #h.member_ids do
+                            add_npc_id(h.member_ids[i])
+                        end
+                    end
+                end
+            end
+            if #targets == 0 then
+                for _, h in pairs(handles) do
+                    if type(h) == "table" and type(h.member_ids) == "table" then
+                        for i = 1, #h.member_ids do
+                            add_npc_id(h.member_ids[i])
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return targets
+end
+
+local function apply_squad_gear_kit(fac)
+    local target_ids = collect_upgrade_target_ids(fac)
+    local upgraded_handles = {}
+    local repaired_npcs = 0
+    local xp_handles = 0
+
+    for i = 1, #target_ids do
+        local npc_id = target_ids[i]
+        local obj = (level and level.object_by_id) and level.object_by_id(npc_id) or nil
+        if obj and obj:alive() then
+            if obj.iterate_inventory then
+                obj:iterate_inventory(function(_, item)
+                    if item and item.set_condition then
+                        local is_wpn = IsWeapon and IsWeapon(item)
+                        if is_wpn or (item.condition and item:condition() < 1.0) then
+                            pcall(function() item:set_condition(1.0) end)
+                        end
+                    end
+                end, obj)
+            end
+            repaired_npcs = repaired_npcs + 1
+        end
+
+        local h = (zftl_units and zftl_units.get_handle_by_npc)
+            and zftl_units.get_handle_by_npc(npc_id)
+            or nil
+        if h and h.uid and not upgraded_handles[h.uid] then
+            upgraded_handles[h.uid] = true
+            if zftl_units.add_vet_xp then
+                zftl_units.add_vet_xp(h.uid, SQUAD_GEAR_KIT_XP)
+            else
+                h.vet_xp = (tonumber(h.vet_xp) or 0) + SQUAD_GEAR_KIT_XP
+                recompute_handle_rank_tier(h)
+            end
+            if zftl_tech and zftl_tech.promote_unit then
+                pcall(zftl_tech.promote_unit, h)
+            end
+            xp_handles = xp_handles + 1
+        end
+    end
+
+    return {
+        repaired_npcs   = repaired_npcs,
+        upgraded_handles = xp_handles,
+        vet_xp_awarded  = SQUAD_GEAR_KIT_XP,
+    }
+end
+
+function execute_trade(fac, trade_id)
+    if not (fac and fac ~= "" and trade_id) then
+        return false, "invalid_args"
+    end
+    fac = tostring(fac)
+    trade_id = tostring(trade_id)
+
+    local trades = get_trades()
+    local trade = trades[trade_id]
+    if type(trade) ~= "table" then
+        zftl_events.log("economy", "execute_trade failed: unknown trade '%s'.", trade_id)
+        return false, "unknown_trade"
+    end
+
+    local req_bldg = trade.required_building
+    if req_bldg and req_bldg ~= "" and req_bldg ~= "none" then
+        if req_bldg == "trader_post" then
+            if not has_trader_access(fac) then
+                zftl_events.debug_log("economy", "execute_trade '%s' blocked for '%s': no trader access.", trade_id, fac)
+                return false, "no_trader_access"
+            end
+        elseif not has_building_type_completed(fac, req_bldg) then
+            zftl_events.debug_log("economy", "execute_trade '%s' blocked for '%s': missing '%s'.",
+                trade_id, fac, tostring(req_bldg))
+            return false, "missing_building"
+        end
+    end
+
+    if not can_afford(fac, trade) then
+        zftl_events.debug_log("economy", "execute_trade '%s' blocked for '%s': insufficient resources.", trade_id, fac)
+        return false, "insufficient_resources"
+    end
+
+    local spent_costs = extract_costs(trade)
+    if not spend(fac, trade, "trade:" .. trade_id) then
+        return false, "spend_failed"
+    end
+
+    local mult = get_trader_bonus_mult(fac)
+    local given = {}
+
+    for k, v in pairs(trade) do
+        if type(k) == "string" and string_sub(k, 1, 5) == "give_" then
+            local res = string_sub(k, 6)
+            local amt = tonumber(v) or 0
+            if res ~= "" and amt > 0 then
+                if res == "rubles" and mult > 1.0 then
+                    amt = math_floor(amt * mult + 0.5)
+                end
+                add_resource(fac, res, amt, "trade:" .. trade_id)
+                given[res] = amt
+            end
+        end
+    end
+
+    local upgrade_info = nil
+    if trade.action_type == "squad_upgrade" then
+        local grant = trade.grant_upgrade
+        if grant == "squad_gear_kit" or not grant then
+            upgrade_info = apply_squad_gear_kit(fac)
+        elseif zftl_tech and zftl_tech.grant_upgrade then
+            pcall(zftl_tech.grant_upgrade, fac, grant)
+            upgrade_info = { grant_upgrade = grant }
+        end
+    end
+
+    local details = {
+        trade_id      = trade_id,
+        action_type   = trade.action_type or "resource_exchange",
+        grant_upgrade = trade.grant_upgrade,
+        spent         = spent_costs,
+        given         = given,
+        bonus_mult    = mult,
+        upgrade       = upgrade_info,
+    }
+
+    if zftl_events and zftl_events.emit then
+        zftl_events.emit("zftl_on_trade_executed", fac, trade_id, details)
+    end
+    zftl_events.debug_log("economy", "Executed trade '%s' for '%s' (mult=%.2f).", trade_id, fac, mult)
+    return true, details
+end
+
+-- ---------------------------------------------------------------------------
+-- Save / Load Serialization (Primitives Only)
+-- ---------------------------------------------------------------------------
+function save_state(st)
+    if type(st) ~= "table" then return end
+
+    local saved_ledgers = {}
+    for fac, l in pairs(ledgers) do
+        if type(l) == "table" then
+            local sl = {}
+            for res, val in pairs(l) do
+                sl[tostring(res)] = tonumber(val) or 0
+            end
+            saved_ledgers[tostring(fac)] = sl
+        end
+    end
+
+    local saved_accum = {}
+    for fac, a in pairs(accum) do
+        if type(a) == "table" then
+            local sa = {}
+            for res, val in pairs(a) do
+                local n = tonumber(val) or 0
+                if n ~= 0 then
+                    sa[tostring(res)] = n
+                end
+            end
+            saved_accum[tostring(fac)] = sa
+        end
+    end
+
+    st.economy = {
+        ledgers = saved_ledgers,
+        accum   = saved_accum,
+    }
+end
+
+function load_state(st)
+    ledgers = {}
+    accum   = {}
+
+    if type(st) ~= "table" then return end
+    local data = st.economy
+    if type(data) ~= "table" then return end
+
+    if type(data.ledgers) == "table" then
+        for fac, l in pairs(data.ledgers) do
+            if type(l) == "table" then
+                local ll = {}
+                for res, val in pairs(l) do
+                    ll[tostring(res)] = math_max(0, tonumber(val) or 0)
+                end
+                ledgers[tostring(fac)] = ll
+            end
+        end
+    end
+
+    if type(data.accum) == "table" then
+        for fac, a in pairs(data.accum) do
+            if type(a) == "table" then
+                local la = {}
+                for res, val in pairs(a) do
+                    la[tostring(res)] = tonumber(val) or 0
+                end
+                accum[tostring(fac)] = la
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle Registration
+-- ---------------------------------------------------------------------------
+function on_game_start()
+    zftl_events.register("zftl_on_save_state", save_state)
+    zftl_events.register("zftl_on_load_state", load_state)
+end

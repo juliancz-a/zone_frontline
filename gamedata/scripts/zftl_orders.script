@@ -174,7 +174,95 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
             if zftl_input and zftl_input.trigger_ping then
                 zftl_input.trigger_ping(epos, "attack")
             end
-            return issue_order(selected, "attack_target", elvid, epos, enemy_id)
+
+            -- Dispatch Bounty Hunters via worker FSM and others via attack_target
+            local combat_ids = {}
+            local assigned_bounty = false
+            for i = 1, #selected do
+                local uid = selected[i]
+                local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(uid) or nil
+                if h and h.role == "bounty_hunter" and zftl_workers and zftl_workers.assign_bounty then
+                    zftl_workers.assign_bounty(uid, enemy_id)
+                    assigned_bounty = true
+                else
+                    combat_ids[#combat_ids + 1] = uid
+                end
+            end
+            if #combat_ids > 0 then
+                return issue_order(combat_ids, "attack_target", elvid, epos, enemy_id)
+            end
+            return assigned_bounty
+        end
+    end
+
+    -- Worker / Engineer context orders when right-clicking near a building or resource node
+    local click_pos = hit.snapped_pos or hit.pos
+    if not explicit_mode and click_pos and zftl_workers then
+        local worker_ids = {}
+        local other_ids = {}
+        for i = 1, #selected do
+            local uid = selected[i]
+            local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(uid) or nil
+            if h and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role) then
+                worker_ids[#worker_ids + 1] = { id = uid, role = h.role }
+            else
+                other_ids[#other_ids + 1] = uid
+            end
+        end
+
+        if #worker_ids > 0 then
+            -- 1. Check nearby unfinished or damaged friendly building for engineers/generalists
+            local target_bldg = nil
+            if zftl_building and zftl_building.get_faction_buildings then
+                local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+                local bldgs = zftl_building.get_faction_buildings(p_fac)
+                local best_d2 = 16.0 * 16.0
+                for _, b in pairs(bldgs) do
+                    if b.pos and ((not b.completed) or ((b.hp or 1) < (b.max_hp or 1))) then
+                        local dx = b.pos.x - click_pos.x
+                        local dz = b.pos.z - click_pos.z
+                        local d2 = dx * dx + dz * dz
+                        if d2 <= best_d2 then
+                            best_d2 = d2
+                            target_bldg = b
+                        end
+                    end
+                end
+            end
+
+            -- 2. Check nearby resource node
+            local node = (not target_bldg) and zftl_workers.find_node_near and zftl_workers.find_node_near(click_pos, 18.0) or nil
+
+            if target_bldg or node then
+                local handled_any = false
+                for i = 1, #worker_ids do
+                    local w = worker_ids[i]
+                    if target_bldg and (w.role == "engineer" or w.role == "worker") and zftl_workers.assign_build then
+                        if zftl_workers.assign_build(w.id, target_bldg.uid) then
+                            handled_any = true
+                        else
+                            other_ids[#other_ids + 1] = w.id
+                        end
+                    elseif node and (w.role == "worker" or w.role == "food_hunter" or w.role == "artifact_hunter") and zftl_workers.assign_gather then
+                        if zftl_workers.assign_gather(w.id, node.id) then
+                            handled_any = true
+                        else
+                            other_ids[#other_ids + 1] = w.id
+                        end
+                    else
+                        other_ids[#other_ids + 1] = w.id
+                    end
+                end
+                if handled_any then
+                    if zftl_input and zftl_input.trigger_ping then
+                        zftl_input.trigger_ping(click_pos, "move")
+                    end
+                    if #other_ids > 0 then
+                        issue_order(other_ids, "move", hit.lvid, click_pos, nil)
+                    end
+                    return true
+                end
+            end
         end
     end
 

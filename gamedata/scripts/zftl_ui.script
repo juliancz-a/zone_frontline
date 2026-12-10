@@ -32,6 +32,8 @@ local MAX_MARKER_DEPTH = 180.0
 local MAX_SEL_CARDS    = 10
 local MAX_DMG_POPUPS   = 16
 local DMG_DURATION     = 0.85
+local MAX_RECRUIT_BTNS = 8
+local MAX_MARKET_BTNS  = 5
 
 -- Pre-computed ARGB colors
 local CLR_FRIEND_SEL   = GetARGB(245,  95, 255, 130)
@@ -216,6 +218,51 @@ function ZFTL_HudWnd:InitControls()
     self.btn_exit = xml:Init3tButton("top_bar:btn_exit", self.top_bar)
     self:Register(self.btn_exit, "zftl_btn_exit")
 
+    -- Economy & Worker Status Strip
+    self.res_bar = xml:InitStatic("res_bar", self)
+    xml:InitStatic("res_bar:bg", self.res_bar)
+    self.txt_res     = xml:InitTextWnd("res_bar:txt_res", self.res_bar)
+    self.btn_idle    = xml:Init3tButton("res_bar:btn_idle", self.res_bar)
+    self:Register(self.btn_idle, "zftl_btn_idle")
+    self.btn_recruit = xml:Init3tButton("res_bar:btn_recruit", self.res_bar)
+    self:Register(self.btn_recruit, "zftl_btn_recruit")
+    self.btn_market  = xml:Init3tButton("res_bar:btn_market", self.res_bar)
+    self:Register(self.btn_market, "zftl_btn_market")
+
+    -- Recruitment & Production Drawer
+    self.recruit_panel = xml:InitStatic("recruit_panel", self)
+    xml:InitStatic("recruit_panel:bg", self.recruit_panel)
+    xml:InitTextWnd("recruit_panel:header", self.recruit_panel)
+    self.txt_recruit_queue = xml:InitTextWnd("recruit_panel:queue_info", self.recruit_panel)
+    self.btn_recruit_close = xml:Init3tButton("recruit_panel:btn_close", self.recruit_panel)
+    self:Register(self.btn_recruit_close, "zftl_btn_recruit_close")
+    self.recruit_items = {}
+    for i = 1, MAX_RECRUIT_BTNS do
+        local btn = xml:Init3tButton("recruit_panel:item_btn", self.recruit_panel)
+        btn:SetWndPos(vector2():set(12, 30 + (i - 1) * 28))
+        self:Register(btn, "zftl_recruit_item_" .. i)
+        btn:Show(false)
+        self.recruit_items[i] = { btn = btn, template_id = nil }
+    end
+    self.recruit_panel:Show(false)
+
+    -- Trader Market Drawer
+    self.market_panel = xml:InitStatic("market_panel", self)
+    xml:InitStatic("market_panel:bg", self.market_panel)
+    xml:InitTextWnd("market_panel:header", self.market_panel)
+    self.txt_market_status = xml:InitTextWnd("market_panel:status", self.market_panel)
+    self.btn_market_close = xml:Init3tButton("market_panel:btn_close", self.market_panel)
+    self:Register(self.btn_market_close, "zftl_btn_market_close")
+    self.market_items = {}
+    for i = 1, MAX_MARKET_BTNS do
+        local btn = xml:Init3tButton("market_panel:item_btn", self.market_panel)
+        btn:SetWndPos(vector2():set(12, 32 + (i - 1) * 32))
+        self:Register(btn, "zftl_market_item_" .. i)
+        btn:Show(false)
+        self.market_items[i] = { btn = btn, trade_id = nil }
+    end
+    self.market_panel:Show(false)
+
     -- AoE2-Style Bottom Selection Panel
     self.sel_panel = xml:InitStatic("sel_panel", self)
     xml:InitStatic("sel_panel:bg", self.sel_panel)
@@ -297,6 +344,25 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_spawn_enemy",   ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy,   self)
     self:AddCallback("zftl_btn_match_restart", ui_events.BUTTON_CLICKED, self.OnBtnMatchRestart, self)
     self:AddCallback("zftl_btn_match_close",   ui_events.BUTTON_CLICKED, self.OnBtnMatchClose,   self)
+    self:AddCallback("zftl_btn_idle",          ui_events.BUTTON_CLICKED, self.OnBtnIdle,         self)
+    self:AddCallback("zftl_btn_recruit",       ui_events.BUTTON_CLICKED, self.OnBtnRecruit,      self)
+    self:AddCallback("zftl_btn_recruit_close", ui_events.BUTTON_CLICKED, self.OnBtnRecruitClose, self)
+    self:AddCallback("zftl_btn_market",        ui_events.BUTTON_CLICKED, self.OnBtnMarket,       self)
+    self:AddCallback("zftl_btn_market_close",  ui_events.BUTTON_CLICKED, self.OnBtnMarketClose,  self)
+
+    for i = 1, MAX_RECRUIT_BTNS do
+        local idx = i
+        self:AddCallback("zftl_recruit_item_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnRecruitItemClicked(idx)
+        end, self)
+    end
+
+    for i = 1, MAX_MARKET_BTNS do
+        local idx = i
+        self:AddCallback("zftl_market_item_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnMarketItemClicked(idx)
+        end, self)
+    end
 
     for i = 1, MAX_SEL_CARDS do
         local idx = i
@@ -354,16 +420,68 @@ function ZFTL_HudWnd:RefreshCmdHeader()
 end
 
 function ZFTL_HudWnd:IsCursorOverHud()
-    if self.top_bar     and self.top_bar:IsCursorOverWindow()     then return true end
-    if self.cmd_card    and self.cmd_card:IsCursorOverWindow()    then return true end
-    if self.bottom_hint and self.bottom_hint:IsCursorOverWindow() then return true end
-    if self.sel_panel   and self.sel_panel:IsShown() and self.sel_panel:IsCursorOverWindow() then
-        return true
-    end
-    if self.match_panel and self.match_panel:IsShown() and self.match_panel:IsCursorOverWindow() then
-        return true
-    end
+    if self.top_bar       and self.top_bar:IsCursorOverWindow()       then return true end
+    if self.res_bar       and self.res_bar:IsCursorOverWindow()       then return true end
+    if self.cmd_card      and self.cmd_card:IsCursorOverWindow()      then return true end
+    if self.bottom_hint   and self.bottom_hint:IsCursorOverWindow()   then return true end
+    if self.sel_panel     and self.sel_panel:IsShown()     and self.sel_panel:IsCursorOverWindow()     then return true end
+    if self.recruit_panel and self.recruit_panel:IsShown() and self.recruit_panel:IsCursorOverWindow() then return true end
+    if self.market_panel  and self.market_panel:IsShown()  and self.market_panel:IsCursorOverWindow()  then return true end
+    if self.match_panel   and self.match_panel:IsShown()   and self.match_panel:IsCursorOverWindow()   then return true end
     return false
+end
+
+function ZFTL_HudWnd:OnBtnIdle()
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    if zftl_workers and zftl_workers.cycle_idle_worker then
+        zftl_workers.cycle_idle_worker(p_fac)
+    end
+end
+
+function ZFTL_HudWnd:OnBtnRecruit()
+    if not self.recruit_panel then return end
+    local show = not self.recruit_panel:IsShown()
+    self.recruit_panel:Show(show)
+    if show then
+        if self.market_panel then self.market_panel:Show(false) end
+        self:RefreshRecruitPanel()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnRecruitClose()
+    if self.recruit_panel then self.recruit_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBtnMarket()
+    if not self.market_panel then return end
+    local show = not self.market_panel:IsShown()
+    self.market_panel:Show(show)
+    if show then
+        if self.recruit_panel then self.recruit_panel:Show(false) end
+        self:RefreshMarketPanel()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnMarketClose()
+    if self.market_panel then self.market_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnRecruitItemClicked(idx)
+    local item = self.recruit_items and self.recruit_items[idx]
+    if not (item and item.template_id and zftl_units and zftl_units.enqueue_production) then return end
+    local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+    zftl_units.enqueue_production(p_fac, item.template_id, nil)
+    self:RefreshRecruitPanel()
+    self:UpdateEconomyBar()
+end
+
+function ZFTL_HudWnd:OnMarketItemClicked(idx)
+    local item = self.market_items and self.market_items[idx]
+    if not (item and item.trade_id and zftl_economy and zftl_economy.execute_trade) then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    zftl_economy.execute_trade(p_fac, item.trade_id)
+    self:RefreshMarketPanel()
+    self:UpdateEconomyBar()
 end
 
 function ZFTL_HudWnd:OnBtnSkirmish()
@@ -497,7 +615,7 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
         if slot >= MAX_UNIT_MARKERS then break end
         local p = projected[i]
         if p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
-           and p.x >= 4 and p.x <= 1020 and p.y >= 46 and p.y <= 648 then
+           and p.x >= 4 and p.x <= 1020 and p.y >= 74 and p.y <= 648 then
 
             local u = units[i]
             slot = slot + 1
@@ -571,7 +689,7 @@ function ZFTL_HudWnd:UpdateDamagePopups(dt)
             entry.age = entry.age + dt
             entry.pos.y = entry.pos.y + dt * 1.65
             local ui = zftl_raycast and zftl_raycast.world_to_ui(entry.pos, false) or nil
-            if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 46 and ui.y <= 650 then
+            if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 74 and ui.y <= 650 then
                 scratch_pos:set(ui.x - 22, ui.y - 9)
                 w:SetWndPos(scratch_pos)
                 w:SetText(entry.text)
@@ -743,6 +861,109 @@ function ZFTL_HudWnd:UpdateOverlays(dt)
     end
 end
 
+function ZFTL_HudWnd:RefreshRecruitPanel()
+    if not (self.recruit_panel and self.recruit_panel:IsShown()) then return end
+    if not (zftl_registry and zftl_registry.get_units_for_faction and zftl_units) then return end
+
+    local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+    local avail = zftl_registry.get_units_for_faction(p_fac, true) or {}
+    local list = {}
+    for _, u in pairs(avail) do
+        list[#list + 1] = u
+    end
+    table.sort(list, function(a, b)
+        if (a.rank_tier or 1) ~= (b.rank_tier or 1) then
+            return (a.rank_tier or 1) < (b.rank_tier or 1)
+        end
+        return tostring(a.id) < tostring(b.id)
+    end)
+
+    for i = 1, MAX_RECRUIT_BTNS do
+        local slot = self.recruit_items[i]
+        local u = list[i]
+        if slot and u then
+            slot.template_id = u.id
+            local name = (game and game.translate_string and game.translate_string(u.display_name)) or u.id
+            if name == u.display_name then name = u.id end
+            slot.btn:TextControl():SetText(string_format("%s  [R:%d S:%d F:%d]",
+                name, math_floor(u.cost_rubles or 0), math_floor(u.cost_supplies or 0), math_floor(u.cost_food or 0)))
+            slot.btn:Show(true)
+        elseif slot then
+            slot.template_id = nil
+            slot.btn:Show(false)
+        end
+    end
+
+    if self.txt_recruit_queue and zftl_units.get_production_queue then
+        local q = zftl_units.get_production_queue(p_fac) or {}
+        if #q > 0 then
+            self.txt_recruit_queue:SetText(string_format("Queue (%d): %s (%.0fs)",
+                #q, tostring(q[1].template_id), q[1].remaining_sec or 0))
+        else
+            self.txt_recruit_queue:SetText("Queue: idle")
+        end
+    end
+end
+
+function ZFTL_HudWnd:RefreshMarketPanel()
+    if not (self.market_panel and self.market_panel:IsShown()) then return end
+    if not (zftl_economy and zftl_economy.get_trades) then return end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local trades = zftl_economy.get_trades() or {}
+    local list = {}
+    for _, t in pairs(trades) do
+        list[#list + 1] = t
+    end
+    table.sort(list, function(a, b) return tostring(a.id) < tostring(b.id) end)
+
+    for i = 1, MAX_MARKET_BTNS do
+        local slot = self.market_items[i]
+        local t = list[i]
+        if slot and t then
+            slot.trade_id = t.id
+            local name = (game and game.translate_string and game.translate_string(t.display_name)) or t.id
+            if name == t.display_name then name = t.id end
+            slot.btn:TextControl():SetText(name)
+            slot.btn:Show(true)
+        elseif slot then
+            slot.trade_id = nil
+            slot.btn:Show(false)
+        end
+    end
+
+    if self.txt_market_status then
+        local ok = zftl_economy.has_trader_access and zftl_economy.has_trader_access(p_fac)
+        local mult = zftl_economy.get_trader_bonus_mult and zftl_economy.get_trader_bonus_mult(p_fac) or 1.0
+        if ok then
+            self.txt_market_status:SetText(string_format("Trader Active (Sell Bonus: %.0f%%)", (mult - 1.0) * 100))
+        else
+            self.txt_market_status:SetText("Need Trader Post or Trader unit!")
+        end
+    end
+end
+
+function ZFTL_HudWnd:UpdateEconomyBar()
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    if self.txt_res and zftl_economy and zftl_economy.get_ledger then
+        local led = zftl_economy.get_ledger(p_fac) or {}
+        local used, cap = 0, 16
+        if zftl_economy.get_pop_usage then
+            used, cap = zftl_economy.get_pop_usage(p_fac)
+        end
+        self.txt_res:SetText(string_format("RUB: %d | SUP: %d | FOOD: %d | ART: %d | POP: %d/%d",
+            math_floor(led.rubles or 0),
+            math_floor(led.supplies or 0),
+            math_floor(led.food or 0),
+            math_floor(led.artifacts or 0),
+            used or 0, cap or 16))
+    end
+    if self.btn_idle and zftl_workers and zftl_workers.get_idle_workers then
+        local idle = zftl_workers.get_idle_workers(p_fac)
+        self.btn_idle:TextControl():SetText(string_format("Idle: %d", idle and #idle or 0))
+    end
+end
+
 function ZFTL_HudWnd:UpdateTelemetry()
     if self.txt_cam and zftl_camera and zftl_camera.get_telemetry then
         local fx, fy, fz, dist, ydeg = zftl_camera.get_telemetry()
@@ -762,6 +983,9 @@ function ZFTL_HudWnd:UpdateTelemetry()
         end
     end
 
+    self:UpdateEconomyBar()
+    self:RefreshRecruitPanel()
+    self:RefreshMarketPanel()
     self:UpdateSelectionPanel()
 end
 
