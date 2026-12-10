@@ -45,8 +45,9 @@ float mist_fbm(float2 world_xz, float t)
 // Each shader_param_N encodes a camera-relative circle normalized by 500m:
 //   c.xy = (circle_xz - eye_xz) / 500.0
 //   c.z  = radius_m / 500.0
-//   c.w  = 0.0 -> Active Vision (also counts as Explored)
-//          1.0 -> Explored-Only Shroud memory
+//   abs(c.w) < 0.5 -> Active Vision (also counts as Explored)
+//   abs(c.w) >= 0.5 -> Explored-Only Shroud memory
+//   shader_param_1.w < -0.05 -> Commander Tactical NVG / Night Optics enabled!
 void eval_circle(float2 rel_xz, float4 c, float curl_n, inout float vis, inout float exp_mask)
 {
 	float r = c.z * 500.0;
@@ -56,7 +57,7 @@ void eval_circle(float2 rel_xz, float4 c, float curl_n, inout float vis, inout f
 	float dist = length(rel_xz - center_rel) + (curl_n - 0.5) * 7.5;
 	float m_vis = smoothstep(r, r * 0.84, dist);
 	float m_exp = smoothstep(r + 2.0, r * 0.82, dist);
-	if (c.w < 0.5)
+	if (abs(c.w) < 0.5)
 	{
 		vis      = max(vis, m_vis);
 		exp_mask = max(exp_mask, m_exp);
@@ -113,24 +114,34 @@ float4 main(p_screen I) : SV_Target
 	vis      = saturate(vis);
 	exp_mask = saturate(exp_mask);
 
-	// 1) Active Vision: 100% crystal-clear untouched S.T.A.L.K.E.R. scene!
+	// Commander Tactical Night-Vision / Optics boost (toggled via 'N' hotkey)
+	float3 active_rgb = scene.rgb;
+	if (shader_param_1.w < -0.05)
+	{
+		float nluma = dot(scene.rgb, float3(0.299, 0.587, 0.114));
+		float lifted = saturate(pow(nluma + 0.04, 0.58) * 1.45);
+		float scan = 0.94 + 0.06 * sin(I.hpos.y * 1.5);
+		active_rgb = float3(lifted * 0.34, lifted * 1.05, lifted * 0.48) * scan;
+	}
+
+	// 1) Active Vision: 100% clear S.T.A.L.K.E.R. scene (or Tactical NVG if active)
 	if (vis > 0.995)
 	{
-		return float4(scene.rgb, 1.0);
+		return float4(active_rgb, 1.0);
 	}
 
 	// 2) Explored Shroud (AoE2 / CoH style): desaturated cool grey + darkened ~48%,
 	//    keeping terrain, roads, and buildings crisp and readable!
-	float  luma       = dot(scene.rgb, float3(0.299, 0.587, 0.114));
-	float3 shroud_rgb = lerp(scene.rgb, float3(luma, luma * 1.04, luma * 1.10), 0.65) * 0.52;
+	float  luma       = dot(active_rgb, float3(0.299, 0.587, 0.114));
+	float3 shroud_rgb = lerp(active_rgb, float3(luma, luma * 1.04, luma * 1.10), 0.65) * 0.52;
 
 	// 3) Unexplored Territory: deep dark atmospheric Zone shroud (~92% covered) with drifting mist
 	float3 mist_col   = lerp(float3(0.020, 0.026, 0.032), float3(0.075, 0.090, 0.102), mist_n);
-	float3 unexp_rgb  = lerp(scene.rgb * 0.12, mist_col, 0.88 + mist_n * 0.08);
+	float3 unexp_rgb  = lerp(active_rgb * 0.12, mist_col, 0.88 + mist_n * 0.08);
 
 	// Blend Unexplored -> Explored Shroud -> Active Vision cleanly
 	float3 shrouded   = lerp(unexp_rgb, shroud_rgb, exp_mask);
-	float3 final_rgb  = lerp(shrouded, scene.rgb, vis);
+	float3 final_rgb  = lerp(shrouded, active_rgb, vis);
 
 	return float4(final_rgb, 1.0);
 }

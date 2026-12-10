@@ -1,0 +1,46 @@
+#include "common.h"
+
+struct v2p_zftl_ring
+{
+	float3 center_w : TEXCOORD0;
+	float4 hpos     : SV_Position;
+};
+
+float4 main(v2p_zftl_ring I) : SV_Target
+{
+#ifndef USE_MSAA
+	float4 P_raw = s_position.Load(int3(I.hpos.xy, 0));
+#else
+	float4 P_raw = s_position.Load(int3(I.hpos.xy, 0), 0);
+#endif
+	if (P_raw.z <= 0.05)
+		discard;
+
+	float2 uv     = I.hpos.xy * pos_decompression_params2.zw;
+	float2 ndc    = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+	float3 P_view = float3(
+		P_raw.z * ndc.x / m_P._11,
+		P_raw.z * ndc.y / m_P._22,
+		P_raw.z
+	);
+	float3 Pw = eye_position + mul(P_view, (float3x3)m_V);
+
+	float dy = abs(Pw.y - I.center_w.y);
+	if (dy > 11.0)
+		discard;
+
+	float2 d = Pw.xz - I.center_w.xz;
+	float  r = length(d);
+	float  band = 1.0 - smoothstep(0.20, 0.55, abs(r - 32.0));
+	if (band <= 0.005)
+		discard;
+
+	float ang   = atan2(d.y, d.x);
+	float dash  = smoothstep(-0.15, 0.25, sin(ang * 36.0 - timers.x * 0.35));
+	float vfade = 1.0 - smoothstep(6.0, 11.0, dy);
+	float m     = band * (0.45 + 0.55 * dash) * vfade;
+
+	// Hostile Base / Territory Perimeter Ring (very subtle Bandit/Hostile Red)
+	float3 col = float3(0.95, 0.26, 0.24);
+	return float4(col, m * 0.24);
+}

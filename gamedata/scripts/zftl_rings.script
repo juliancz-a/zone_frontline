@@ -1,0 +1,183 @@
+--[[
+    Zone Frontline — Dedicated DX11 Terrain Rings & Construction Shader Manager (zftl_rings.script)
+
+    1. Spawns lightweight `zftl_ring_proxy` anchors at each strategic zone / base center
+       and applies our dedicated DX11 terrain-projected ring shaders:
+         - `models\zftl_ring_friend`  (very subtle Loner Green)
+         - `models\zftl_ring_hostile` (very subtle Hostile Red)
+         - `models\zftl_ring_neutral` (very subtle Neutral/Contested Amber)
+       Completely independent of `heatvision.ps`'s 8 `shader_param` FoW slots!
+    2. Applies `models\zftl_construct` pulsing amber shader to unfinished building props
+       and restores their default shaders cleanly upon completion.
+--]]
+
+local pairs        = pairs
+local pcall        = pcall
+local type         = type
+local tonumber     = tonumber
+local vector       = vector
+local level        = level
+local alife_object = alife_object
+
+local RING_SHADERS = {
+    friend  = "models\\zftl_ring_friend",
+    hostile = "models\\zftl_ring_hostile",
+    neutral = "models\\zftl_ring_neutral",
+}
+local CONSTRUCT_SHADER = "models\\zftl_construct"
+local FALLBACK_TEX     = "act\\act_stalker_neutral_1"
+
+-- { [zone_id] = { proxy_id = number, applied_kind = string|nil } }
+local zone_rings      = {}
+-- { [prop_id] = { idx1, idx2, ... } }
+local construct_props = {}
+
+local function apply_shader_to_obj(obj, shader_name)
+    if not (obj and obj.set_shader) then return false end
+    local applied = false
+    if obj.get_default_shaders then
+        local ok_d, defs = pcall(function() return obj:get_default_shaders(false) end)
+        if not (ok_d and type(defs) == "table") then
+            ok_d, defs = pcall(function() return obj:get_default_shaders() end)
+        end
+        if ok_d and type(defs) == "table" then
+            for raw_idx, info in pairs(defs) do
+                local idx = tonumber(raw_idx)
+                if idx ~= nil then
+                    local tex = (type(info) == "table" and info.texture) or FALLBACK_TEX
+                    if pcall(function() obj:set_shader(idx, shader_name, tex, false) end) then
+                        applied = true
+                    end
+                end
+            end
+        end
+    end
+    if not applied then
+        applied = pcall(function() obj:set_shader(0, shader_name, FALLBACK_TEX, false) end)
+    end
+    return applied
+end
+
+local function reset_obj_shaders(obj_id)
+    local obj = obj_id and level and level.object_by_id and level.object_by_id(obj_id) or nil
+    if not (obj and obj.reset_shader) then return end
+    local ids = construct_props[obj_id]
+    if type(ids) == "table" then
+        for i = 1, #ids do
+            pcall(function() obj:reset_shader(ids[i], false) end)
+        end
+    else
+        pcall(function() obj:reset_shader(0, false) end)
+    end
+    construct_props[obj_id] = nil
+end
+
+function clear_all()
+    if alife_object and alife_release then
+        for zid, rec in pairs(zone_rings) do
+            if rec and rec.proxy_id then
+                local se = alife_object(rec.proxy_id)
+                if se then pcall(alife_release, se) end
+            end
+        end
+    end
+    zone_rings = {}
+
+    for pid, _ in pairs(construct_props) do
+        reset_obj_shaders(pid)
+    end
+    construct_props = {}
+end
+
+local function classify_zone_kind(zone, p_fac)
+    if not zone then return "neutral" end
+    local owner = zone.owner or zone.owner_faction
+    if not owner or owner == "neutral" or owner == "none" then
+        return "neutral"
+    end
+    if owner == p_fac then
+        return "friend"
+    end
+    return "hostile"
+end
+
+local function sync_zone_rings()
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+    if not (zftl_territory and zftl_territory.get_zones) then return end
+    if not (alife_create and db and db.actor and ini_sys and ini_sys:section_exist("zftl_ring_proxy")) then return end
+
+    local zones = zftl_territory.get_zones()
+    if type(zones) ~= "table" then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local gvid  = db.actor:game_vertex_id()
+
+    for zid, z in pairs(zones) do
+        local zpos = z and (z.center or z.pos) or nil
+        if zpos and zpos.x and zpos.z then
+            local rec = zone_rings[zid]
+            local se_ok = rec and rec.proxy_id and alife_object and alife_object(rec.proxy_id)
+            if not se_ok then
+                local lvid = db.actor:level_vertex_id()
+                if zftl_raycast and zftl_raycast.find_nearest_lvid then
+                    local lv = zftl_raycast.find_nearest_lvid(vector():set(zpos.x, zpos.y, zpos.z), 20.0)
+                    if lv and lv < 4294967295 then lvid = lv end
+                end
+                local ok, se = pcall(alife_create, "zftl_ring_proxy", vector():set(zpos.x, zpos.y, zpos.z), lvid, gvid)
+                if ok and se then
+                    rec = { proxy_id = se.id, applied_kind = nil }
+                    zone_rings[zid] = rec
+                end
+            end
+
+            if rec and rec.proxy_id then
+                local obj = level and level.object_by_id and level.object_by_id(rec.proxy_id) or nil
+                if obj then
+                    local want_kind = classify_zone_kind(z, p_fac)
+                    if rec.applied_kind ~= want_kind then
+                        if apply_shader_to_obj(obj, RING_SHADERS[want_kind] or RING_SHADERS.neutral) then
+                            rec.applied_kind = want_kind
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function sync_construction_shaders()
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+    if not (zftl_building and zftl_building.get_buildings) then return end
+
+    local bldgs = zftl_building.get_buildings()
+    if type(bldgs) ~= "table" then return end
+
+    for _, b in pairs(bldgs) do
+        if b and (b.hp or 0) > 0 then
+            local unfinished = (b.completed == false) or (b.state == "constructing")
+            local pids = (type(b.prop_ids) == "table" and b.prop_ids) or (b.prop_id and { b.prop_id } or {})
+            for i = 1, #pids do
+                local pid = pids[i]
+                if unfinished then
+                    if not construct_props[pid] then
+                        local obj = level and level.object_by_id and level.object_by_id(pid) or nil
+                        if obj and apply_shader_to_obj(obj, CONSTRUCT_SHADER) then
+                            construct_props[pid] = { 0, 1 }
+                        end
+                    end
+                elseif construct_props[pid] then
+                    reset_obj_shaders(pid)
+                end
+            end
+        end
+    end
+end
+
+function on_medium_tick()
+    sync_zone_rings()
+    sync_construction_shaders()
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_mode_exit", clear_all)
+    zftl_events.register("zftl_on_match_start", clear_all)
+end

@@ -1,0 +1,22 @@
+#include "common.h"
+
+struct v2p_zftl_rim
+{
+	float2 tc0  : TEXCOORD0;
+	float3 Nv   : TEXCOORD1;
+	float3 Pv   : TEXCOORD2;
+	float4 hpos : SV_Position;
+};
+
+// Subtle Pulsing Amber Scanline Overlay (Building Under Construction)
+float4 main(v2p_zftl_rim I) : SV_Target
+{
+	float4 base_col = s_base.Sample(smp_base, I.tc0);
+	float3 N = normalize(I.Nv);
+	float3 V = normalize(-I.Pv);
+	float fresnel = pow(1.0 - saturate(abs(dot(N, V))), 2.0);
+	float scan = 0.82 + 0.18 * sin(I.hpos.y * 0.55 - timers.x * 3.5);
+	float3 amber = float3(0.98, 0.74, 0.22);
+	float3 col = lerp(base_col.rgb * 0.75, amber, 0.22 + 0.45 * fresnel) * scan;
+	return float4(col, 0.85);
+}

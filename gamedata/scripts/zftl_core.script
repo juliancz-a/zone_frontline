@@ -656,6 +656,7 @@ function update_frame(dt_override)
         if zftl_building  and zftl_building.on_medium_tick then zftl_building.on_medium_tick(m_dt)  end
         if zftl_tech      and zftl_tech.on_medium_tick     then zftl_tech.on_medium_tick(m_dt)      end
         if zftl_fog       and zftl_fog.on_medium_tick      then zftl_fog.on_medium_tick(m_dt)       end
+        if zftl_rings     and zftl_rings.on_medium_tick    then zftl_rings.on_medium_tick(m_dt)     end
     end
 
     -- Slow tick (2000ms): switch_distance guard, economy, AI director, mutants, match victory

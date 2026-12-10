@@ -36,6 +36,7 @@ local EXP_MERGE_SQR = 32.0 * 32.0
 local NORM_SCALE    = 500.0
 
 local pp_enabled     = false
+local nvg_enabled    = false
 local logged_init    = false
 local last_slots     = {} -- { [1..8] = { x, z, r, w } }
 local last_clusters  = {} -- cached top-8 world vision/explored circles for 60 FPS smooth pan
@@ -207,14 +208,32 @@ local function update_3d_entity_visibility(p_fac)
     end
 end
 
+function is_nvg_enabled()
+    return nvg_enabled == true
+end
+
+function toggle_nvg()
+    nvg_enabled = not nvg_enabled
+    if zftl_audio and zftl_audio.play_ui_click then
+        zftl_audio.play_ui_click()
+    end
+    zftl_events.log("fow_3d", "Commander Tactical NVG %s.", nvg_enabled and "ENABLED" or "DISABLED")
+    return nvg_enabled
+end
+
 local function upload_vision_clusters(cam_pos)
     if not cam_pos then return end
     for i = 1, MAX_SLOTS do
         local c = last_clusters[i]
         if c then
-            set_shader_param(i, (c.x - cam_pos.x) / NORM_SCALE, (c.z - cam_pos.z) / NORM_SCALE, c.r / NORM_SCALE, c.kind or 0.0)
+            local w = c.kind or 0.0
+            if i == 1 and nvg_enabled then
+                w = (w < 0.5) and -0.1 or -1.0
+            end
+            set_shader_param(i, (c.x - cam_pos.x) / NORM_SCALE, (c.z - cam_pos.z) / NORM_SCALE, c.r / NORM_SCALE, w)
         else
-            set_shader_param(i, 0.0, 0.0, 0.0, 0.0)
+            local w = (i == 1 and nvg_enabled) and -0.1 or 0.0
+            set_shader_param(i, 0.0, 0.0, 0.0, w)
         end
     end
 end
