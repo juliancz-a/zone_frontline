@@ -138,15 +138,19 @@
 		<cat_hdr x="8" y="218" width="150" height="18" stretch="1"><text r="235" g="205" b="110" font="letterica16" align="l" vert_align="c">PROP CATALOG</text></cat_hdr>
 		<btn_catmode x="160" y="216" width="84" height="20" stretch="1"><text r="130" g="245" b="255" font="letterica16" align="c" vert_align="c">Mode: +Add</text><texture>ui_button_ordinary</texture></btn_catmode>
 
-		<cat_1 x="8"   y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Struct</text><texture>ui_button_ordinary</texture></cat_1>
-		<cat_2 x="68"  y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Crates</text><texture>ui_button_ordinary</texture></cat_2>
-		<cat_3 x="128" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Tech</text><texture>ui_button_ordinary</texture></cat_3>
-		<cat_4 x="188" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Cover</text><texture>ui_button_ordinary</texture></cat_4>
+		<cat_1 x="8"   y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">All</text><texture>ui_button_ordinary</texture></cat_1>
+		<cat_2 x="68"  y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Struct</text><texture>ui_button_ordinary</texture></cat_2>
+		<cat_3 x="128" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Crates</text><texture>ui_button_ordinary</texture></cat_3>
+		<cat_4 x="188" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Tech</text><texture>ui_button_ordinary</texture></cat_4>
 
 		<cat_row x="8" y="264" width="236" height="22" stretch="1">
 			<text r="220" g="228" b="220" font="letterica16" align="l" vert_align="c"></text>
 			<texture>ui_button_ordinary</texture>
 		</cat_row>
+
+		<btn_cprev x="8"   y="418" width="60" height="20" stretch="1"><text r="205" g="215" b="205" font="letterica16" align="c" vert_align="c">&lt; Pg</text><texture>ui_button_ordinary</texture></btn_cprev>
+		<lbl_cpage x="72"  y="418" width="108" height="20" stretch="1"><text r="185" g="200" b="185" font="letterica16" align="c" vert_align="c">1/1</text></lbl_cpage>
+		<btn_cnext x="184" y="418" width="60" height="20" stretch="1"><text r="205" g="215" b="205" font="letterica16" align="c" vert_align="c">Pg &gt;</text><texture>ui_button_ordinary</texture></btn_cnext>
 
 		<stat_hdr x="8" y="454" width="236" height="18" stretch="1"><text r="235" g="205" b="110" font="letterica16" align="l" vert_align="c">TEMPLATE STATS (LIVE)</text></stat_hdr>
 		<stat_info x="8" y="474" width="236" height="40" stretch="1"><text r="205" g="220" b="205" font="letterica16" align="l" vert_align="t" complex_mode="1"></text></stat_info>
@@ -166,3 +170,4 @@
 		<btn_save  x="8"   y="638" width="236" height="28" stretch="1"><text r="255" g="220" b="100" font="letterica16" align="c" vert_align="c">EXPORT .LTX -> _sdk_exports/</text><texture>ui_button_ordinary</texture></btn_save>
 	</sdk_right>
 </w>
+

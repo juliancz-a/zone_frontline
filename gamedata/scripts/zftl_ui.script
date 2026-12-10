@@ -2956,6 +2956,21 @@ function on_fast_tick()
     end
 end
 
+function set_sdk_hud_hidden(hidden)
+    if not GUI then return end
+    local show = not (hidden == true)
+    if GUI.score_panel then GUI.score_panel:Show(show) end
+    if GUI.minimap_panel then GUI.minimap_panel:Show(show) end
+    if GUI.cmd_card then GUI.cmd_card:Show(show) end
+    if GUI.sel_panel then
+        if hidden then
+            GUI.sel_panel:Show(false)
+        else
+            GUI:UpdateSelectionPanel()
+        end
+    end
+end
+
 function set_selected_count(count)
     cur_selected_count = count or 0
     if GUI then

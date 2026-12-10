@@ -29,7 +29,7 @@ local vector2       = vector2
 
 local MAX_LEFT_ROWS = 12
 local MAX_PART_ROWS = 9
-local MAX_CAT_ROWS  = 7
+local MAX_CAT_ROWS  = 6
 
 local MOVE_STEPS    = { 0.1, 0.5, 1.0 }
 local ROT_STEPS     = { 5, 15, 45 }
@@ -44,12 +44,94 @@ local SCALE_SHADERS = {
 local SEL_SHADER    = "models\\zftl_sdk_sel"
 local FALLBACK_TEX  = "act\\act_stalker_neutral_1"
 
+-- Dynamically populated from ALL safe vanilla Anomaly physics props in ini_sys!
+-- Categories: [1]=All, [2]=Struct/Furniture/Cover, [3]=Crates/Barrels, [4]=Tech/Comms/Lamps
 local PROP_CATEGORIES = {
-    [1] = { "zftl_prop_hq", "zftl_prop_barracks", "zftl_prop_workshop", "zftl_prop_trader", "zftl_prop_watchtower", "ph_tent", "awr_tiski" },
-    [2] = { "zftl_sub_crate_metal", "zftl_sub_crate_wood", "zftl_sub_crate_large", "zftl_sub_barrel", "box_metall_01", "box_wood_02", "bochka_close_1" },
-    [3] = { "zftl_sub_generator", "zftl_sub_radio", "zftl_sub_speaker", "zftl_sub_scanner", "zftl_sub_lamp", "zftl_sub_table", "zftl_prop_turret" },
-    [4] = { "zftl_prop_sandbag", "zftl_prop_wire", "zftl_sub_fence", "zftl_sub_target", "debris_01", "wood_fence_1", "wood_fence_2" },
+    [1] = {},
+    [2] = {},
+    [3] = {},
+    [4] = {},
 }
+local props_scanned   = false
+
+local SAFE_PROP_CLASSES = {
+    O_PHYSIC = true,
+    O_PHYS_S = true,
+    P_DSTRBL = true,
+    O_DSTR_S = true,
+}
+
+local SKIP_PROP_SECTIONS = {
+    physic_object             = true,
+    physic_destroyable_object = true,
+    physic_door               = true,
+    zftl_ring_proxy           = true,
+}
+
+local function ensure_vanilla_props_scanned()
+    if props_scanned then return end
+    props_scanned = true
+
+    local all_list, struct_list, crate_list, tech_list = {}, {}, {}, {}
+    local seen = {}
+
+    local function classify_and_add(sec)
+        if not sec or seen[sec] or SKIP_PROP_SECTIONS[sec] then return end
+        local low = string.lower(sec)
+        -- Skip doors, quest artifacts, actor-hideout invisible stubs, and dead-body/ragdoll proxies
+        if string.find(low, "door", 1, true) or string.find(low, "_af_", 1, true)
+            or string.find(low, "hideout", 1, true) or string.find(low, "explosive", 1, true) then
+            return
+        end
+        seen[sec] = true
+        all_list[#all_list + 1] = sec
+
+        if string.find(low, "box", 1, true) or string.find(low, "crate", 1, true)
+            or string.find(low, "bochka", 1, true) or string.find(low, "barrel", 1, true)
+            or string.find(low, "balon", 1, true) or string.find(low, "bidon", 1, true)
+            or string.find(low, "kanistra", 1, true) or string.find(low, "bag", 1, true)
+            or string.find(low, "vedro", 1, true) or string.find(low, "case", 1, true) then
+            crate_list[#crate_list + 1] = sec
+        elseif string.find(low, "gen", 1, true) or string.find(low, "radio", 1, true)
+            or string.find(low, "transiv", 1, true) or string.find(low, "scan", 1, true)
+            or string.find(low, "lamp", 1, true) or string.find(low, "comp", 1, true)
+            or string.find(low, "monitor", 1, true) or string.find(low, "note", 1, true)
+            or string.find(low, "rupor", 1, true) or string.find(low, "speaker", 1, true)
+            or string.find(low, "vent", 1, true) or string.find(low, "tiski", 1, true)
+            or string.find(low, "tv", 1, true) or string.find(low, "pribor", 1, true) then
+            tech_list[#tech_list + 1] = sec
+        else
+            struct_list[#struct_list + 1] = sec
+        end
+    end
+
+    if ini_sys and ini_sys.section_for_each then
+        pcall(function()
+            ini_sys:section_for_each(function(sec)
+                if ini_sys:line_exist(sec, "class") and ini_sys:line_exist(sec, "visual") then
+                    local cls = ini_sys:r_string_ex(sec, "class")
+                    local vis = ini_sys:r_string_ex(sec, "visual")
+                    if cls and SAFE_PROP_CLASSES[cls] and vis and vis ~= "" then
+                        classify_and_add(sec)
+                    end
+                end
+                return false
+            end)
+        end)
+    end
+
+    table_sort(all_list)
+    table_sort(struct_list)
+    table_sort(crate_list)
+    table_sort(tech_list)
+
+    PROP_CATEGORIES[1] = all_list
+    PROP_CATEGORIES[2] = struct_list
+    PROP_CATEGORIES[3] = crate_list
+    PROP_CATEGORIES[4] = tech_list
+    zftl_events.log("sdk_studio", "Scanned %d safe vanilla + ZFTL props (Struct=%d, Crates=%d, Tech=%d).",
+        #all_list, #struct_list, #crate_list, #tech_list)
+end
 
 -- Studio UI & Editor State
 local ui              = nil
@@ -59,6 +141,7 @@ local left_page       = 1
 local step_idx        = 2 -- 0.5m
 local rot_idx         = 2 -- 15 deg
 local cat_idx         = 1
+local cat_page        = 1
 local cat_swap_mode   = false -- false = +Add, true = Swap Model
 local status_msg      = "Orbit: MMB/Q/E | Wheel: Zoom"
 
@@ -605,10 +688,18 @@ function refresh()
         end
     end
 
-    -- Categorized Prop Catalog Rows
+    -- Categorized Prop Catalog Rows (Paginated across ALL safe vanilla props!)
+    ensure_vanilla_props_scanned()
     local cat_list = PROP_CATEGORIES[cat_idx] or {}
+    local cat_pages = math_max(1, math.ceil(#cat_list / MAX_CAT_ROWS))
+    if cat_page > cat_pages then cat_page = cat_pages end
+    if cat_page < 1 then cat_page = 1 end
+    if ui.lbl_cpage then
+        ui.lbl_cpage:SetText(string_format("%d/%d (%d)", cat_page, cat_pages, #cat_list))
+    end
+    local cstart = (cat_page - 1) * MAX_CAT_ROWS + 1
     for i = 1, MAX_CAT_ROWS do
-        local sec = cat_list[i]
+        local sec = cat_list[cstart + i - 1]
         local btn = ui.cat_rows[i]
         if sec then
             btn:TextControl():SetText((cat_swap_mode and "[Swap] " or "+ ") .. sec)
@@ -759,14 +850,18 @@ function init(parent_wnd)
         cat_swap_mode = not cat_swap_mode
     end)
     for c = 1, 4 do
-        reg(xml:Init3tButton("sdk_right:cat_" .. c, right_dock), "zftl_sdk_cat_" .. c, function() cat_idx = c end)
+        reg(xml:Init3tButton("sdk_right:cat_" .. c, right_dock), "zftl_sdk_cat_" .. c, function()
+            cat_idx  = c
+            cat_page = 1
+        end)
     end
     local cat_rows = {}
     for i = 1, MAX_CAT_ROWS do
         local cb = xml:Init3tButton("sdk_right:cat_row", right_dock)
         cb:SetWndPos(vector2():set(8, 264 + (i - 1) * 25))
         reg(cb, "zftl_sdk_crow_" .. i, function()
-            local sec = (PROP_CATEGORIES[cat_idx] or {})[i]
+            local cstart = (cat_page - 1) * MAX_CAT_ROWS + 1
+            local sec = (PROP_CATEGORIES[cat_idx] or {})[cstart + i - 1]
             if not sec then return end
             if cat_swap_mode then
                 if sel_part_idx == 0 then cur_root_sec = sec
@@ -779,6 +874,9 @@ function init(parent_wnd)
         end)
         cat_rows[i] = cb
     end
+    reg(xml:Init3tButton("sdk_right:btn_cprev", right_dock), "zftl_sdk_cprev", function() cat_page = math_max(1, cat_page - 1) end)
+    local lbl_cpage = xml:InitTextWnd("sdk_right:lbl_cpage", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_cnext", right_dock), "zftl_sdk_cnext", function() cat_page = cat_page + 1 end)
 
     xml:InitTextWnd("sdk_right:stat_hdr", right_dock)
     local stat_info = xml:InitTextWnd("sdk_right:stat_info", right_dock)
@@ -807,7 +905,7 @@ function init(parent_wnd)
         list_hdr = list_hdr, left_rows = left_rows, lbl_lpage = lbl_lpage,
         part_hdr = part_hdr, part_rows = part_rows, status_txt = status_txt,
         sel_name = sel_name, val_x = val_x, val_y = val_y, val_z = val_z, val_rot = val_rot, val_sc = val_sc,
-        btn_catmode = btn_catmode, cat_rows = cat_rows, stat_info = stat_info,
+        btn_catmode = btn_catmode, cat_rows = cat_rows, lbl_cpage = lbl_cpage, stat_info = stat_info,
     }
     is_shown = false
 end
@@ -824,6 +922,7 @@ end
 function open()
     if not ui then return end
     if zftl_pda and zftl_pda.close then zftl_pda.close() end
+    if zftl_ui and zftl_ui.set_sdk_hud_hidden then zftl_ui.set_sdk_hud_hidden(true) end
     is_shown = true
     ui.toolbar:Show(true)
     ui.left_dock:Show(true)
@@ -839,6 +938,7 @@ function close()
     ui.toolbar:Show(false)
     ui.left_dock:Show(false)
     ui.right_dock:Show(false)
+    if zftl_ui and zftl_ui.set_sdk_hud_hidden then zftl_ui.set_sdk_hud_hidden(false) end
     clear_stage()
 end
 

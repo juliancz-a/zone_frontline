@@ -11,3 +11,4 @@ float4 main(v2p_zftl_scale I) : SV_Target
 	float4 base = s_base.Sample(smp_base, I.tc0);
 	return float4(base.rgb * 0.85, base.a);
 }
+
