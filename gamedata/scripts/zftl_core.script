@@ -140,6 +140,19 @@ function enter_rts(target_mode)
     if zftl_input  and zftl_input.reset  then zftl_input.reset()  end
     if zftl_anchor and zftl_anchor.enter then zftl_anchor.enter() end
     if zftl_camera and zftl_camera.enter then zftl_camera.enter() end
+
+    -- Lazily initialize level territory/building/worker nodes when entering free-roam RTS
+    local cur_lvl = tostring(level.name() or "l01_escape")
+    if zftl_territory and zftl_territory.get_zone_count and zftl_territory.get_zone_count() == 0 and zftl_territory.init_level then
+        zftl_territory.init_level(cur_lvl)
+    end
+    if zftl_building and zftl_building.get_sockets and next(zftl_building.get_sockets()) == nil and zftl_building.init_level then
+        zftl_building.init_level(cur_lvl)
+    end
+    if zftl_workers and zftl_workers.get_nodes and next(zftl_workers.get_nodes()) == nil and zftl_workers.init_level then
+        zftl_workers.init_level(cur_lvl)
+    end
+
     if zftl_units  and zftl_units.refresh_tracked_units then zftl_units.refresh_tracked_units() end
     if zftl_ui     and zftl_ui.open      then zftl_ui.open()      end
 
@@ -303,6 +316,7 @@ function start_skirmish(cfg)
     if zftl_territory and zftl_territory.init_level then zftl_territory.init_level(lvl) end
     if zftl_building  and zftl_building.init_level  then zftl_building.init_level(lvl)  end
     if zftl_workers   and zftl_workers.init_level   then zftl_workers.init_level(lvl)   end
+    if zftl_tech      and zftl_tech.clear_all       then zftl_tech.clear_all()          end
     if zftl_economy   and zftl_economy.init_faction then
         zftl_economy.init_faction(p_fac)
         for i = 1, #ai_facs do

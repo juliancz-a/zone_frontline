@@ -34,6 +34,10 @@ local MAX_DMG_POPUPS   = 16
 local DMG_DURATION     = 0.85
 local MAX_RECRUIT_BTNS = 8
 local MAX_MARKET_BTNS  = 5
+local MAX_BUILD_BTNS   = 9
+local MAX_TECH_BTNS    = 6
+local MAX_ZONE_BANNERS = 8
+local MAX_BLDG_MARKERS = 12
 
 -- Pre-computed ARGB colors
 local CLR_FRIEND_SEL   = GetARGB(245,  95, 255, 130)
@@ -189,6 +193,30 @@ function ZFTL_HudWnd:InitControls()
         self.dmg_widgets[i] = w
     end
 
+    -- Pre-allocated 2D Zone Capture Banner Pool
+    self.zone_banners = {}
+    for i = 1, MAX_ZONE_BANNERS do
+        local zbg   = xml:InitStatic("zone_banner_bg", self)
+        local zfill = xml:InitStatic("zone_banner_fill", self)
+        local ztxt  = xml:InitTextWnd("zone_banner_txt", self)
+        zbg:Show(false)
+        zfill:Show(false)
+        ztxt:Show(false)
+        self.zone_banners[i] = { bg = zbg, fill = zfill, txt = ztxt }
+    end
+
+    -- Pre-allocated Building Label Pool
+    self.bldg_markers = {}
+    for i = 1, MAX_BLDG_MARKERS do
+        local bw = xml:InitTextWnd("bldg_marker_txt", self)
+        bw:Show(false)
+        self.bldg_markers[i] = bw
+    end
+
+    -- Free-placement ghost indicator at cursor
+    self.place_ghost_txt = xml:InitTextWnd("place_ghost_txt", self)
+    self.place_ghost_txt:Show(false)
+
     -- Crisp solid marquee selection box (translucent fill + 4 border edges)
     self.marquee_fill   = xml:InitStatic("marquee_fill", self)
     self.marquee_top    = xml:InitStatic("marquee_top", self)
@@ -226,6 +254,10 @@ function ZFTL_HudWnd:InitControls()
     self:Register(self.btn_idle, "zftl_btn_idle")
     self.btn_recruit = xml:Init3tButton("res_bar:btn_recruit", self.res_bar)
     self:Register(self.btn_recruit, "zftl_btn_recruit")
+    self.btn_build   = xml:Init3tButton("res_bar:btn_build", self.res_bar)
+    self:Register(self.btn_build, "zftl_btn_build")
+    self.btn_tech    = xml:Init3tButton("res_bar:btn_tech", self.res_bar)
+    self:Register(self.btn_tech, "zftl_btn_tech")
     self.btn_market  = xml:Init3tButton("res_bar:btn_market", self.res_bar)
     self:Register(self.btn_market, "zftl_btn_market")
 
@@ -262,6 +294,40 @@ function ZFTL_HudWnd:InitControls()
         self.market_items[i] = { btn = btn, trade_id = nil }
     end
     self.market_panel:Show(false)
+
+    -- Construction & Defenses Drawer
+    self.build_panel = xml:InitStatic("build_panel", self)
+    xml:InitStatic("build_panel:bg", self.build_panel)
+    xml:InitTextWnd("build_panel:header", self.build_panel)
+    self.txt_build_status = xml:InitTextWnd("build_panel:status", self.build_panel)
+    self.btn_build_close = xml:Init3tButton("build_panel:btn_close", self.build_panel)
+    self:Register(self.btn_build_close, "zftl_btn_build_close")
+    self.build_items = {}
+    for i = 1, MAX_BUILD_BTNS do
+        local btn = xml:Init3tButton("build_panel:item_btn", self.build_panel)
+        btn:SetWndPos(vector2():set(12, 30 + (i - 1) * 27))
+        self:Register(btn, "zftl_build_item_" .. i)
+        btn:Show(false)
+        self.build_items[i] = { btn = btn, kind = nil, bldg_type = nil, socket_id = nil }
+    end
+    self.build_panel:Show(false)
+
+    -- Tech Research & Rank Drawer
+    self.tech_panel = xml:InitStatic("tech_panel", self)
+    xml:InitStatic("tech_panel:bg", self.tech_panel)
+    xml:InitTextWnd("tech_panel:header", self.tech_panel)
+    self.txt_tech_status = xml:InitTextWnd("tech_panel:status", self.tech_panel)
+    self.btn_tech_close = xml:Init3tButton("tech_panel:btn_close", self.tech_panel)
+    self:Register(self.btn_tech_close, "zftl_btn_tech_close")
+    self.tech_items = {}
+    for i = 1, MAX_TECH_BTNS do
+        local btn = xml:Init3tButton("tech_panel:item_btn", self.tech_panel)
+        btn:SetWndPos(vector2():set(12, 32 + (i - 1) * 30))
+        self:Register(btn, "zftl_tech_item_" .. i)
+        btn:Show(false)
+        self.tech_items[i] = { btn = btn, tech_id = nil }
+    end
+    self.tech_panel:Show(false)
 
     -- AoE2-Style Bottom Selection Panel
     self.sel_panel = xml:InitStatic("sel_panel", self)
@@ -349,6 +415,10 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_recruit_close", ui_events.BUTTON_CLICKED, self.OnBtnRecruitClose, self)
     self:AddCallback("zftl_btn_market",        ui_events.BUTTON_CLICKED, self.OnBtnMarket,       self)
     self:AddCallback("zftl_btn_market_close",  ui_events.BUTTON_CLICKED, self.OnBtnMarketClose,  self)
+    self:AddCallback("zftl_btn_build",         ui_events.BUTTON_CLICKED, self.OnBtnBuild,        self)
+    self:AddCallback("zftl_btn_build_close",   ui_events.BUTTON_CLICKED, self.OnBtnBuildClose,   self)
+    self:AddCallback("zftl_btn_tech",          ui_events.BUTTON_CLICKED, self.OnBtnTech,         self)
+    self:AddCallback("zftl_btn_tech_close",    ui_events.BUTTON_CLICKED, self.OnBtnTechClose,    self)
 
     for i = 1, MAX_RECRUIT_BTNS do
         local idx = i
@@ -361,6 +431,20 @@ function ZFTL_HudWnd:InitCallbacks()
         local idx = i
         self:AddCallback("zftl_market_item_" .. idx, ui_events.BUTTON_CLICKED, function()
             self:OnMarketItemClicked(idx)
+        end, self)
+    end
+
+    for i = 1, MAX_BUILD_BTNS do
+        local idx = i
+        self:AddCallback("zftl_build_item_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnBuildItemClicked(idx)
+        end, self)
+    end
+
+    for i = 1, MAX_TECH_BTNS do
+        local idx = i
+        self:AddCallback("zftl_tech_item_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnTechItemClicked(idx)
         end, self)
     end
 
@@ -410,6 +494,30 @@ function ZFTL_HudWnd:HideAllDamagePopups()
     end
 end
 
+function ZFTL_HudWnd:HideAllZoneBanners()
+    if not self.zone_banners then return end
+    for i = 1, #self.zone_banners do
+        local zb = self.zone_banners[i]
+        zb.bg:Show(false)
+        zb.zfill:Show(false)
+        zb.txt:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:HideAllBldgMarkers()
+    if not self.bldg_markers then return end
+    for i = 1, #self.bldg_markers do
+        self.bldg_markers[i]:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:CloseAllDrawers()
+    if self.recruit_panel then self.recruit_panel:Show(false) end
+    if self.market_panel  then self.market_panel:Show(false)  end
+    if self.build_panel   then self.build_panel:Show(false)   end
+    if self.tech_panel    then self.tech_panel:Show(false)    end
+end
+
 function ZFTL_HudWnd:RefreshCmdHeader()
     if not self.txt_cmd_header then return end
     if cur_armed_cmd == "attack_move" then
@@ -427,6 +535,8 @@ function ZFTL_HudWnd:IsCursorOverHud()
     if self.sel_panel     and self.sel_panel:IsShown()     and self.sel_panel:IsCursorOverWindow()     then return true end
     if self.recruit_panel and self.recruit_panel:IsShown() and self.recruit_panel:IsCursorOverWindow() then return true end
     if self.market_panel  and self.market_panel:IsShown()  and self.market_panel:IsCursorOverWindow()  then return true end
+    if self.build_panel   and self.build_panel:IsShown()   and self.build_panel:IsCursorOverWindow()   then return true end
+    if self.tech_panel    and self.tech_panel:IsShown()    and self.tech_panel:IsCursorOverWindow()    then return true end
     if self.match_panel   and self.match_panel:IsShown()   and self.match_panel:IsCursorOverWindow()   then return true end
     return false
 end
@@ -441,9 +551,9 @@ end
 function ZFTL_HudWnd:OnBtnRecruit()
     if not self.recruit_panel then return end
     local show = not self.recruit_panel:IsShown()
+    self:CloseAllDrawers()
     self.recruit_panel:Show(show)
     if show then
-        if self.market_panel then self.market_panel:Show(false) end
         self:RefreshRecruitPanel()
     end
 end
@@ -455,15 +565,66 @@ end
 function ZFTL_HudWnd:OnBtnMarket()
     if not self.market_panel then return end
     local show = not self.market_panel:IsShown()
+    self:CloseAllDrawers()
     self.market_panel:Show(show)
     if show then
-        if self.recruit_panel then self.recruit_panel:Show(false) end
         self:RefreshMarketPanel()
     end
 end
 
 function ZFTL_HudWnd:OnBtnMarketClose()
     if self.market_panel then self.market_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBtnBuild()
+    if not self.build_panel then return end
+    local show = not self.build_panel:IsShown()
+    self:CloseAllDrawers()
+    self.build_panel:Show(show)
+    if show then
+        self:RefreshBuildPanel()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnBuildClose()
+    if self.build_panel then self.build_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBtnTech()
+    if not self.tech_panel then return end
+    local show = not self.tech_panel:IsShown()
+    self:CloseAllDrawers()
+    self.tech_panel:Show(show)
+    if show then
+        self:RefreshTechPanel()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnTechClose()
+    if self.tech_panel then self.tech_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBuildItemClicked(idx)
+    local item = self.build_items and self.build_items[idx]
+    if not (item and item.bldg_type and zftl_building) then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    if item.kind == "socket" and item.socket_id and zftl_building.place_socket_building then
+        zftl_building.place_socket_building(p_fac, item.socket_id, item.bldg_type)
+    elseif item.kind == "defense" and zftl_building.start_free_placement then
+        zftl_building.start_free_placement(item.bldg_type)
+        self.build_panel:Show(false)
+    end
+    self:RefreshBuildPanel()
+    self:UpdateEconomyBar()
+end
+
+function ZFTL_HudWnd:OnTechItemClicked(idx)
+    local item = self.tech_items and self.tech_items[idx]
+    if not (item and item.tech_id and zftl_tech and zftl_tech.start_research) then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    zftl_tech.start_research(p_fac, item.tech_id)
+    self:RefreshTechPanel()
+    self:UpdateEconomyBar()
 end
 
 function ZFTL_HudWnd:OnRecruitItemClicked(idx)
@@ -573,9 +734,16 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
     if is_pressed then
         local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
         if (dik == toggle_dik or dik == DIK_keys.DIK_ESCAPE) and (time_global() - opened_tg > 200) then
-            if dik == DIK_keys.DIK_ESCAPE and cur_armed_cmd and zftl_input and zftl_input.set_armed_command then
-                zftl_input.set_armed_command(nil)
-                return true
+            if dik == DIK_keys.DIK_ESCAPE then
+                local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+                if pstate and pstate.active and zftl_building.cancel_free_placement then
+                    zftl_building.cancel_free_placement()
+                    return true
+                end
+                if cur_armed_cmd and zftl_input and zftl_input.set_armed_command then
+                    zftl_input.set_armed_command(nil)
+                    return true
+                end
             end
             if zftl_core and zftl_core.exit_rts then
                 zftl_core.exit_rts()
@@ -789,9 +957,150 @@ function ZFTL_HudWnd:UpdateSelectionPanel()
         total, rank_str, avg_hp, overflow))
 end
 
+function ZFTL_HudWnd:UpdateZoneBanners()
+    if not (self.zone_banners and zftl_territory and zftl_territory.get_zone_list and zftl_raycast) then
+        self:HideAllZoneBanners()
+        return
+    end
+
+    local zones = zftl_territory.get_zone_list()
+    if #zones == 0 then
+        self:HideAllZoneBanners()
+        return
+    end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local positions = {}
+    for i = 1, #zones do
+        local p = zones[i].pos
+        positions[i] = vector():set(p.x, p.y + 5.5, p.z)
+    end
+
+    local projected = zftl_raycast.world_to_ui_many(positions, false)
+    local slot = 0
+    for i = 1, #zones do
+        if slot >= MAX_ZONE_BANNERS then break end
+        local ui = projected[i]
+        if ui and ui.z > 0.5 and ui.z <= 260.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 78 and ui.y <= 640 then
+            slot = slot + 1
+            local zb = self.zone_banners[slot]
+            local z  = zones[i]
+
+            local short = (game and game.translate_string and game.translate_string(z.display_name)) or z.id
+            if short == z.display_name then short = z.id end
+            if #short > 14 then short = string.sub(short, 1, 14) end
+
+            local status_tag = z.contested and "CONTEST" or (z.owner or "NEUT")
+            local prog = math_floor(z.progress or 0)
+
+            scratch_pos:set(ui.x - 55, ui.y - 12)
+            zb.bg:SetWndPos(scratch_pos)
+            zb.bg:Show(true)
+
+            scratch_pos:set(ui.x - 55, ui.y - 12)
+            zb.txt:SetWndPos(scratch_pos)
+            zb.txt:SetText(string_format("%s [%s %d%%]", short, string.upper(string.sub(status_tag, 1, 4)), prog))
+            zb.txt:Show(true)
+
+            scratch_pos:set(ui.x - 53, ui.y + 5)
+            scratch_size:set(math_max(2, 106 * (prog / 100.0)), 4)
+            zb.fill:SetWndPos(scratch_pos)
+            zb.fill:SetWndSize(scratch_size)
+            if z.contested then
+                zb.fill:SetTextureColor(CLR_PING_MOVE)
+            elseif z.owner == p_fac then
+                zb.fill:SetTextureColor(CLR_FRIEND_SEL)
+            elseif z.owner then
+                zb.fill:SetTextureColor(CLR_HOSTILE)
+            else
+                zb.fill:SetTextureColor(RANK_COLORS[1])
+            end
+            zb.fill:Show(true)
+        end
+    end
+
+    for i = slot + 1, MAX_ZONE_BANNERS do
+        local zb = self.zone_banners[i]
+        zb.bg:Show(false)
+        zb.fill:Show(false)
+        zb.txt:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:UpdateBldgMarkers()
+    if not (self.bldg_markers and zftl_building and zftl_building.get_buildings and zftl_raycast) then
+        self:HideAllBldgMarkers()
+        return
+    end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local bldgs = zftl_building.get_buildings()
+    local list = {}
+    local positions = {}
+    for _, b in pairs(bldgs) do
+        if b and b.pos then
+            list[#list + 1] = b
+            positions[#positions + 1] = vector():set(b.pos.x, b.pos.y + 2.8, b.pos.z)
+        end
+    end
+    if #list == 0 then
+        self:HideAllBldgMarkers()
+        return
+    end
+
+    local projected = zftl_raycast.world_to_ui_many(positions, false)
+    local slot = 0
+    for i = 1, #list do
+        if slot >= MAX_BLDG_MARKERS then break end
+        local ui = projected[i]
+        if ui and ui.z > 0.5 and ui.z <= 220.0 and ui.x >= 16 and ui.x <= 1008 and ui.y >= 78 and ui.y <= 644 then
+            slot = slot + 1
+            local w = self.bldg_markers[slot]
+            local b = list[i]
+            scratch_pos:set(ui.x - 48, ui.y - 8)
+            w:SetWndPos(scratch_pos)
+            if b.completed then
+                local hp_pct = math_floor(((b.hp or 1) / math_max(1, b.max_hp or 1)) * 100)
+                w:SetText(string_format("%s %d%%", string.upper(string.sub(tostring(b.bldg_type), 1, 5)), hp_pct))
+            else
+                w:SetText(string_format("%s [%d%%]", string.upper(string.sub(tostring(b.bldg_type), 1, 5)), math_floor(b.progress or 0)))
+            end
+            w:SetTextColor((b.faction_id == p_fac) and CLR_FRIEND_SEL or CLR_HOSTILE)
+            w:Show(true)
+        end
+    end
+
+    for i = slot + 1, MAX_BLDG_MARKERS do
+        self.bldg_markers[i]:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:UpdatePlacementGhost()
+    if not self.place_ghost_txt then return end
+    local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+    if not (pstate and pstate.active) then
+        self.place_ghost_txt:Show(false)
+        return
+    end
+    local cx, cy = 512, 384
+    if GetCursorPosition then
+        local cp = GetCursorPosition()
+        if cp then cx, cy = cp.x, cp.y end
+    end
+    scratch_pos:set(cx - 80, cy - 26)
+    self.place_ghost_txt:SetWndPos(scratch_pos)
+    local tag = pstate.valid and ("[PLACE " .. tostring(pstate.bldg_type) .. "]") or ("[INVALID: " .. tostring(pstate.reason or "blocked") .. "]")
+    self.place_ghost_txt:SetText(tag)
+    self.place_ghost_txt:SetTextColor(pstate.valid and CLR_FRIEND_SEL or CLR_HOSTILE)
+    self.place_ghost_txt:Show(true)
+end
+
 function ZFTL_HudWnd:UpdateOverlays(dt)
+    self:UpdateZoneBanners()
+    self:UpdateBldgMarkers()
     self:UpdateUnitMarkers()
     self:UpdateDamagePopups(dt or 0.016)
+    self:UpdatePlacementGhost()
 
     -- Marquee drag rectangle
     if self.marquee_fill and zftl_input and zftl_input.get_marquee_rect then
@@ -964,6 +1273,118 @@ function ZFTL_HudWnd:UpdateEconomyBar()
     end
 end
 
+function ZFTL_HudWnd:RefreshBuildPanel()
+    if not (self.build_panel and self.build_panel:IsShown()) then return end
+    if not (zftl_registry and zftl_registry.get_buildings and zftl_building) then return end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local entries = {}
+
+    -- Tier A: Available socket builds in player-owned zones
+    local sockets = zftl_building.get_available_sockets and zftl_building.get_available_sockets(p_fac) or {}
+    local seen_socket_types = {}
+    for i = 1, #sockets do
+        local sock = sockets[i]
+        if sock and sock.allowed_types then
+            for a = 1, #sock.allowed_types do
+                local bt = sock.allowed_types[a]
+                if not seen_socket_types[bt] then
+                    local cfg = zftl_registry.get_building(bt)
+                    if cfg then
+                        seen_socket_types[bt] = true
+                        entries[#entries + 1] = {
+                            kind      = "socket",
+                            bldg_type = bt,
+                            socket_id = sock.id,
+                            label     = string_format("[Socket] %s (R:%d S:%d)", bt, math_floor(cfg.cost_rubles or 0), math_floor(cfg.cost_supplies or 0)),
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    -- Tier B: Free-placement field defenses
+    local all_bldgs = zftl_registry.get_buildings() or {}
+    local def_list = {}
+    for id, cfg in pairs(all_bldgs) do
+        if cfg and cfg.tier == "defense" then
+            def_list[#def_list + 1] = cfg
+        end
+    end
+    table.sort(def_list, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    for i = 1, #def_list do
+        local cfg = def_list[i]
+        entries[#entries + 1] = {
+            kind      = "defense",
+            bldg_type = cfg.id,
+            socket_id = nil,
+            label     = string_format("[Defense] %s (R:%d S:%d)", cfg.id, math_floor(cfg.cost_rubles or 0), math_floor(cfg.cost_supplies or 0)),
+        }
+    end
+
+    for i = 1, MAX_BUILD_BTNS do
+        local slot = self.build_items[i]
+        local e = entries[i]
+        if slot and e then
+            slot.kind      = e.kind
+            slot.bldg_type = e.bldg_type
+            slot.socket_id = e.socket_id
+            slot.btn:TextControl():SetText(e.label)
+            slot.btn:Show(true)
+        elseif slot then
+            slot.kind      = nil
+            slot.bldg_type = nil
+            slot.socket_id = nil
+            slot.btn:Show(false)
+        end
+    end
+
+    if self.txt_build_status then
+        self.txt_build_status:SetText(string_format("Open Sockets: %d | Click Defense then LMB on terrain", #sockets))
+    end
+end
+
+function ZFTL_HudWnd:RefreshTechPanel()
+    if not (self.tech_panel and self.tech_panel:IsShown()) then return end
+    if not (zftl_registry and zftl_registry.get_techs and zftl_tech) then return end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local all_techs = zftl_registry.get_techs() or {}
+    local list = {}
+    for _, t in pairs(all_techs) do
+        list[#list + 1] = t
+    end
+    table.sort(list, function(a, b) return tostring(a.id) < tostring(b.id) end)
+
+    for i = 1, MAX_TECH_BTNS do
+        local slot = self.tech_items[i]
+        local t = list[i]
+        if slot and t then
+            slot.tech_id = t.id
+            local done = zftl_tech.is_researched and zftl_tech.is_researched(p_fac, t.id)
+            local tag = done and "[DONE]" or string_format("[R:%d S:%d A:%d]",
+                math_floor(t.cost_rubles or 0), math_floor(t.cost_supplies or 0), math_floor(t.cost_artifacts or 0))
+            slot.btn:TextControl():SetText(string_format("%s %s", t.id, tag))
+            slot.btn:Show(true)
+        elseif slot then
+            slot.tech_id = nil
+            slot.btn:Show(false)
+        end
+    end
+
+    if self.txt_tech_status then
+        local tier = zftl_tech.get_unlocked_tier and zftl_tech.get_unlocked_tier(p_fac) or 1
+        local rq = zftl_tech.get_research_queue and zftl_tech.get_research_queue(p_fac) or {}
+        if #rq > 0 then
+            self.txt_tech_status:SetText(string_format("Tier: %d | Researching: %s (%.0fs)",
+                tier, tostring(rq[1].tech_id), rq[1].remaining_sec or 0))
+        else
+            self.txt_tech_status:SetText(string_format("Tier: %d | Research: idle", tier))
+        end
+    end
+end
+
 function ZFTL_HudWnd:UpdateTelemetry()
     if self.txt_cam and zftl_camera and zftl_camera.get_telemetry then
         local fx, fy, fz, dist, ydeg = zftl_camera.get_telemetry()
@@ -986,6 +1407,8 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:UpdateEconomyBar()
     self:RefreshRecruitPanel()
     self:RefreshMarketPanel()
+    self:RefreshBuildPanel()
+    self:RefreshTechPanel()
     self:UpdateSelectionPanel()
 end
 
@@ -1025,6 +1448,9 @@ function close()
         pre_hit_hp  = {}
         GUI:HideAllMarkers()
         GUI:HideAllDamagePopups()
+        GUI:HideAllZoneBanners()
+        GUI:HideAllBldgMarkers()
+        if GUI.place_ghost_txt then GUI.place_ghost_txt:Show(false) end
         GUI:HideMarquee()
         GUI:HidePing()
         GUI:HideDialog()

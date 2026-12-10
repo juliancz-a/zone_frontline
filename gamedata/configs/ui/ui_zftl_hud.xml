@@ -22,6 +22,23 @@
 		<text r="255" g="95" b="80" font="letterica18" align="c" vert_align="c">-0</text>
 	</dmg_popup>
 
+	<!-- Pooled 2D World-Projected Zone Capture Banners & Building Labels -->
+	<zone_banner_bg x="0" y="0" width="110" height="22" stretch="1">
+		<texture r="14" g="18" b="16" a="190">ui_inGame2_white_rect</texture>
+	</zone_banner_bg>
+	<zone_banner_fill x="0" y="0" width="106" height="4" stretch="1">
+		<texture r="140" g="220" b="150" a="235">ui_inGame2_white_rect</texture>
+	</zone_banner_fill>
+	<zone_banner_txt x="0" y="0" width="110" height="16" stretch="1">
+		<text r="230" g="230" b="220" font="letterica16" align="c" vert_align="c">ZONE</text>
+	</zone_banner_txt>
+	<bldg_marker_txt x="0" y="0" width="96" height="16" stretch="1">
+		<text r="195" g="225" b="175" font="letterica16" align="c" vert_align="c">HQ 100%</text>
+	</bldg_marker_txt>
+	<place_ghost_txt x="0" y="0" width="160" height="20" stretch="1">
+		<text r="120" g="255" b="140" font="letterica16" align="c" vert_align="c">[BUILD]</text>
+	</place_ghost_txt>
+
 	<!-- Marquee box-select overlay: solid translucent fill + 4 crisp border edges -->
 	<marquee_fill x="0" y="0" width="1" height="1" stretch="1">
 		<texture r="75" g="220" b="130" a="42">ui_inGame2_white_rect</texture>
@@ -86,22 +103,72 @@
 		<bg x="0" y="0" width="1000" height="26" stretch="1">
 			<texture r="18" g="22" b="20" a="200">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<txt_res x="10" y="3" width="650" height="20" stretch="1">
+		<txt_res x="10" y="3" width="490" height="20" stretch="1">
 			<text r="225" g="215" b="155" font="letterica16" align="l" vert_align="c">RUB: 0 | SUP: 0 | FOOD: 0 | ART: 0 | POP: 0/0</text>
 		</txt_res>
-		<btn_idle x="668" y="2" width="110" height="22" stretch="1">
+		<btn_idle x="506" y="2" width="72" height="22" stretch="1">
 			<text r="245" g="210" b="110" font="letterica16" align="c" vert_align="c">Idle: 0</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_idle>
-		<btn_recruit x="784" y="2" width="104" height="22" stretch="1">
+		<btn_recruit x="582" y="2" width="74" height="22" stretch="1">
 			<text r="150" g="230" b="160" font="letterica16" align="c" vert_align="c">Recruit</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_recruit>
-		<btn_market x="894" y="2" width="98" height="22" stretch="1">
+		<btn_build x="660" y="2" width="64" height="22" stretch="1">
+			<text r="235" g="195" b="115" font="letterica16" align="c" vert_align="c">Build</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_build>
+		<btn_tech x="728" y="2" width="58" height="22" stretch="1">
+			<text r="175" g="195" b="245" font="letterica16" align="c" vert_align="c">Tech</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_tech>
+		<btn_market x="790" y="2" width="66" height="22" stretch="1">
 			<text r="145" g="205" b="235" font="letterica16" align="c" vert_align="c">Market</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_market>
 	</res_bar>
+
+	<!-- Construction & Defenses Drawer -->
+	<build_panel x="12" y="76" width="420" height="316" stretch="1">
+		<bg x="0" y="0" width="420" height="316" stretch="1">
+			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="10" y="6" width="320" height="20" stretch="1">
+			<text r="235" g="195" b="115" font="letterica16" align="l" vert_align="c">CONSTRUCTION &amp; DEFENSES</text>
+		</header>
+		<btn_close x="376" y="4" width="36" height="22" stretch="1">
+			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+		<status x="10" y="288" width="400" height="22" stretch="1">
+			<text r="180" g="220" b="180" font="letterica16" align="l" vert_align="c">Select socket building or field defense</text>
+		</status>
+		<item_btn x="0" y="0" width="396" height="25" stretch="1">
+			<text r="215" g="220" b="215" font="letterica16" align="l" vert_align="c">--</text>
+			<texture>ui_button_ordinary</texture>
+		</item_btn>
+	</build_panel>
+
+	<!-- Tech Research & Rank Drawer -->
+	<tech_panel x="12" y="76" width="400" height="250" stretch="1">
+		<bg x="0" y="0" width="400" height="250" stretch="1">
+			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="10" y="6" width="300" height="20" stretch="1">
+			<text r="175" g="195" b="245" font="letterica16" align="l" vert_align="c">TECH &amp; UNIT RANKS</text>
+		</header>
+		<btn_close x="356" y="4" width="36" height="22" stretch="1">
+			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+		<status x="10" y="222" width="380" height="22" stretch="1">
+			<text r="180" g="210" b="235" font="letterica16" align="l" vert_align="c">Tier: 1 | Research: idle</text>
+		</status>
+		<item_btn x="0" y="0" width="376" height="26" stretch="1">
+			<text r="215" g="220" b="215" font="letterica16" align="l" vert_align="c">--</text>
+			<texture>ui_button_ordinary</texture>
+		</item_btn>
+	</tech_panel>
 
 	<!-- Recruitment & Production Queue Drawer -->
 	<recruit_panel x="12" y="76" width="380" height="288" stretch="1">

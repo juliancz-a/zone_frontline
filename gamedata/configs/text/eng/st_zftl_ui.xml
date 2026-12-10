@@ -207,5 +207,17 @@
 	<string id="st_zftl_panel_market">
 		<text>TRADER EXCHANGE</text>
 	</string>
+	<string id="st_zftl_btn_build">
+		<text>Build</text>
+	</string>
+	<string id="st_zftl_btn_tech">
+		<text>Tech</text>
+	</string>
+	<string id="st_zftl_panel_build">
+		<text>CONSTRUCTION &amp; DEFENSES</text>
+	</string>
+	<string id="st_zftl_panel_tech">
+		<text>TECH &amp; UNIT RANKS</text>
+	</string>
 </string_table>
 

@@ -1,0 +1,471 @@
+--[[
+    Zone Frontline — Tech Tree & 4-Tier Unit Rank/Loadout Progression (zftl_tech.script)
+
+    Manages per-faction tech research queues from `zftl_tech.ltx`, building/tech
+    prerequisites, passive multipliers (detector speed, fortification HP), and
+    weapon-pack-agnostic 4-tier rank & weapon/ammo promotion via `ini_sys` checks.
+--]]
+
+local pairs        = pairs
+local ipairs       = ipairs
+local type         = type
+local tonumber     = tonumber
+local tostring     = tostring
+local pcall        = pcall
+local math_max     = math.max
+local math_min     = math.min
+local table_remove = table.remove
+local level        = level
+
+-- Serializable per-faction tech state (primitives only)
+local researched_by_fac = {} -- { [faction_id] = { [tech_id] = true } }
+local queues_by_fac     = {} -- { [faction_id] = { { tech_id, remaining_sec, total_sec }, ... } }
+
+-- ---------------------------------------------------------------------------
+-- Internal Helpers
+-- ---------------------------------------------------------------------------
+local function ensure_faction_tables(fac)
+    fac = tostring(fac)
+    if not researched_by_fac[fac] then
+        researched_by_fac[fac] = {}
+    end
+    if not queues_by_fac[fac] then
+        queues_by_fac[fac] = {}
+    end
+    return researched_by_fac[fac], queues_by_fac[fac]
+end
+
+local function pick_valid_section(primary_list, fallback_list)
+    if not ini_sys then return nil end
+    if type(primary_list) == "table" then
+        for i = 1, #primary_list do
+            local sec = primary_list[i]
+            if sec and sec ~= "" and ini_sys:section_exist(sec) then
+                return sec
+            end
+        end
+    end
+    if type(fallback_list) == "table" then
+        for i = 1, #fallback_list do
+            local sec = fallback_list[i]
+            if sec and sec ~= "" and ini_sys:section_exist(sec) then
+                return sec
+            end
+        end
+    end
+    return nil
+end
+
+local function npc_owns_section(npc, sec)
+    if not (npc and sec) then return false end
+    if npc.object and npc:object(sec) then
+        return true
+    end
+    local found = false
+    if npc.iterate_inventory then
+        pcall(function()
+            npc:iterate_inventory(function(_, item)
+                if item and item:section() == sec then
+                    found = true
+                end
+            end, npc)
+        end)
+    end
+    return found
+end
+
+local function promote_single_npc(npc_id, target_tier, loadout)
+    local npc = level and level.object_by_id and level.object_by_id(npc_id) or nil
+    if not (npc and npc:alive()) then
+        return false
+    end
+
+    if loadout and loadout.rank_points and npc.set_character_rank then
+        pcall(function()
+            npc:set_character_rank(tonumber(loadout.rank_points) or 350)
+        end)
+    end
+
+    if loadout and alife_create_item then
+        local wpn_sec = pick_valid_section(loadout.valid_wpns, loadout.wpn_candidates)
+        if wpn_sec and not npc_owns_section(npc, wpn_sec) then
+            pcall(alife_create_item, wpn_sec, npc)
+        end
+
+        local ammo_sec = pick_valid_section(loadout.valid_ammo, loadout.ammo_candidates)
+        if ammo_sec and not npc_owns_section(npc, ammo_sec) then
+            pcall(alife_create_item, ammo_sec, npc)
+        end
+    end
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- 4-Tier Unit Rank & Loadout Promotion
+-- ---------------------------------------------------------------------------
+function promote_unit(npc_id_or_handle, target_tier)
+    if not npc_id_or_handle then return false end
+
+    if type(npc_id_or_handle) == "table" then
+        local handle = npc_id_or_handle
+        local tier = math_max(1, math_min(4, tonumber(target_tier) or tonumber(handle.rank_tier) or 1))
+        handle.rank_tier = tier
+
+        local loadout = (tier >= 2 and zftl_registry and zftl_registry.get_rank_loadout)
+            and zftl_registry.get_rank_loadout(tier)
+            or nil
+
+        local any_ok = false
+        if type(handle.member_ids) == "table" then
+            for i = 1, #handle.member_ids do
+                if promote_single_npc(handle.member_ids[i], tier, loadout) then
+                    any_ok = true
+                end
+            end
+        end
+        return any_ok
+    end
+
+    local npc_id = tonumber(npc_id_or_handle)
+    if not npc_id then return false end
+
+    local handle = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(npc_id) or nil
+    local tier = math_max(1, math_min(4, tonumber(target_tier) or (handle and tonumber(handle.rank_tier)) or 1))
+    if handle then
+        handle.rank_tier = tier
+    end
+
+    local loadout = (tier >= 2 and zftl_registry and zftl_registry.get_rank_loadout)
+        and zftl_registry.get_rank_loadout(tier)
+        or nil
+
+    return promote_single_npc(npc_id, tier, loadout)
+end
+
+-- ---------------------------------------------------------------------------
+-- Queries & Multipliers
+-- ---------------------------------------------------------------------------
+function is_researched(fac, tech_id)
+    if not (fac and tech_id) then return false end
+    local res = researched_by_fac[tostring(fac)]
+    return res ~= nil and res[tostring(tech_id)] == true
+end
+
+function get_researched(fac)
+    if not fac then return {} end
+    local res = ensure_faction_tables(fac)
+    return res
+end
+
+function get_research_queue(fac)
+    if not fac then return {} end
+    local _, q = ensure_faction_tables(fac)
+    return q
+end
+
+function get_unlocked_tier(fac)
+    if not fac then return 1 end
+    local res = researched_by_fac[tostring(fac)]
+    if not res then return 1 end
+
+    local best = 1
+    local all_techs = zftl_registry and zftl_registry.get_techs and zftl_registry.get_techs() or {}
+    for tech_id, done in pairs(res) do
+        if done then
+            local tpl = all_techs[tech_id] or (zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_id))
+            local tier = tpl and tonumber(tpl.unlocks_tier) or 0
+            if tier > best then
+                best = tier
+            end
+        end
+    end
+    return math_max(1, math_min(4, best))
+end
+
+function get_detector_speed_mult(fac)
+    if not fac then return 1.0 end
+    local res = researched_by_fac[tostring(fac)]
+    if not res then return 1.0 end
+
+    local best = 1.0
+    local all_techs = zftl_registry and zftl_registry.get_techs and zftl_registry.get_techs() or {}
+    for tech_id, done in pairs(res) do
+        if done then
+            local tpl = all_techs[tech_id] or (zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_id))
+            local mult = tpl and tonumber(tpl.detector_speed_mult) or 1.0
+            if mult > best then
+                best = mult
+            end
+        end
+    end
+    if best == 1.0 and res["tech_detectors_adv"] then
+        return 1.65
+    end
+    return best
+end
+
+function get_fortification_hp_mult(fac)
+    if not fac then return 1.0 end
+    local res = researched_by_fac[tostring(fac)]
+    if not res then return 1.0 end
+
+    local best = 1.0
+    local all_techs = zftl_registry and zftl_registry.get_techs and zftl_registry.get_techs() or {}
+    for tech_id, done in pairs(res) do
+        if done then
+            local tpl = all_techs[tech_id] or (zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_id))
+            local mult = tpl and tonumber(tpl.fort_hp_mult) or 1.0
+            if mult > best then
+                best = mult
+            end
+        end
+    end
+    if best == 1.0 and res["tech_fortifications"] then
+        return 1.45
+    end
+    return best
+end
+
+-- ---------------------------------------------------------------------------
+-- Research Queue & Completion
+-- ---------------------------------------------------------------------------
+local function apply_tech_effects(fac, tech_id, tpl)
+    local unlocked_tier = tpl and tonumber(tpl.unlocks_tier) or 0
+    local is_squad_training = (tech_id == "tech_squad_training")
+
+    if (unlocked_tier >= 2 or is_squad_training) and zftl_units and zftl_units.get_faction_handles then
+        local handles = zftl_units.get_faction_handles(fac)
+        if type(handles) == "table" then
+            for i = 1, #handles do
+                local h = handles[i]
+                if h and (h.role == "combat" or h.role == "leader" or h.role == "bounty_hunter") then
+                    local cur_tier = tonumber(h.rank_tier) or 1
+                    local target = cur_tier
+                    if is_squad_training then
+                        target = math_min(4, math_max(2, cur_tier + 1))
+                    elseif unlocked_tier > cur_tier then
+                        target = math_min(4, unlocked_tier)
+                    end
+                    if target > cur_tier then
+                        promote_unit(h, target)
+                    end
+                end
+            end
+        end
+    end
+
+    local fort_mult = tpl and tonumber(tpl.fort_hp_mult) or 1.0
+    if fort_mult > 1.0 and zftl_building and zftl_building.apply_fortification_bonus then
+        zftl_building.apply_fortification_bonus(fac, fort_mult)
+    end
+end
+
+local function complete_research(fac, tech_id)
+    local res = ensure_faction_tables(fac)
+    res[tech_id] = true
+
+    local tpl = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_id) or nil
+    apply_tech_effects(fac, tech_id, tpl)
+
+    if zftl_events and zftl_events.emit then
+        zftl_events.emit("zftl_on_resource_changed", fac, "tech", 1, get_unlocked_tier(fac), "tech_completed:" .. tostring(tech_id))
+    end
+    zftl_events.log("tech", "Faction '%s' completed research '%s' (tier=%d).",
+        tostring(fac), tostring(tech_id), get_unlocked_tier(fac))
+end
+
+function grant_upgrade(fac, tech_id)
+    if not (fac and tech_id) then return false end
+    local tpl = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_id) or nil
+    local clean_id = tpl and tpl.id or tostring(tech_id)
+    if is_researched(fac, clean_id) then
+        return true
+    end
+    complete_research(tostring(fac), clean_id)
+    return true
+end
+
+function start_research(fac, tech_id)
+    if not (fac and fac ~= "" and tech_id) then
+        return false, "invalid_args"
+    end
+    fac = tostring(fac)
+
+    local tpl = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_id) or nil
+    if not tpl then
+        return false, "unknown_tech"
+    end
+    local clean_id = tpl.id
+
+    local res, q = ensure_faction_tables(fac)
+    if res[clean_id] then
+        return false, "already_researched"
+    end
+    for i = 1, #q do
+        if q[i].tech_id == clean_id then
+            return false, "already_queued"
+        end
+    end
+
+    local req_bldg = tpl.required_building
+    if req_bldg and req_bldg ~= "" and req_bldg ~= "none" then
+        if not (zftl_building and zftl_building.has_building_type and zftl_building.has_building_type(fac, req_bldg)) then
+            return false, "missing_building"
+        end
+    end
+
+    local req_tech = tpl.required_tech
+    if req_tech and req_tech ~= "" and req_tech ~= "none" then
+        if not is_researched(fac, req_tech) then
+            return false, "missing_tech"
+        end
+    end
+
+    if zftl_economy then
+        if zftl_economy.can_afford and not zftl_economy.can_afford(fac, tpl) then
+            return false, "insufficient_resources"
+        end
+        if zftl_economy.spend and not zftl_economy.spend(fac, tpl, "research:" .. clean_id) then
+            return false, "spend_failed"
+        end
+    end
+
+    local total_sec = math_max(1.0, tonumber(tpl.research_time) or 20.0)
+    q[#q + 1] = {
+        tech_id       = clean_id,
+        remaining_sec = total_sec,
+        total_sec     = total_sec,
+    }
+
+    zftl_events.debug_log("tech", "Faction '%s' queued research '%s' (%.0fs).", fac, clean_id, total_sec)
+    return true, #q
+end
+
+function cancel_research(fac, idx)
+    if not (fac and idx) then return false end
+    local _, q = ensure_faction_tables(fac)
+    if idx < 1 or idx > #q then return false end
+
+    local entry = table_remove(q, idx)
+    local tpl = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(entry.tech_id) or nil
+    if tpl and zftl_economy and zftl_economy.refund_bundle then
+        zftl_economy.refund_bundle(fac, tpl, "cancel_research:" .. tostring(entry.tech_id))
+    end
+    return true, entry
+end
+
+function on_medium_tick(dt)
+    if not dt or dt <= 0 then return end
+
+    for fac, q in pairs(queues_by_fac) do
+        if type(q) == "table" and #q > 0 then
+            local head = q[1]
+            head.remaining_sec = (tonumber(head.remaining_sec) or 0) - dt
+            if head.remaining_sec <= 0 then
+                table_remove(q, 1)
+                complete_research(fac, head.tech_id)
+            end
+        end
+    end
+end
+
+function clear_all()
+    researched_by_fac = {}
+    queues_by_fac     = {}
+end
+
+local function on_match_start()
+    clear_all()
+end
+
+-- ---------------------------------------------------------------------------
+-- Save / Load Serialization (Primitives Only)
+-- ---------------------------------------------------------------------------
+function save_state(st)
+    if type(st) ~= "table" then return end
+
+    local saved_res = {}
+    for fac, res in pairs(researched_by_fac) do
+        if type(res) == "table" then
+            local sr = {}
+            for tid, done in pairs(res) do
+                if done then
+                    sr[tostring(tid)] = true
+                end
+            end
+            saved_res[tostring(fac)] = sr
+        end
+    end
+
+    local saved_queues = {}
+    for fac, q in pairs(queues_by_fac) do
+        if type(q) == "table" and #q > 0 then
+            local sq = {}
+            for i = 1, #q do
+                local e = q[i]
+                sq[#sq + 1] = {
+                    tech_id       = tostring(e.tech_id),
+                    remaining_sec = tonumber(e.remaining_sec) or 0,
+                    total_sec     = tonumber(e.total_sec) or 0,
+                }
+            end
+            saved_queues[tostring(fac)] = sq
+        end
+    end
+
+    st.tech = {
+        researched = saved_res,
+        queues     = saved_queues,
+    }
+end
+
+function load_state(st)
+    clear_all()
+    if type(st) ~= "table" then return end
+    local data = st.tech
+    if type(data) ~= "table" then return end
+
+    if type(data.researched) == "table" then
+        for fac, res in pairs(data.researched) do
+            if type(res) == "table" then
+                local lr = {}
+                for tid, done in pairs(res) do
+                    if done == true then
+                        lr[tostring(tid)] = true
+                    end
+                end
+                researched_by_fac[tostring(fac)] = lr
+            end
+        end
+    end
+
+    if type(data.queues) == "table" then
+        for fac, q in pairs(data.queues) do
+            if type(q) == "table" then
+                local lq = {}
+                for i = 1, #q do
+                    local e = q[i]
+                    if type(e) == "table" and e.tech_id then
+                        lq[#lq + 1] = {
+                            tech_id       = tostring(e.tech_id),
+                            remaining_sec = tonumber(e.remaining_sec) or 0,
+                            total_sec     = tonumber(e.total_sec) or 0,
+                        }
+                    end
+                end
+                queues_by_fac[tostring(fac)] = lq
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle Registration
+-- ---------------------------------------------------------------------------
+function on_game_start()
+    zftl_events.register("zftl_on_save_state", save_state)
+    zftl_events.register("zftl_on_load_state", load_state)
+    zftl_events.register("zftl_on_match_start", on_match_start)
+    zftl_events.debug_log("tech", "Tech tree & unit progression registered.")
+end

@@ -51,10 +51,15 @@ local function compute_formation_vertices(center_lvid, center_pos, count)
         if #result >= count then break end
         local c = candidates[i]
         local ok = true
-        for j = 1, #result do
-            if c.pos:distance_to_sqr(result[j].pos) < min_sep_sqr then
-                ok = false
-                break
+        if zftl_building and zftl_building.is_position_blocked_by_defense and zftl_building.is_position_blocked_by_defense(c.pos) then
+            ok = false
+        end
+        if ok then
+            for j = 1, #result do
+                if c.pos:distance_to_sqr(result[j].pos) < min_sep_sqr then
+                    ok = false
+                    break
+                end
             end
         end
         if ok then
