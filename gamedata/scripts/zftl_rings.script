@@ -196,7 +196,8 @@ local function sync_construction_shaders()
 end
 
 function on_medium_tick()
-    sync_zone_rings()
+    -- Base perimeter rings are now rendered 100% fullscreen in heatvision.ps (zero frustum culling
+    -- at any zoom level and zero invisible vehicle physics proxies!). Keep construction shader sync here.
     sync_construction_shaders()
 end
 

@@ -68,6 +68,33 @@ void eval_circle(float2 rel_xz, float4 c, float curl_n, inout float vis, inout f
 	}
 }
 
+// Evaluate a fullscreen terrain-projected base/zone perimeter ring (shader_param_7 & 8)
+// Encoded as: c.xy = (zone_xz - eye_xz) / 500.0, c.z = radius_m / 500.0
+//   c.w = 0.25 (Friendly Green), 0.50 (Hostile Red), 0.75 (Neutral/Contested Amber)
+float4 eval_base_ring(float2 rel_xz, float4 c)
+{
+	float r = c.z * 500.0;
+	if (r <= 1.0 || c.w <= 0.05)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
+	float2 d = rel_xz - (c.xy * 500.0);
+	float dist = length(d);
+	float band = 1.0 - smoothstep(0.20, 0.60, abs(dist - r));
+	if (band <= 0.005)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
+	float ang  = atan2(d.y, d.x);
+	float dash = smoothstep(-0.15, 0.25, sin(ang * 36.0 + timers.x * 0.45));
+	float m    = band * (0.45 + 0.55 * dash);
+
+	if (c.w < 0.38)
+		return float4(0.30, 0.92, 0.45, m * 0.26); // Friendly (very subtle green)
+	else if (c.w < 0.62)
+		return float4(0.95, 0.26, 0.24, m * 0.26); // Hostile (very subtle red)
+	else
+		return float4(0.95, 0.78, 0.30, m * 0.22); // Neutral/Contested (very subtle amber)
+}
+
 float4 main(p_screen I) : SV_Target
 {
 	float4 scene = s_image.Sample(smp_rtlinear, I.tc0);
@@ -108,9 +135,8 @@ float4 main(p_screen I) : SV_Target
 	eval_circle(rel_world.xz, shader_param_4, mist_n, vis, exp_mask);
 	eval_circle(rel_world.xz, shader_param_5, mist_n, vis, exp_mask);
 	eval_circle(rel_world.xz, shader_param_6, mist_n, vis, exp_mask);
-	eval_circle(rel_world.xz, shader_param_7, mist_n, vis, exp_mask);
-	eval_circle(rel_world.xz, shader_param_8, mist_n, vis, exp_mask);
 
+	// If FoW is disabled via F7/Debug (shader_param_1.z >= 0.98), keep entire scene 100% clear
 	vis      = saturate(vis);
 	exp_mask = saturate(exp_mask);
 
@@ -124,24 +150,23 @@ float4 main(p_screen I) : SV_Target
 		active_rgb = float3(lifted * 0.34, lifted * 1.05, lifted * 0.48) * scan;
 	}
 
-	// 1) Active Vision: 100% clear S.T.A.L.K.E.R. scene (or Tactical NVG if active)
-	if (vis > 0.995)
+	// Blend Unexplored -> Explored Shroud -> Active Vision cleanly
+	float3 base_rgb = active_rgb;
+	if (vis <= 0.995)
 	{
-		return float4(active_rgb, 1.0);
+		float  luma       = dot(active_rgb, float3(0.299, 0.587, 0.114));
+		float3 shroud_rgb = lerp(active_rgb, float3(luma, luma * 1.04, luma * 1.10), 0.65) * 0.52;
+		float3 mist_col   = lerp(float3(0.020, 0.026, 0.032), float3(0.075, 0.090, 0.102), mist_n);
+		float3 unexp_rgb  = lerp(active_rgb * 0.12, mist_col, 0.88 + mist_n * 0.08);
+		float3 shrouded   = lerp(unexp_rgb, shroud_rgb, exp_mask);
+		base_rgb          = lerp(shrouded, active_rgb, vis);
 	}
 
-	// 2) Explored Shroud (AoE2 / CoH style): desaturated cool grey + darkened ~48%,
-	//    keeping terrain, roads, and buildings crisp and readable!
-	float  luma       = dot(active_rgb, float3(0.299, 0.587, 0.114));
-	float3 shroud_rgb = lerp(active_rgb, float3(luma, luma * 1.04, luma * 1.10), 0.65) * 0.52;
-
-	// 3) Unexplored Territory: deep dark atmospheric Zone shroud (~92% covered) with drifting mist
-	float3 mist_col   = lerp(float3(0.020, 0.026, 0.032), float3(0.075, 0.090, 0.102), mist_n);
-	float3 unexp_rgb  = lerp(active_rgb * 0.12, mist_col, 0.88 + mist_n * 0.08);
-
-	// Blend Unexplored -> Explored Shroud -> Active Vision cleanly
-	float3 shrouded   = lerp(unexp_rgb, shroud_rgb, exp_mask);
-	float3 final_rgb  = lerp(shrouded, active_rgb, vis);
+	// Overlay 2 nearest Base / Strategic Zone Perimeter Rings (100% fullscreen, NEVER frustum-culled!)
+	float4 r7 = eval_base_ring(rel_world.xz, shader_param_7);
+	float4 r8 = eval_base_ring(rel_world.xz, shader_param_8);
+	float3 final_rgb = lerp(base_rgb, r7.rgb, r7.a * max(0.35, exp_mask));
+	final_rgb        = lerp(final_rgb, r8.rgb, r8.a * max(0.35, exp_mask));
 
 	return float4(final_rgb, 1.0);
 }

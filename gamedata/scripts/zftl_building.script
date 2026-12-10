@@ -65,11 +65,13 @@ local placement_state              = {
 
 -- Live 3D hologram ghost entities during placement (never persisted)
 local ghost_state                  = {
-    prop_ids     = {},
-    bldg_type    = nil,
-    pos          = nil,
-    yaw_deg      = 0,
-    shader_valid = nil, -- true = green, false = red, nil = pending apply
+    prop_ids        = {},
+    pending_release = {},
+    bldg_type       = nil,
+    pos             = nil,
+    yaw_deg         = 0,
+    shader_valid    = nil, -- true = green, false = red, nil = pending apply
+    last_spawn_tg   = 0,
 }
 
 local GHOST_SHADER_OK              = "models\\zftl_ghost_ok"
@@ -385,11 +387,33 @@ local function spawn_prop_object(tpl, pos, rally_lvid, base_yaw_deg)
     return main_id, prop_ids
 end
 
+local function flush_pending_ghost_releases(force_now)
+    local tg = time_global()
+    local keep = {}
+    for i = 1, #ghost_state.pending_release do
+        local rec = ghost_state.pending_release[i]
+        if rec and (force_now or tg >= (rec.release_tg or 0)) then
+            if alife_object and alife_release then
+                local se = alife_object(rec.id)
+                if se then pcall(alife_release, se) end
+            end
+        elseif rec then
+            keep[#keep + 1] = rec
+        end
+    end
+    ghost_state.pending_release = keep
+end
+
 local function clear_placement_ghost()
-    if alife_object and alife_release and type(ghost_state.prop_ids) == "table" then
+    local tg = time_global()
+    if type(ghost_state.prop_ids) == "table" then
         for i = 1, #ghost_state.prop_ids do
-            local se = alife_object(ghost_state.prop_ids[i])
-            if se then pcall(alife_release, se) end
+            local gid = ghost_state.prop_ids[i]
+            if gid then
+                -- Defer release >=350ms after alife_create to prevent mid-net_spawn C++ exceptions!
+                local safe_tg = math_max(tg, (ghost_state.last_spawn_tg or 0) + 350)
+                ghost_state.pending_release[#ghost_state.pending_release + 1] = { id = gid, release_tg = safe_tg }
+            end
         end
     end
     ghost_state.prop_ids     = {}
@@ -397,6 +421,7 @@ local function clear_placement_ghost()
     ghost_state.pos          = nil
     ghost_state.yaw_deg      = 0
     ghost_state.shader_valid = nil
+    flush_pending_ghost_releases(false)
 end
 
 local function apply_ghost_shader_to_ids(ids, is_valid)
@@ -434,6 +459,7 @@ local function apply_ghost_shader_to_ids(ids, is_valid)
 end
 
 local function sync_placement_ghost()
+    flush_pending_ghost_releases(false)
     if not (placement_state.active and placement_state.bldg_type and placement_state.pos) then
         if #ghost_state.prop_ids > 0 then
             clear_placement_ghost()
@@ -441,24 +467,27 @@ local function sync_placement_ghost()
         return
     end
 
+    local tg = time_global()
     local p = placement_state.pos
     local yaw = placement_state.yaw_deg or 0
     local need_respawn = (#ghost_state.prop_ids == 0)
         or (ghost_state.bldg_type ~= placement_state.bldg_type)
         or (ghost_state.yaw_deg ~= yaw)
         or (not ghost_state.pos)
-        or (dist_2d_sqr(ghost_state.pos, p) > (0.45 * 0.45))
+        or (dist_2d_sqr(ghost_state.pos, p) > (0.90 * 0.90))
 
-    if need_respawn then
+    -- Throttle ghost respawns to >=380ms so dragging the cursor never triggers C++ spawn/release races
+    if need_respawn and (tg - (ghost_state.last_spawn_tg or 0)) >= 380 then
         clear_placement_ghost()
         local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(placement_state.bldg_type) or nil
         if tpl then
             local _, ids = spawn_prop_object(tpl, p, placement_state.lvid, yaw)
-            ghost_state.prop_ids     = ids or {}
-            ghost_state.bldg_type    = placement_state.bldg_type
-            ghost_state.pos          = { x = p.x, y = p.y, z = p.z }
-            ghost_state.yaw_deg      = yaw
-            ghost_state.shader_valid = nil
+            ghost_state.prop_ids      = ids or {}
+            ghost_state.bldg_type     = placement_state.bldg_type
+            ghost_state.pos           = { x = p.x, y = p.y, z = p.z }
+            ghost_state.yaw_deg       = yaw
+            ghost_state.shader_valid  = nil
+            ghost_state.last_spawn_tg = tg
         end
     end
 
@@ -1591,6 +1620,7 @@ local function tick_proximity_siege(b, entities, dt)
 end
 
 function on_medium_tick(dt)
+    flush_pending_ghost_releases(false)
     if not dt or dt <= 0 then return end
     ensure_level_initialized()
 

@@ -70,6 +70,8 @@ local cur_parts       = {} -- { { sec=..., dx=0, dy=0, dz=0, yaw=0, scale=1.0 },
 local sel_part_idx    = 0  -- 0 = ROOT, 1..#cur_parts = sub-prop
 local stage_pos       = nil
 local stage_prop_ids  = {} -- [0] = root_id, [1..N] = sub_id
+local pending_release = {} -- delayed safe alife_release queue (avoids mid-net_spawn C++ exceptions!)
+local last_stage_tg   = 0
 local pending_shaders = false
 
 -- Active Map / Unit selection
@@ -140,17 +142,33 @@ end
 -- ---------------------------------------------------------------------------
 -- Live 3D Prefab Stage Management
 -- ---------------------------------------------------------------------------
-function clear_stage()
-    if alife_object and alife_release then
-        for _, pid in pairs(stage_prop_ids) do
-            if pid then
-                local se = alife_object(pid)
+local function flush_pending_releases(force_now)
+    local tg = time_global and time_global() or 0
+    local keep = {}
+    for i = 1, #pending_release do
+        local rec = pending_release[i]
+        if rec and (force_now or tg >= (rec.release_tg or 0)) then
+            if alife_object and alife_release then
+                local se = alife_object(rec.id)
                 if se then pcall(alife_release, se) end
             end
+        elseif rec then
+            keep[#keep + 1] = rec
+        end
+    end
+    pending_release = keep
+end
+
+function clear_stage()
+    local tg = time_global and time_global() or 0
+    for _, pid in pairs(stage_prop_ids) do
+        if pid then
+            pending_release[#pending_release + 1] = { id = pid, release_tg = math_max(tg, (last_stage_tg or 0) + 350) }
         end
     end
     stage_prop_ids  = {}
     pending_shaders = false
+    flush_pending_releases(false)
 end
 
 local function sync_stage_shaders()
@@ -215,6 +233,7 @@ local function respawn_stage(at_pos)
         local p = cur_parts[i]
         place_part(i, p.sec, p.dx, p.dy, p.dz, (cur_root_yaw or 0) + (p.yaw or 0))
     end
+    last_stage_tg   = time_global and time_global() or 0
     pending_shaders = true
 end
 
@@ -618,9 +637,11 @@ function init(parent_wnd)
     local function reg(ctrl, name, fn)
         parent_wnd:Register(ctrl, name)
         parent_wnd:AddCallback(name, ui_events.BUTTON_CLICKED, function()
-            pcall(fn)
+            local ok, err = pcall(fn)
+            if not ok then zftl_events.log("sdk_studio", "Callback '%s' error: %s", tostring(name), tostring(err)) end
             if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
-            refresh()
+            local ok_r, err_r = pcall(refresh)
+            if not ok_r then zftl_events.log("sdk_studio", "Refresh error: %s", tostring(err_r)) end
         end, parent_wnd)
         return ctrl
     end
@@ -807,7 +828,8 @@ function open()
     ui.toolbar:Show(true)
     ui.left_dock:Show(true)
     ui.right_dock:Show(true)
-    refresh()
+    local ok_r, err_r = pcall(refresh)
+    if not ok_r then zftl_events.log("sdk_studio", "Open refresh error: %s", tostring(err_r)) end
     if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
 end
 
@@ -825,6 +847,7 @@ function toggle()
 end
 
 function on_fast_tick()
+    flush_pending_releases(false)
     if is_shown then
         sync_stage_shaders()
     end
@@ -833,3 +856,4 @@ end
 function on_game_start()
     zftl_events.register("zftl_on_mode_exit", close)
 end
+

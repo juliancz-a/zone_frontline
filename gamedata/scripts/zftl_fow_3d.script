@@ -29,7 +29,7 @@ local vector        = vector
 
 local HIDDEN_SHADER = "models\\zftl_hidden"
 local FOW_TEX       = "act\\act_stalker_neutral_1"
-local MAX_SLOTS     = 8
+local MAX_SLOTS     = 6 -- Slots 1..6 for FoW vision/explored; Slots 7..8 for 2 nearest Base Rings!
 local MAX_VIS_SLOTS = 5
 local CLUSTER_R_SQR = 14.0 * 14.0
 local EXP_MERGE_SQR = 32.0 * 32.0
@@ -39,7 +39,8 @@ local pp_enabled     = false
 local nvg_enabled    = false
 local logged_init    = false
 local last_slots     = {} -- { [1..8] = { x, z, r, w } }
-local last_clusters  = {} -- cached top-8 world vision/explored circles for 60 FPS smooth pan
+local last_clusters  = {} -- cached top-6 world vision/explored circles
+local last_rings     = {} -- cached 2 nearest strategic zone perimeter rings (slots 7 & 8)
 local explored_spots = {} -- persistent explored breadcrumb circles { { x, z, r }, ... }
 local hidden_objs    = {} -- { [obj_id] = { idx1, idx2, ... } }
 
@@ -70,7 +71,7 @@ end
 
 local function reset_all_params()
     if not exec_console_cmd then return end
-    for i = 1, MAX_SLOTS do
+    for i = 1, 8 do
         if last_slots[i] then
             exec_console_cmd(string_format("shader_param_%d (0.0,0.0,0.0,0.0)", i))
         end
@@ -223,17 +224,38 @@ end
 
 local function upload_vision_clusters(cam_pos)
     if not cam_pos then return end
-    for i = 1, MAX_SLOTS do
-        local c = last_clusters[i]
-        if c then
-            local w = c.kind or 0.0
-            if i == 1 and nvg_enabled then
-                w = (w < 0.5) and -0.1 or -1.0
+    local fog_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true
+    if not fog_on then
+        -- FoW OFF: pass huge vision radius on slot 1 so terrain stays 100% clear while NVG & base rings still work!
+        local w1 = nvg_enabled and -0.1 or 0.0
+        set_shader_param(1, 0.0, 0.0, 0.99, w1)
+        for i = 2, MAX_SLOTS do
+            set_shader_param(i, 0.0, 0.0, 0.0, 0.0)
+        end
+    else
+        for i = 1, MAX_SLOTS do
+            local c = last_clusters[i]
+            if c then
+                local w = c.kind or 0.0
+                if i == 1 and nvg_enabled then
+                    w = (w < 0.5) and -0.1 or -1.0
+                end
+                set_shader_param(i, (c.x - cam_pos.x) / NORM_SCALE, (c.z - cam_pos.z) / NORM_SCALE, c.r / NORM_SCALE, w)
+            else
+                local w = (i == 1 and nvg_enabled) and -0.1 or 0.0
+                set_shader_param(i, 0.0, 0.0, 0.0, w)
             end
-            set_shader_param(i, (c.x - cam_pos.x) / NORM_SCALE, (c.z - cam_pos.z) / NORM_SCALE, c.r / NORM_SCALE, w)
+        end
+    end
+
+    -- Slots 7 & 8: 2 nearest Strategic Zone Base Perimeter Rings (100% fullscreen, NEVER frustum-culled!)
+    for idx = 1, 2 do
+        local r = last_rings[idx]
+        local slot = 6 + idx
+        if r then
+            set_shader_param(slot, (r.x - cam_pos.x) / NORM_SCALE, (r.z - cam_pos.z) / NORM_SCALE, r.r / NORM_SCALE, r.code)
         else
-            local w = (i == 1 and nvg_enabled) and -0.1 or 0.0
-            set_shader_param(i, 0.0, 0.0, 0.0, w)
+            set_shader_param(slot, 0.0, 0.0, 0.0, 0.0)
         end
     end
 end
@@ -261,18 +283,52 @@ function on_fast_tick()
         return
     end
     local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
-    if not fog_on then
-        if pp_enabled or next(hidden_objs) ~= nil then disable() end
-        return
-    end
-
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    update_3d_entity_visibility(p_fac)
+    if fog_on then
+        update_3d_entity_visibility(p_fac)
+    elseif next(hidden_objs) ~= nil then
+        restore_all_hidden()
+    end
     set_pp_enabled(true)
 
     local fp = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
         or (db.actor and db.actor:position())
         or vector():set(0, 0, 0)
+
+    -- Collect 2 nearest Strategic Zone Base Perimeter Rings (for slots 7 & 8)
+    last_rings = {}
+    if zftl_territory and zftl_territory.get_zones then
+        local rcands = {}
+        for _, z in pairs(zftl_territory.get_zones()) do
+            local zp = z and (z.center or z.pos) or nil
+            if zp and zp.x and zp.z then
+                local dx, dz = zp.x - fp.x, zp.z - fp.z
+                local owner = z.owner or z.owner_faction
+                local code = 0.75
+                if owner == p_fac then code = 0.25
+                elseif owner and owner ~= "neutral" and owner ~= "none" then code = 0.50 end
+                rcands[#rcands + 1] = {
+                    x    = zp.x,
+                    z    = zp.z,
+                    r    = tonumber(z.capture_radius) or 32.0,
+                    code = code,
+                    d2   = dx * dx + dz * dz,
+                }
+            end
+        end
+        table_sort(rcands, function(a, b) return a.d2 < b.d2 end)
+        for i = 1, math_min(2, #rcands) do
+            last_rings[i] = rcands[i]
+        end
+    end
+
+    if not fog_on then
+        local cam_pos = (zftl_camera and zftl_camera.get_cam_pos and zftl_camera.get_cam_pos())
+            or (device and device().cam_pos)
+            or fp
+        upload_vision_clusters(cam_pos)
+        return
+    end
 
     local clusters = {}
 
