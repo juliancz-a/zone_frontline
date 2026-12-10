@@ -742,18 +742,19 @@ local function nudge_raid_squads()
             if is_valid_lvid(tlvid) and tpos and type(sq.member_ids) == "table" and level and level.object_by_id then
                 for i = 1, #sq.member_ids do
                     local obj = level.object_by_id(sq.member_ids[i])
-                    if obj and obj:alive() then
+                    if obj and (IsStalker(obj) or IsMonster(obj)) and obj:alive() then
                         local has_enemy = false
                         local ok_e, enemy = pcall(function() return obj:best_enemy() end)
                         if ok_e and enemy then
                             has_enemy = true
                         end
-                        if not has_enemy then
+                        -- Only nudge stalkers via send_to_nearest_accessible_vertex;
+                        -- monsters navigate via se_sq.assigned_target_id natively
+                        -- (calling set_dest_level_vertex_id directly on monsters triggers C++ exceptions).
+                        if not has_enemy and IsStalker(obj) and utils_obj and utils_obj.send_to_nearest_accessible_vertex then
                             local opos = obj:position()
                             if opos and dist_sqr_pos(opos, tpos) > RAID_NUDGE_DIST_SQR then
-                                pcall(function()
-                                    obj:set_dest_level_vertex_id(tlvid)
-                                end)
+                                pcall(utils_obj.send_to_nearest_accessible_vertex, obj, tlvid, "zftl_mutant_raid")
                             end
                         end
                     end

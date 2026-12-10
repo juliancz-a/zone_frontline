@@ -7,9 +7,11 @@
 [zftl_map_l01_escape]
 bounds_min          = -320, -25, -420
 bounds_max          = 360, 120, 680
+minimap_texture     = map\map_escape
+minimap_bound_rect  = -317.164, -633.718, 404.880, 811.627
 default_cam_pos     = -195, 45, -135
 zones               = zone_rookie_village, zone_car_park, zone_grain_mill, zone_rail_bridge, zone_farmstead, zone_north_outpost, zone_south_checkpoint
-nodes               = node_rv_hunting, node_underpass_salvage, node_abandoned_salvage, node_anom_trash, node_anom_crusher, node_anom_eater
+nodes               = node_rv_salvage, node_rv_hunting, node_underpass_salvage, node_abandoned_salvage, node_anom_trash, node_anom_crusher, node_anom_eater
 faction_starts      = stalker:zone_rookie_village, bandit:zone_north_outpost, army:zone_south_checkpoint
 
 ; -----------------------------------------------------------------------------
@@ -216,6 +218,11 @@ allowed_types       = watchtower
 ; -----------------------------------------------------------------------------
 ; Resource Nodes
 ; -----------------------------------------------------------------------------
+[node_rv_salvage]
+display_name        = st_zftl_node_rv_salvage
+node_type           = salvage
+center              = -155.0, -19.5, -110.0
+
 [node_rv_hunting]
 display_name        = st_zftl_node_rv_hunting
 smart_terrain       = esc_smart_terrain_2_14

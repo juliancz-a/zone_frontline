@@ -255,17 +255,18 @@ function refresh_tracked_units()
 
     for id, st in pairs(db.storage) do
         local obj = st and st.object
-        if obj and id ~= AC_ID and obj:alive() then
+        if obj and id ~= AC_ID and (IsStalker(obj) or IsMonster(obj)) and obj:alive() then
             local friendly = is_commandable_npc(obj)
             local hostile  = (not friendly) and is_hostile_entity(obj)
             if friendly or hostile then
                 n              = n + 1
+                local is_stk   = IsStalker(obj)
                 local sq       = friendly and get_object_squad and get_object_squad(obj) or nil
                 local handle   = get_handle_by_npc(id)
                 local p        = obj:position()
                 local is_mut   = IsMonster(obj)
                 local head_off = is_mut and 0.85 or 1.95
-                local rinfo    = IsStalker(obj) and get_unit_rank_info(obj) or
+                local rinfo    = is_stk and get_unit_rank_info(obj) or
                 { tier = 1, tag = "MUT", label = "Mutant" }
                 local rec      = {
                     id          = id,
@@ -279,13 +280,13 @@ function refresh_tracked_units()
                     rank_label  = rinfo.label,
                     pos         = vector():set(p.x, p.y + head_off, p.z),
                     ground_pos  = vector():set(p.x, p.y + (is_mut and 0.35 or 1.0), p.z),
-                    name        = obj:character_name() or obj:section(),
+                    name        = (is_stk and obj:character_name()) or obj:section(),
                     uid         = handle and handle.uid or nil,
                     role        = handle and handle.role or nil,
                     stance      = handle and handle.stance or nil,
                     template_id = handle and handle.template_id or nil,
                     faction_id  = (handle and handle.faction_id)
-                        or (IsStalker(obj) and character_community(obj))
+                        or (is_stk and character_community(obj))
                         or "monster",
                 }
                 list[n]        = rec

@@ -305,6 +305,23 @@ local function parse_buildings_ini(ini)
                     id, tostring(prop_sec), tostring(resolved_prop))
             end
 
+            local extra_props = {}
+            local ep_raw = split_csv(r_str(ini, sec, "extra_props", ""), true)
+            for e = 1, #ep_raw do
+                local parts = {}
+                for tok in string.gmatch(ep_raw[e], "([^:]+)") do
+                    parts[#parts + 1] = trim(tok)
+                end
+                if parts[1] and parts[1] ~= "" then
+                    extra_props[#extra_props + 1] = {
+                        section = parts[1],
+                        dx      = tonumber(parts[2]) or 0.0,
+                        dy      = tonumber(parts[3]) or 0.0,
+                        dz      = tonumber(parts[4]) or 0.0,
+                    }
+                end
+            end
+
             buildings[id] = {
                 id                    = id,
                 section               = sec,
@@ -313,6 +330,7 @@ local function parse_buildings_ini(ini)
                 prop_section          = prop_sec,
                 fallback_prop         = fallback_prop,
                 resolved_prop_section = resolved_prop,
+                extra_props           = extra_props,
                 cost_rubles           = r_num(ini, sec, "cost_rubles", 0),
                 cost_supplies         = r_num(ini, sec, "cost_supplies", 0),
                 cost_artifacts        = r_num(ini, sec, "cost_artifacts", 0),
@@ -464,46 +482,27 @@ local function parse_tech_ini(ini)
 end
 
 local function scan_addon_configs()
-    local fs = getFS and getFS() or nil
-    if not fs then return end
-
-    -- 1. Scan `gamedata/configs/zftl/addons/*.ltx`
-    local addon_list = fs:file_list_open("$game_config$", PATH_ADDONS, bit_or(FS.FS_ListFiles, FS.FS_RootOnly))
-    if addon_list then
-        local cnt = addon_list:Size()
-        for i = 0, cnt - 1 do
-            local fname = addon_list:GetAt(i)
-            if fname and string_match(fname, "%.ltx$") then
-                local ini = open_ini(PATH_ADDONS .. fname)
-                if ini then
-                    parse_factions_ini(ini)
-                    parse_units_ini(ini)
-                    parse_buildings_ini(ini)
-                    parse_economy_ini(ini)
-                    parse_tech_ini(ini)
-                    zftl_events.debug_log("registry", "Loaded addon config '%s%s'.", PATH_ADDONS, fname)
-                end
-            end
-        end
-    end
-
-    -- 2. Scan `gamedata/configs/zftl/zftl_addon_*.ltx`
-    local root_list = fs:file_list_open("$game_config$", "zftl\\", bit_or(FS.FS_ListFiles, FS.FS_RootOnly))
-    if root_list then
-        local cnt = root_list:Size()
-        for i = 0, cnt - 1 do
-            local fname = root_list:GetAt(i)
-            if fname and string_match(fname, "^zftl_addon_.*%.ltx$") then
-                local ini = open_ini("zftl\\" .. fname)
-                if ini then
-                    parse_factions_ini(ini)
-                    parse_units_ini(ini)
-                    parse_buildings_ini(ini)
-                    parse_economy_ini(ini)
-                    parse_tech_ini(ini)
-                    zftl_events.debug_log("registry", "Loaded addon config 'zftl\\%s'.", fname)
-                end
-            end
+    -- IMPORTANT: Never call fs:file_list_open_ex("$game_config$", ..., "subdir\\*.ltx")
+    -- because passing a subdirectory backslash mask to file_list_open_ex corrupts
+    -- $game_config$ lookups across level transitions (breaking subsequent ini/xml loads).
+    -- Standard DLTX patches (mod_zftl_*.ltx) merge automatically when opening core .ltx files.
+    -- Additional standalone addon files can be listed via DLTX in `zftl_settings.ltx` under:
+    --   [zftl_addons]
+    --   files = zftl\addons\my_addon.ltx, ...
+    local cfg = open_ini("zftl\\zftl_settings.ltx")
+    if not (cfg and cfg:section_exist("zftl_addons")) then return end
+    local list_str = r_str(cfg, "zftl_addons", "files", "")
+    local files = split_csv(list_str, true)
+    for i = 1, #files do
+        local rel_path = files[i]
+        local ini = open_ini(rel_path)
+        if ini then
+            parse_factions_ini(ini)
+            parse_units_ini(ini)
+            parse_buildings_ini(ini)
+            parse_economy_ini(ini)
+            parse_tech_ini(ini)
+            zftl_events.debug_log("registry", "Loaded addon config '%s'.", rel_path)
         end
     end
 end
@@ -517,12 +516,28 @@ local function parse_map_ini(level_name, ini)
         return nil
     end
 
+    local mm_rect = nil
+    local mm_raw = r_str(ini, root_sec, "minimap_bound_rect", "")
+    if mm_raw ~= "" then
+        local mp = split_csv(mm_raw, true)
+        if #mp >= 4 then
+            mm_rect = {
+                min_x = tonumber(mp[1]) or -317.164,
+                min_z = tonumber(mp[2]) or -633.718,
+                max_x = tonumber(mp[3]) or 404.880,
+                max_z = tonumber(mp[4]) or 811.627,
+            }
+        end
+    end
+
     local map_cfg = {
-        level_name      = level_name,
-        auto_discovered = false,
-        bounds_min      = parse_vec3(r_str(ini, root_sec, "bounds_min", "-400, -50, -400")),
-        bounds_max      = parse_vec3(r_str(ini, root_sec, "bounds_max", "400, 150, 400")),
-        default_cam_pos = parse_vec3(r_str(ini, root_sec, "default_cam_pos", "0, 45, 0")),
+        level_name         = level_name,
+        auto_discovered    = false,
+        bounds_min         = parse_vec3(r_str(ini, root_sec, "bounds_min", "-400, -50, -400")),
+        bounds_max         = parse_vec3(r_str(ini, root_sec, "bounds_max", "400, 150, 400")),
+        minimap_texture    = r_opt_str(ini, root_sec, "minimap_texture"),
+        minimap_bound_rect = mm_rect,
+        default_cam_pos    = parse_vec3(r_str(ini, root_sec, "default_cam_pos", "0, 45, 0")),
         faction_starts  = parse_kv_pairs(r_str(ini, root_sec, "faction_starts", "")),
         zones           = {},
         sockets         = {},

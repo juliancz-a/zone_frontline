@@ -13,26 +13,26 @@
          using primitives and numeric IDs only (never userdata).
 --]]
 
-local pairs               = pairs
-local ipairs              = ipairs
-local type                = type
-local tonumber            = tonumber
-local tostring            = tostring
-local pcall               = pcall
-local math_max            = math.max
-local math_min            = math.min
-local math_huge           = math.huge
-local string_gsub         = string.gsub
-local table_sort          = table.sort
-local level               = level
-local vector              = vector
-local alife_object        = alife_object
+local pairs                  = pairs
+local ipairs                 = ipairs
+local type                   = type
+local tonumber               = tonumber
+local tostring               = tostring
+local pcall                  = pcall
+local math_max               = math.max
+local math_min               = math.min
+local math_huge              = math.huge
+local string_gsub            = string.gsub
+local table_sort             = table.sort
+local level                  = level
+local vector                 = vector
+local alife_object           = alife_object
 
-local INVALID_LVID        = 4294967295
-local TRUCE_COST_RUBLES   = 800
-local ALLY_COST_RUBLES    = 1800
+local INVALID_LVID           = 4294967295
+local TRUCE_COST_RUBLES      = 800
+local ALLY_COST_RUBLES       = 1800
 
-local VALID_RELATIONS = {
+local VALID_RELATIONS        = {
     allied  = true,
     neutral = true,
     hostile = true,
@@ -44,20 +44,20 @@ local RELATION_COMMUNITY_NUM = {
     hostile = -1500,
 }
 
-local DIFFICULTY_PRESETS = {
-    easy   = { target_squads = 2, wave_interval = 110, build_interval = 30, target_workers = 1 },
-    normal = { target_squads = 3, wave_interval = 75,  build_interval = 20, target_workers = 2 },
-    hard   = { target_squads = 5, wave_interval = 50,  build_interval = 14, target_workers = 2 },
+local DIFFICULTY_PRESETS     = {
+    easy   = { target_squads = 3, wave_size = 2, wave_interval = 100, build_interval = 26, target_workers = 3 },
+    normal = { target_squads = 4, wave_size = 2, wave_interval = 70, build_interval = 18, target_workers = 4 },
+    hard   = { target_squads = 6, wave_size = 3, wave_interval = 48, build_interval = 12, target_workers = 5 },
 }
 
-local BUILD_PRIORITY = {
+local BUILD_PRIORITY         = {
     "barracks",
+    "watchtower",
     "workshop",
     "trader_post",
-    "watchtower",
 }
 
-local TECH_PRIORITY = {
+local TECH_PRIORITY          = {
     "tech_tier_2",
     "tech_fortifications",
     "tech_detectors_adv",
@@ -66,14 +66,14 @@ local TECH_PRIORITY = {
     "tech_tier_4",
 }
 
-local ECONOMY_WORKER_ROLES = {
+local ECONOMY_WORKER_ROLES   = {
     worker          = true,
     engineer        = true,
     food_hunter     = true,
     artifact_hunter = true,
 }
 
-local ALL_WORKER_ROLES = {
+local ALL_WORKER_ROLES       = {
     worker          = true,
     engineer        = true,
     food_hunter     = true,
@@ -83,14 +83,14 @@ local ALL_WORKER_ROLES = {
 }
 
 -- Persistent serializable state (primitives only, never userdata)
-local initialized     = false
-local player_faction  = "stalker"
-local active_factions = {} -- ordered array of faction_id strings
-local ai_factions     = {} -- ordered array of AI faction_id strings
-local ai_cursor       = 1
-local relations       = {} -- { [fac_a] = { [fac_b] = "allied"|"neutral"|"hostile" } }
-local shared_vision   = {} -- { [fac_a] = { [fac_b] = boolean } }
-local ai_timers       = {} -- { [fac] = { build_timer = number, wave_timer = number } }
+local initialized            = false
+local player_faction         = "stalker"
+local active_factions        = {} -- ordered array of faction_id strings
+local ai_factions            = {} -- ordered array of AI faction_id strings
+local ai_cursor              = 1
+local relations              = {} -- { [fac_a] = { [fac_b] = "allied"|"neutral"|"hostile" } }
+local shared_vision          = {} -- { [fac_a] = { [fac_b] = boolean } }
+local ai_timers              = {} -- { [fac] = { build_timer = number, wave_timer = number } }
 
 -- ---------------------------------------------------------------------------
 -- Normalization & Registry Helpers
@@ -227,11 +227,11 @@ end
 -- Diplomacy Matrix Initialization & Public API
 -- ---------------------------------------------------------------------------
 function init_relations(factions_list)
-    relations     = {}
-    shared_vision = {}
+    relations        = {}
+    shared_vision    = {}
 
     local clean_list = {}
-    local seen = {}
+    local seen       = {}
     if type(factions_list) == "table" then
         for i = 1, #factions_list do
             local fac = normalize_faction(factions_list[i])
@@ -251,9 +251,9 @@ function init_relations(factions_list)
     for i = 1, #clean_list do
         local fa = clean_list[i]
         for j = i + 1, #clean_list do
-            local fb = clean_list[j]
-            local rel = resolve_default_relation(fa, fb)
-            local vis = (rel == "allied")
+            local fb              = clean_list[j]
+            local rel             = resolve_default_relation(fa, fb)
+            local vis             = (rel == "allied")
             relations[fa][fb]     = rel
             relations[fb][fa]     = rel
             shared_vision[fa][fb] = vis
@@ -288,8 +288,8 @@ function init_skirmish(player_fac, ai_fac_list)
         end
     end
 
-    ai_factions = ai_list
-    ai_cursor   = 1
+    ai_factions  = ai_list
+    ai_cursor    = 1
 
     local preset = get_ai_difficulty_preset()
     for i = 1, #ai_list do
@@ -342,6 +342,103 @@ function get_all_relations()
     return relations
 end
 
+-- ---------------------------------------------------------------------------
+-- AoE2-Style Composite Faction Scoreboard
+-- ---------------------------------------------------------------------------
+local FACTION_SHORT_NAMES = {
+    stalker = "Loners",
+    bandit  = "Bandits",
+    army    = "Military",
+    dolg    = "Duty",
+    freedom = "Freedom",
+    killer  = "Mercs",
+    ecolog  = "Ecologists",
+    csky    = "Clear Sky",
+}
+
+function get_faction_score(fac)
+    local cf = normalize_faction(fac)
+    if not cf then return 0, 0, 0, 0 end
+
+    local econ_pts = 0
+    if zftl_economy and zftl_economy.get_ledger then
+        local led = zftl_economy.get_ledger(cf)
+        if type(led) == "table" then
+            econ_pts = math.floor(
+                (tonumber(led.rubles) or 0) * 0.08
+                + (tonumber(led.supplies) or 0) * 1.2
+                + (tonumber(led.food) or 0) * 4.0
+                + (tonumber(led.artifacts) or 0) * 120.0
+            )
+        end
+    end
+
+    local zone_cnt = 0
+    if zftl_territory and zftl_territory.get_owned_zones then
+        local owned = zftl_territory.get_owned_zones(cf)
+        zone_cnt = type(owned) == "table" and #owned or 0
+    end
+
+    local bldg_cnt = 0
+    if zftl_building and zftl_building.get_faction_buildings then
+        local bldgs = zftl_building.get_faction_buildings(cf)
+        if type(bldgs) == "table" then
+            for i = 1, #bldgs do
+                if bldgs[i] and (bldgs[i].hp or 0) > 0 then
+                    bldg_cnt = bldg_cnt + 1
+                end
+            end
+        end
+    end
+
+    local unit_cnt = 0
+    if zftl_units and zftl_units.get_faction_handles then
+        local handles = zftl_units.get_faction_handles(cf)
+        if type(handles) == "table" then
+            for i = 1, #handles do
+                local h = handles[i]
+                if h and type(h.member_ids) == "table" then
+                    for m = 1, #h.member_ids do
+                        local obj = level and level.object_by_id and level.object_by_id(h.member_ids[m]) or nil
+                        if obj and obj:alive() then
+                            unit_cnt = unit_cnt + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local tech_tier = (zftl_tech and zftl_tech.get_unlocked_tier) and (zftl_tech.get_unlocked_tier(cf) or 1) or 1
+    local total = econ_pts + (zone_cnt * 250) + (bldg_cnt * 180) + (unit_cnt * 85) + ((tech_tier - 1) * 200)
+    return math_max(0, total), unit_cnt, bldg_cnt, zone_cnt
+end
+
+function get_scoreboard()
+    local facs = (#active_factions > 0) and active_factions or { "stalker", "bandit", "army" }
+    local rows = {}
+    for i = 1, #facs do
+        local fid = facs[i]
+        local score, units, bldgs, zones = get_faction_score(fid)
+        local fcfg = zftl_registry and zftl_registry.get_faction and zftl_registry.get_faction(fid) or nil
+        local rgb = (fcfg and type(fcfg.color_rgb) == "table") and fcfg.color_rgb or { r = 210, g = 210, b = 210 }
+        rows[#rows + 1] = {
+            faction_id = fid,
+            name       = FACTION_SHORT_NAMES[fid] or string.upper(string.sub(tostring(fid), 1, 8)),
+            color_rgb  = rgb,
+            score      = score,
+            units      = units,
+            buildings  = bldgs,
+            zones      = zones,
+        }
+    end
+    table_sort(rows, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return tostring(a.faction_id) < tostring(b.faction_id)
+    end)
+    return rows
+end
+
 function get_relation(fac_a, fac_b)
     local a = normalize_faction(fac_a)
     local b = normalize_faction(fac_b)
@@ -371,8 +468,8 @@ function set_relation(fac_a, fac_b, relation)
     ensure_matrix_entry(a)
     ensure_matrix_entry(b)
 
-    local prev = relations[a][b]
-    local vis = (relation == "allied")
+    local prev          = relations[a][b]
+    local vis           = (relation == "allied")
 
     relations[a][b]     = relation
     relations[b][a]     = relation
@@ -709,31 +806,32 @@ local function ai_step_economy(fac, preset)
         end
     end
 
-    local desired = preset.target_workers or 2
+    local desired = preset.target_workers or 4
     if (econ_workers + queued_workers) < desired and zftl_units.enqueue_production then
-        local cand_tpl = (not has_general_worker) and "worker_general"
-            or ((not has_engineer) and "engineer" or "worker_general")
-        zftl_units.enqueue_production(fac, cand_tpl)
+        zftl_units.enqueue_production(fac, "worker_general")
     end
 
-    -- Assign any idle AI workers to gather / build automatically
-    if zftl_workers and zftl_workers.assign_auto_task then
-        if zftl_workers.get_idle_workers then
-            local idle = zftl_workers.get_idle_workers(fac)
+    -- Assign idle AI workers: assist unfinished/damaged buildings first, then balance resource gathering
+    if zftl_workers then
+        local idle = zftl_workers.get_idle_workers and zftl_workers.get_idle_workers(fac) or {}
+        if #idle > 0 then
+            local node_pref = { "salvage", "hunting_ground", "anomaly_field" }
             for i = 1, #idle do
-                zftl_workers.assign_auto_task(idle[i])
-            end
-        else
-            for i = 1, #handles do
-                local h = handles[i]
-                if h and ALL_WORKER_ROLES[h.role] and type(h.member_ids) == "table" then
-                    for m = 1, #h.member_ids do
-                        local nid = h.member_ids[m]
-                        local task = zftl_workers.get_task and zftl_workers.get_task(nid) or nil
-                        if not task then
-                            zftl_workers.assign_auto_task(nid)
-                        end
+                local nid = idle[i]
+                local assigned = false
+                if zftl_workers.assign_build then
+                    assigned = zftl_workers.assign_build(nid, nil)
+                end
+                if not assigned and zftl_workers.assign_gather and zftl_workers.find_node_near then
+                    local anchor = get_faction_anchor_pos(fac)
+                    local ntype = node_pref[((i - 1) % #node_pref) + 1]
+                    local node = anchor and zftl_workers.find_node_near(anchor, nil, ntype, true) or nil
+                    if node then
+                        assigned = zftl_workers.assign_gather(nid, node.id)
                     end
+                end
+                if not assigned and zftl_workers.assign_auto_task then
+                    zftl_workers.assign_auto_task(nid)
                 end
             end
         end
@@ -777,17 +875,18 @@ local function ai_step_building_and_tech(fac, timer, preset)
                     end
                 end
 
-                local built = false
+                local built_handle = nil
                 -- Pass 1: build 1 of each priority structure in order
                 for i = 1, #BUILD_PRIORITY do
                     local btype = BUILD_PRIORITY[i]
                     if (existing_counts[btype] or 0) < 1 then
-                        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or nil
+                        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
+                            nil
                         local sock = find_socket_for_type(avail_sockets, btype)
                         if tpl and sock and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
                             local handle = zftl_building.place_socket_building(fac, sock.id, btype)
                             if handle then
-                                built = true
+                                built_handle = handle
                                 break
                             end
                         end
@@ -795,15 +894,30 @@ local function ai_step_building_and_tech(fac, timer, preset)
                 end
 
                 -- Pass 2: reinforce with extra watchtower or barracks if sockets remain
-                if not built then
+                if not built_handle then
                     local extra_order = { "watchtower", "barracks" }
                     for i = 1, #extra_order do
                         local btype = extra_order[i]
-                        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or nil
+                        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
+                            nil
                         local sock = find_socket_for_type(avail_sockets, btype)
                         if tpl and sock and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
                             local handle = zftl_building.place_socket_building(fac, sock.id, btype)
                             if handle then
+                                built_handle = handle
+                                break
+                            end
+                        end
+                    end
+                end
+
+                -- Dispatch an AI worker immediately to construct the new building
+                if built_handle and zftl_workers and zftl_workers.assign_build and zftl_units and zftl_units.get_faction_handles then
+                    local handles = zftl_units.get_faction_handles(fac)
+                    for hi = 1, #handles do
+                        local h = handles[hi]
+                        if h and ECONOMY_WORKER_ROLES[h.role] and type(h.member_ids) == "table" and h.member_ids[1] then
+                            if zftl_workers.assign_build(h.member_ids[1], built_handle.uid) then
                                 break
                             end
                         end
@@ -1028,8 +1142,8 @@ local function find_nearest_neutral_zone(fac, ref_pos)
     if not (zftl_territory and zftl_territory.get_zone_list) then
         return nil
     end
-    local zones = zftl_territory.get_zone_list()
-    local ref = ref_pos or get_faction_anchor_pos(fac) or { x = 0, y = 0, z = 0 }
+    local zones     = zftl_territory.get_zone_list()
+    local ref       = ref_pos or get_faction_anchor_pos(fac) or { x = 0, y = 0, z = 0 }
 
     local best_zone = nil
     local best_d2   = math_huge
@@ -1055,7 +1169,7 @@ local function find_nearest_neutral_zone(fac, ref_pos)
 end
 
 local function find_nearest_hostile_target(fac, ref_pos)
-    local ref = ref_pos or get_faction_anchor_pos(fac) or { x = 0, y = 0, z = 0 }
+    local ref      = ref_pos or get_faction_anchor_pos(fac) or { x = 0, y = 0, z = 0 }
     local best_tgt = nil
     local best_d2  = math_huge
 
@@ -1114,7 +1228,7 @@ local function ai_step_tactical(fac, timer, preset)
         return
     end
 
-    local handles = zftl_units.get_faction_handles(fac)
+    local handles       = zftl_units.get_faction_handles(fac)
     local combat_squads = {}
     local idle_squads   = {}
 
@@ -1187,28 +1301,41 @@ local function ai_step_tactical(fac, timer, preset)
         end
     end
 
-    -- 3. Coordinated Attack Wave when wave_timer triggers and >= 2 combat squads are ready
-    if timer.wave_timer >= preset.wave_interval then
-        local ready_squads = {}
-        for i = 1, #idle_squads do
-            if idle_squads[i].uid ~= expand_used_uid then
-                ready_squads[#ready_squads + 1] = idle_squads[i]
-            end
+    -- 3. Coordinated Attack Wave when wave_timer triggers and >= wave_size squads are massed
+    local wave_req = preset.wave_size or 2
+    local ready_squads = {}
+    for i = 1, #idle_squads do
+        if idle_squads[i].uid ~= expand_used_uid then
+            ready_squads[#ready_squads + 1] = idle_squads[i]
         end
+    end
 
-        if #ready_squads >= 2 then
-            local hostile_tgt = find_nearest_hostile_target(fac, anchor_pos)
-            if hostile_tgt then
-                for i = 1, #ready_squads do
-                    zftl_orders.issue_order(ready_squads[i].member_ids, "attack_move", hostile_tgt.lvid, hostile_tgt.vec)
-                end
-                timer.wave_timer = 0
-                zftl_events.debug_log("factions", "AI '%s' launched attack wave (%d squads) -> %s.",
-                    fac, #ready_squads, tostring(hostile_tgt.label))
+    if timer.wave_timer >= preset.wave_interval and #ready_squads >= wave_req then
+        local hostile_tgt = find_nearest_hostile_target(fac, anchor_pos)
+        if hostile_tgt then
+            for i = 1, #ready_squads do
+                zftl_orders.issue_order(ready_squads[i].member_ids, "attack_move", hostile_tgt.lvid, hostile_tgt.vec)
             end
-        else
-            -- Cap timer so wave launches immediately once 2 squads become ready
+            timer.wave_timer = 0
+            zftl_events.debug_log("factions", "AI '%s' launched attack wave (%d squads) -> %s.",
+                fac, #ready_squads, tostring(hostile_tgt.label))
+            return
+        end
+    else
+        -- Stage/muster waiting combat squads near HQ/Barracks while building up army!
+        if timer.wave_timer >= preset.wave_interval then
             timer.wave_timer = preset.wave_interval
+        end
+        if anchor_pos and #ready_squads > 0 then
+            local muster_lvid, muster_vec = resolve_dest_lvid_and_vec(anchor_pos, nil)
+            if muster_lvid and muster_vec then
+                for i = 1, #ready_squads do
+                    local sq = ready_squads[i]
+                    if dist_sqr_3d(sq.pos, anchor_pos) > (30.0 * 30.0) then
+                        zftl_orders.issue_order(sq.member_ids, "attack_move", muster_lvid, muster_vec)
+                    end
+                end
+            end
         end
     end
 end
@@ -1221,7 +1348,8 @@ local function evaluate_ai_faction(fac, preset)
     end
 
     -- Skip eliminated AI factions (0 buildings and 0 live handles)
-    local has_bldg = zftl_building and zftl_building.get_faction_buildings and (#zftl_building.get_faction_buildings(fac) > 0)
+    local has_bldg = zftl_building and zftl_building.get_faction_buildings and
+        (#zftl_building.get_faction_buildings(fac) > 0)
     local has_units = zftl_units and zftl_units.get_faction_handles and (#zftl_units.get_faction_handles(fac) > 0)
     if not has_bldg and not has_units then
         return

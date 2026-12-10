@@ -1,0 +1,156 @@
+--[[
+    Zone Frontline — New Game RTS Mode Hook (zftl_newgame.script)
+
+    Chains cleanly onto `ui_mm_faction_select.UINewGame` (zero vanilla script
+    overwrites) to wire the "Zone Frontline (RTS)" checkbox in the Options panel:
+      - Unchecked: 100% vanilla Anomaly FPS game.
+      - Checked: Locks Alpha skirmish to Loners (`stalker`) at Rookie Village
+        (`l01_escape`), disables conflicting modes (Story, Warfare, Azazel, Survival),
+        and writes `character_creation -> new_game_zftl_rts = true` into `axr_main.config`.
+--]]
+
+local patched = false
+
+local function set_check_safe(self, field, state_key, val)
+    if self[field] and self[field].SetCheck then
+        self[field]:SetCheck(val)
+    end
+    if self.ck_states and state_key then
+        self.ck_states[state_key] = val
+    end
+end
+
+function patch_new_game_ui()
+    if patched then return end
+    if not (ui_mm_faction_select and ui_mm_faction_select.UINewGame) then
+        return
+    end
+    patched = true
+
+    local cls = ui_mm_faction_select.UINewGame
+
+    -- 1. Main_Controls: initialize the "Zone Frontline (RTS)" checkbox inside templ_options
+    local orig_main_controls = cls.Main_Controls
+    cls.Main_Controls = function(self, ...)
+        orig_main_controls(self, ...)
+        if self.templ_options and self.xml then
+            local ok = pcall(function()
+                self.ck_zftl_rts_cap = self.xml:InitStatic("main_dialog:options:cap_check_zftl_rts", self.templ_options)
+                self.ck_zftl_rts     = self.xml:InitCheck("main_dialog:options:check_zftl_rts", self.templ_options)
+            end)
+            -- Graceful fallback to the unused vanilla `cap_check_drx` / `check_drx` slot above Campfire mode
+            if (not ok) or (not self.ck_zftl_rts) then
+                pcall(function()
+                    self.ck_zftl_rts_cap = self.xml:InitStatic("main_dialog:options:cap_check_drx", self.templ_options)
+                    self.ck_zftl_rts     = self.xml:InitCheck("main_dialog:options:check_drx", self.templ_options)
+                end)
+            end
+            if self.ck_zftl_rts_cap and self.ck_zftl_rts_cap.TextControl then
+                local label = (game and game.translate_string and game.translate_string("st_cap_check_zftl_rts"))
+                    or "Zone Frontline (RTS)"
+                if label == "st_cap_check_zftl_rts" then
+                    label = "Zone Frontline (RTS)"
+                end
+                self.ck_zftl_rts_cap:TextControl():SetText(label)
+                if GetARGB then
+                    self.ck_zftl_rts_cap:TextControl():SetTextColor(GetARGB(255, 235, 195, 95))
+                end
+            end
+            if self.ck_zftl_rts then
+                self:Register(self.ck_zftl_rts, "check_zftl_rts")
+                self.ck_zftl_rts:SetCheck(false)
+            end
+        end
+    end
+
+    -- 2. Main_CallBacks: wire checkbox toggle callback
+    local orig_main_callbacks = cls.Main_CallBacks
+    cls.Main_CallBacks = function(self, ...)
+        orig_main_callbacks(self, ...)
+        if self.ck_zftl_rts then
+            self:AddCallback("check_zftl_rts", ui_events.BUTTON_CLICKED, self.OnCheckZftlRts, self)
+        end
+    end
+
+    -- Handler when player toggles "Zone Frontline (RTS)"
+    cls.OnCheckZftlRts = function(self)
+        if not self.ck_zftl_rts then return end
+        local checked = self.ck_zftl_rts:GetCheck() == true
+        if self.ck_states then
+            self.ck_states["ck_zftl_rts"] = checked
+        end
+        if checked then
+            -- Disable mutually exclusive vanilla modes
+            set_check_safe(self, "ck_story",       "ck_story",       false)
+            set_check_safe(self, "ck_warfare",     "ck_warfare",     false)
+            set_check_safe(self, "ck_azazel_mode", "ck_azazel_mode", false)
+            set_check_safe(self, "ck_survival",    "ck_survival",    false)
+
+            -- Lock Alpha to Loners (`stalker`) at Cordon Rookie Village (`rookie_village`)
+            if self.UpdateAll then
+                pcall(function() self:UpdateAll(false, "stalker") end)
+            end
+            self.selected_faction = "stalker"
+            self.selected_map     = "rookie_village"
+            if self.UpdateMap then
+                pcall(function() self:UpdateMap() end)
+            end
+        end
+    end
+
+    -- Uncheck RTS if user clicks Story / Warfare / Azazel / Survival
+    local exclusive_handlers = { "OnCheckSetStory", "OnCheckSetWarfare", "OnCheckSetAzazel", "OnCheckSetSurvival" }
+    for i = 1, #exclusive_handlers do
+        local hname = exclusive_handlers[i]
+        local orig_h = cls[hname]
+        if type(orig_h) == "function" then
+            cls[hname] = function(self, ...)
+                if self.ck_zftl_rts and self.ck_zftl_rts:GetCheck() then
+                    set_check_safe(self, "ck_zftl_rts", "ck_zftl_rts", false)
+                end
+                return orig_h(self, ...)
+            end
+        end
+    end
+
+    -- 3. OnStartGame: persist `new_game_zftl_rts` flag & enforce Loners/Cordon start
+    local orig_start = cls.OnStartGame
+    cls.OnStartGame = function(self, ...)
+        local rts_on = self.ck_zftl_rts and self.ck_zftl_rts:GetCheck() == true
+        if rts_on then
+            self.selected_faction = "stalker"
+            self.selected_map     = "rookie_village"
+            -- Also select rookie_village in list_map so OnStartGame doesn't randomize location
+            if self.list_map and self.list_map.SetCurrentID then
+                pcall(function() self.list_map:SetCurrentID(1) end)
+            end
+            set_check_safe(self, "ck_story",       "ck_story",       false)
+            set_check_safe(self, "ck_warfare",     "ck_warfare",     false)
+            set_check_safe(self, "ck_azazel_mode", "ck_azazel_mode", false)
+            set_check_safe(self, "ck_survival",    "ck_survival",    false)
+        end
+
+        if axr_main and axr_main.config then
+            axr_main.config:w_value("character_creation", "new_game_zftl_rts", rts_on and true or nil)
+        end
+
+        return orig_start(self, ...)
+    end
+
+    if zftl_events and zftl_events.debug_log then
+        zftl_events.debug_log("newgame", "Hooked ui_mm_faction_select.UINewGame (Main_Controls/Main_CallBacks/OnStartGame).")
+    else
+        printf("[ZFTL][newgame] Hooked ui_mm_faction_select.UINewGame (Main_Controls/Main_CallBacks/OnStartGame).")
+    end
+end
+
+local function main_menu_on_init()
+    patch_new_game_ui()
+end
+
+patch_new_game_ui()
+
+function on_game_start()
+    patch_new_game_ui()
+    RegisterScriptCallback("main_menu_on_init", main_menu_on_init)
+end

@@ -9,6 +9,26 @@ local SETTINGS_PATH = "zftl\\zftl_settings.ltx"
 
 local ini = nil
 local cache = {}
+local mcm_keys = nil
+
+local function ensure_mcm_keys()
+    if mcm_keys ~= nil then
+        return mcm_keys
+    end
+    mcm_keys = {}
+    if zftl_mcm and zftl_mcm.on_mcm_load then
+        local ok, op = pcall(zftl_mcm.on_mcm_load)
+        if ok and type(op) == "table" and type(op.gr) == "table" then
+            for i = 1, #op.gr do
+                local item = op.gr[i]
+                if item and item.id and item.type ~= "title" and item.type ~= "line" and item.type ~= "slide" then
+                    mcm_keys[item.id] = true
+                end
+            end
+        end
+    end
+    return mcm_keys
+end
 
 local function ensure_ini()
     if not ini then
@@ -18,16 +38,17 @@ local function ensure_ini()
 end
 
 local function mcm_get(section, key)
-    if ui_mcm and ui_mcm.get then
-        -- Support flat MCM tab ("zftl/<key>") and nested ("zftl/<section>/<key>")
-        local ok1, val1 = pcall(ui_mcm.get, "zftl/" .. key)
-        if ok1 and val1 ~= nil then
-            return val1
-        end
-        local ok2, val2 = pcall(ui_mcm.get, "zftl/" .. section .. "/" .. key)
-        if ok2 and val2 ~= nil then
-            return val2
-        end
+    if not (ui_mcm and ui_mcm.get) then
+        return nil
+    end
+    -- Only query MCM for keys actually declared in zftl_mcm to avoid '!MCM given bad path' spam
+    local valid = ensure_mcm_keys()
+    if not valid[key] then
+        return nil
+    end
+    local ok1, val1 = pcall(ui_mcm.get, "zftl/" .. key)
+    if ok1 and val1 ~= nil then
+        return val1
     end
     return nil
 end
@@ -35,6 +56,7 @@ end
 function reload()
     ini = ini_file(SETTINGS_PATH)
     cache = {}
+    mcm_keys = nil
     if zftl_camera and zftl_camera.reload_settings then
         zftl_camera.reload_settings()
     end
@@ -117,4 +139,3 @@ function on_game_start()
         RegisterScriptCallback("mcm_option_change", reload)
     end
 end
-

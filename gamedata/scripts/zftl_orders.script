@@ -153,6 +153,16 @@ end
 function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
     local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
     if #selected == 0 then
+        -- If an owned building is selected, RMB sets its Rally Point!
+        local sel_b = zftl_selection and zftl_selection.get_selected_building and zftl_selection.get_selected_building() or nil
+        if sel_b and hit and hit.hit and zftl_building and zftl_building.set_rally_point then
+            local rpos = hit.snapped_pos or hit.pos
+            zftl_building.set_rally_point(sel_b.uid, rpos, hit.lvid)
+            if zftl_input and zftl_input.trigger_ping then
+                zftl_input.trigger_ping(rpos, "move")
+            end
+            return true
+        end
         -- Still drop visual ping even with no units selected
         if hit and hit.hit and zftl_input and zftl_input.trigger_ping then
             zftl_input.trigger_ping(hit.snapped_pos or hit.pos, "move")
@@ -235,21 +245,32 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
                 end
             end
 
-            -- 2. Check nearby resource node
-            local node = (not target_bldg) and zftl_workers.find_node_near and
-                zftl_workers.find_node_near(click_pos, 18.0) or nil
+            -- 2. Check nearby DISCOVERED resource node (2D icon proximity OR 3D ground radius)
+            local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+            local node = nil
+            if not target_bldg then
+                if ui_x and ui_y and zftl_workers.find_node_near_cursor then
+                    node = zftl_workers.find_node_near_cursor(ui_x, ui_y, p_fac, true)
+                end
+                if not node and zftl_workers.find_node_near then
+                    local cand = zftl_workers.find_node_near(click_pos, 18.0)
+                    if cand and (not zftl_workers.is_node_discovered or zftl_workers.is_node_discovered(p_fac, cand.id)) then
+                        node = cand
+                    end
+                end
+            end
 
             if target_bldg or node then
                 local handled_any = false
                 for i = 1, #worker_ids do
                     local w = worker_ids[i]
-                    if target_bldg and (w.role == "engineer" or w.role == "worker") and zftl_workers.assign_build then
+                    if target_bldg and zftl_workers.assign_build then
                         if zftl_workers.assign_build(w.id, target_bldg.uid) then
                             handled_any = true
                         else
                             other_ids[#other_ids + 1] = w.id
                         end
-                    elseif node and (w.role == "worker" or w.role == "food_hunter" or w.role == "artifact_hunter") and zftl_workers.assign_gather then
+                    elseif node and zftl_workers.assign_gather then
                         if zftl_workers.assign_gather(w.id, node.id) then
                             handled_any = true
                         else

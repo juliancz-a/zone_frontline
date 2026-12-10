@@ -54,12 +54,12 @@ min_cam_clearance           = 4.5
 ground_follow_smooth        = 8.0
 
 [zftl_anchor]
-; Target online A-Life switch_distance while in RTS mode (meters)
-rts_switch_distance         = 400.0
-; Reposition invisible commander anchor when camera focus moves past deadzone (meters)
-follow_deadzone             = 12.0
+; Target online A-Life switch_distance while in RTS mode (meters — 750 covers Cordon)
+rts_switch_distance         = 750.0
+; Reposition invisible commander anchor only if camera moves far past deadzone (meters)
+follow_deadzone             = 280.0
 ; Snap anchor to valid walkable AI-Mesh vertex near camera focus
-snap_to_navmesh             = true
+snap_to_navmesh             = false
 
 [zftl_input]
 ; Minimum UI-space drag distance (1024x768 coords) before LMB becomes marquee box-select

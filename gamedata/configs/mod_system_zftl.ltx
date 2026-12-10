@@ -1,51 +1,99 @@
 ; =============================================================================
 ; Zone Frontline — DLTX Root System Extensions (gamedata/configs/mod_system_zftl.ltx)
 ; Automatically merged into Anomaly `system.ltx` (`ini_sys`) by Modded Exes DLTX.
-; Defines safe spawnable prop sections inheriting from verified vanilla bases.
+; Uses verified vanilla Anomaly dynamic world models (no invalid fixed_bones
+; overrides — only `awr_tiski` has a `link` bone in its skeleton).
 ; =============================================================================
 
-[zftl_prop_hq]:box_metall_01
+; --- Primary Building Props ---
+[zftl_prop_hq]:ph_tent
 zftl_tag            = true
 zftl_prop_type      = hq
 inv_weight          = 500.0
 
-[zftl_prop_barracks]:box_wood_01
+[zftl_prop_barracks]:ph_tent
 zftl_tag            = true
 zftl_prop_type      = barracks
-inv_weight          = 350.0
+inv_weight          = 400.0
 
-[zftl_prop_workshop]:box_metall_01
+[zftl_prop_workshop]:awr_tiski
 zftl_tag            = true
 zftl_prop_type      = workshop
 inv_weight          = 350.0
 
-[zftl_prop_trader]:box_wood_02
+[zftl_prop_trader]:med_stolik_01
 zftl_tag            = true
 zftl_prop_type      = trader_post
 inv_weight          = 250.0
 
-[zftl_prop_watchtower]:box_metall_01
+[zftl_prop_watchtower]:wood_fence_1
 zftl_tag            = true
 zftl_prop_type      = watchtower
-inv_weight          = 200.0
+inv_weight          = 300.0
 
-[zftl_prop_sandbag]:box_wood_01
+[zftl_prop_sandbag]:debris_01
 zftl_tag            = true
 zftl_prop_type      = sandbag_wall
-inv_weight          = 120.0
+inv_weight          = 250.0
 
-[zftl_prop_turret]:box_metall_01
+[zftl_prop_turret]:jup_b32_ph_scanner
 zftl_tag            = true
 zftl_prop_type      = turret_post
-inv_weight          = 150.0
+inv_weight          = 200.0
 
-[zftl_prop_crate]:inv_backpack
+[zftl_prop_crate]:box_metall_01
 zftl_tag            = true
 zftl_prop_type      = supply_crate
-inv_weight          = 50.0
+inv_weight          = 120.0
 
-[zftl_prop_wire]:box_1a
+[zftl_prop_wire]:wood_fence_2
 zftl_tag            = true
 zftl_prop_type      = barbed_wire
-inv_weight          = 60.0
+inv_weight          = 120.0
 
+; --- Auxiliary Composed Prefab Sub-Props ---
+[zftl_sub_generator]:disel_generator
+zftl_tag            = true
+
+[zftl_sub_radio]:transiver
+zftl_tag            = true
+
+[zftl_sub_speaker]:rupor
+zftl_tag            = true
+
+[zftl_sub_barrel]:bochka_close_1
+zftl_tag            = true
+
+[zftl_sub_crate_metal]:box_metall_01
+zftl_tag            = true
+
+[zftl_sub_crate_wood]:box_wood_01
+zftl_tag            = true
+
+[zftl_sub_crate_large]:box_wood_02
+zftl_tag            = true
+
+[zftl_sub_fence]:wood_fence_1
+zftl_tag            = true
+
+[zftl_sub_table]:med_stolik_01
+zftl_tag            = true
+
+[zftl_sub_scanner]:jup_b209_ph_scanner
+zftl_tag            = true
+
+[zftl_sub_lamp]:table_lamp_01
+zftl_tag            = true
+
+; --- Visible 3D Resource Node Props ---
+[zftl_node_prop_salvage]:box_wood_02
+zftl_tag            = true
+zftl_node_type      = salvage
+
+[zftl_node_prop_food]:box_wood_01
+zftl_tag            = true
+zftl_node_type      = hunting_ground
+
+[zftl_node_prop_artifact]:jup_b209_ph_scanner
+zftl_tag            = true
+zftl_node_type      = anomaly_field

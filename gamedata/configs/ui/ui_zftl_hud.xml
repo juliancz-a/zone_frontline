@@ -1,9 +1,15 @@
 <w>
 	<!-- Hidden offscreen-scrollbar ScrollView to natively capture mouse wheel zoom -->
-	<wheel_catcher x="0" y="0" width="1048" height="768" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="0" scroll_profile="default"/>
-	<wheel_spacer x="0" y="0" width="1024" height="1600"/>
+	<wheel_catcher x="0" y="0" width="1048" height="768" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="1" scroll_profile="default"/>
+	<wheel_spacer x="0" y="0" width="1024" height="3200"/>
 
-	<!-- 2D World-Projected Unit Badge Templates (pooled in zftl_ui.script) -->
+	<!-- 2D World-Projected Unit Badge & Occluded Silhouette Templates (pooled in zftl_ui.script) -->
+	<unit_occl_head x="0" y="0" width="6" height="6" stretch="1">
+		<texture r="85" g="235" b="255" a="235">ui_inGame2_white_rect</texture>
+	</unit_occl_head>
+	<unit_occl_body x="0" y="0" width="10" height="14" stretch="1">
+		<texture r="85" g="235" b="255" a="210">ui_inGame2_white_rect</texture>
+	</unit_occl_body>
 	<unit_hp_bg x="0" y="0" width="24" height="5" stretch="1">
 		<texture r="12" g="14" b="12" a="195">ui_inGame2_white_rect</texture>
 	</unit_hp_bg>
@@ -22,7 +28,7 @@
 		<text r="255" g="95" b="80" font="letterica18" align="c" vert_align="c">-0</text>
 	</dmg_popup>
 
-	<!-- Pooled 2D World-Projected Zone Capture Banners & Building Labels -->
+	<!-- Pooled 2D World-Projected Zone Banners, Building Labels, Resource Nodes & Build Sockets -->
 	<zone_banner_bg x="0" y="0" width="110" height="22" stretch="1">
 		<texture r="14" g="18" b="16" a="190">ui_inGame2_white_rect</texture>
 	</zone_banner_bg>
@@ -32,10 +38,25 @@
 	<zone_banner_txt x="0" y="0" width="110" height="16" stretch="1">
 		<text r="230" g="230" b="220" font="letterica16" align="c" vert_align="c">ZONE</text>
 	</zone_banner_txt>
-	<bldg_marker_txt x="0" y="0" width="96" height="16" stretch="1">
+	<bldg_marker_bg x="0" y="0" width="92" height="18" stretch="1">
+		<texture r="14" g="20" b="16" a="180">ui_inGame2_white_rect</texture>
+	</bldg_marker_bg>
+	<bldg_marker_txt x="0" y="0" width="92" height="18" stretch="1">
 		<text r="195" g="225" b="175" font="letterica16" align="c" vert_align="c">HQ 100%</text>
 	</bldg_marker_txt>
-	<place_ghost_txt x="0" y="0" width="160" height="20" stretch="1">
+	<node_marker_bg x="0" y="0" width="84" height="18" stretch="1">
+		<texture r="18" g="18" b="16" a="195">ui_inGame2_white_rect</texture>
+	</node_marker_bg>
+	<node_marker_txt x="0" y="0" width="84" height="18" stretch="1">
+		<text r="245" g="195" b="75" font="letterica16" align="c" vert_align="c">[SUP] 600</text>
+	</node_marker_txt>
+	<socket_marker_bg x="0" y="0" width="110" height="22" stretch="1">
+		<texture r="35" g="145" b="65" a="215">ui_inGame2_white_rect</texture>
+	</socket_marker_bg>
+	<socket_marker_txt x="0" y="0" width="110" height="22" stretch="1">
+		<text r="245" g="255" b="240" font="letterica16" align="c" vert_align="c">[BUILD HERE]</text>
+	</socket_marker_txt>
+	<place_ghost_txt x="0" y="0" width="210" height="22" stretch="1">
 		<text r="120" g="255" b="140" font="letterica16" align="c" vert_align="c">[BUILD]</text>
 	</place_ghost_txt>
 
@@ -64,115 +85,50 @@
 		<texture r="245" g="195" b="65" a="235">ui_inGame2_white_rect</texture>
 	</ping_v>
 
-	<!-- Top Tactical Status Bar -->
-	<top_bar x="12" y="8" width="1000" height="36" stretch="1">
-		<bg x="0" y="0" width="1000" height="36" stretch="1">
-			<texture r="20" g="24" b="22" a="205">ui_icons_PDA_tooltips</texture>
+	<!-- Clean Top Tactical Resource & Command Bar (no CAM/POS/Skirmish/Zone clutter) -->
+	<top_bar x="12" y="8" width="1000" height="34" stretch="1">
+		<bg x="0" y="0" width="1000" height="34" stretch="1">
+			<texture r="18" g="22" b="20" a="210">ui_icons_PDA_tooltips</texture>
 		</bg>
 
-		<title x="12" y="6" width="175" height="24" stretch="1">
+		<title x="10" y="5" width="150" height="24" stretch="1">
 			<text r="225" g="185" b="95" font="letterica18" align="l" vert_align="c">ZONE FRONTLINE</text>
 		</title>
 
-		<cam_info x="195" y="6" width="290" height="24" stretch="1">
-			<text r="195" g="205" b="195" font="letterica16" align="l" vert_align="c">CAM: --</text>
-		</cam_info>
+		<txt_res x="166" y="5" width="490" height="24" stretch="1">
+			<text r="230" g="220" b="160" font="letterica16" align="l" vert_align="c">RUB: 0 | SUP: 0 | FOOD: 0 | ART: 0 | POP: 0/0</text>
+		</txt_res>
 
-		<hover_info x="492" y="6" width="248" height="24" stretch="1">
-			<text r="145" g="215" b="165" font="letterica16" align="l" vert_align="c">CURSOR: --</text>
-		</hover_info>
-
-		<btn_skirmish x="746" y="5" width="80" height="26" stretch="1">
-			<text r="150" g="230" b="160" font="letterica16" align="c" vert_align="c">Skirmish</text>
+		<btn_idle x="662" y="4" width="76" height="26" stretch="1">
+			<text r="245" g="210" b="110" font="letterica16" align="c" vert_align="c">Idle: 0</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_skirmish>
+		</btn_idle>
 
-		<btn_reset x="832" y="5" width="76" height="26" stretch="1">
-			<text r="210" g="210" b="210" font="letterica16" align="c" vert_align="c">Reset</text>
+		<btn_hq x="744" y="4" width="60" height="26" stretch="1">
+			<text r="150" g="235" b="165" font="letterica16" align="c" vert_align="c">HQ</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_hq>
+
+		<btn_diplo x="810" y="4" width="66" height="26" stretch="1">
+			<text r="235" g="175" b="150" font="letterica16" align="c" vert_align="c">Diplo</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_diplo>
+
+		<btn_reset x="882" y="4" width="48" height="26" stretch="1">
+			<text r="205" g="210" b="205" font="letterica16" align="c" vert_align="c">Cam</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_reset>
 
-		<btn_exit x="914" y="5" width="78" height="26" stretch="1">
-			<text r="235" g="140" b="120" font="letterica16" align="c" vert_align="c">Exit [F8]</text>
+		<btn_exit x="936" y="4" width="56" height="26" stretch="1">
+			<text r="235" g="150" b="130" font="letterica16" align="c" vert_align="c">Menu</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_exit>
 	</top_bar>
 
-	<!-- Economy & Worker Status Strip -->
-	<res_bar x="12" y="46" width="1000" height="26" stretch="1">
-		<bg x="0" y="0" width="1000" height="26" stretch="1">
-			<texture r="18" g="22" b="20" a="200">ui_icons_PDA_tooltips</texture>
-		</bg>
-		<txt_res x="10" y="3" width="490" height="20" stretch="1">
-			<text r="225" g="215" b="155" font="letterica16" align="l" vert_align="c">RUB: 0 | SUP: 0 | FOOD: 0 | ART: 0 | POP: 0/0</text>
-		</txt_res>
-		<btn_idle x="506" y="2" width="72" height="22" stretch="1">
-			<text r="245" g="210" b="110" font="letterica16" align="c" vert_align="c">Idle: 0</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_idle>
-		<btn_recruit x="582" y="2" width="74" height="22" stretch="1">
-			<text r="150" g="230" b="160" font="letterica16" align="c" vert_align="c">Recruit</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_recruit>
-		<btn_build x="660" y="2" width="64" height="22" stretch="1">
-			<text r="235" g="195" b="115" font="letterica16" align="c" vert_align="c">Build</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_build>
-		<btn_tech x="728" y="2" width="58" height="22" stretch="1">
-			<text r="175" g="195" b="245" font="letterica16" align="c" vert_align="c">Tech</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_tech>
-		<btn_market x="790" y="2" width="66" height="22" stretch="1">
-			<text r="145" g="205" b="235" font="letterica16" align="c" vert_align="c">Market</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_market>
-		<btn_diplo x="860" y="2" width="64" height="22" stretch="1">
-			<text r="235" g="170" b="155" font="letterica16" align="c" vert_align="c">Diplo</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_diplo>
-		<btn_campaign x="928" y="2" width="64" height="22" stretch="1">
-			<text r="215" g="225" b="145" font="letterica16" align="c" vert_align="c">Zone</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_campaign>
-	</res_bar>
-
-	<!-- Zone Campaign & Hybrid FPS-RTS Drawer -->
-	<campaign_panel x="532" y="76" width="480" height="332" stretch="1">
-		<bg x="0" y="0" width="480" height="332" stretch="1">
-			<texture r="18" g="22" b="20" a="230">ui_icons_PDA_tooltips</texture>
-		</bg>
-		<header x="10" y="6" width="360" height="20" stretch="1">
-			<text r="215" g="225" b="145" font="letterica16" align="l" vert_align="c">ZONE CAMPAIGN &amp; COMMAND MODE</text>
-		</header>
-		<btn_close x="436" y="4" width="36" height="22" stretch="1">
-			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_close>
-		<btn_start_camp x="12" y="32" width="144" height="24" stretch="1">
-			<text r="145" g="235" b="160" font="letterica16" align="c" vert_align="c">Start Campaign</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_start_camp>
-		<btn_hybrid x="164" y="32" width="150" height="24" stretch="1">
-			<text r="155" g="210" b="240" font="letterica16" align="c" vert_align="c">Mode: Commander</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_hybrid>
-		<btn_follow x="322" y="32" width="146" height="24" stretch="1">
-			<text r="235" g="205" b="120" font="letterica16" align="c" vert_align="c">Follow Sel: OFF</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_follow>
-		<lvl_btn x="0" y="0" width="456" height="25" stretch="1">
-			<text r="215" g="220" b="215" font="letterica16" align="l" vert_align="c">--</text>
-			<texture>ui_button_ordinary</texture>
-		</lvl_btn>
-		<log_txt x="12" y="274" width="456" height="50" stretch="1">
-			<text r="185" g="205" b="185" font="letterica16" align="l" vert_align="t" complex_mode="1">Zone Status: Click a level to dispatch selected squad</text>
-		</log_txt>
-	</campaign_panel>
-
 	<!-- Faction Diplomacy Drawer -->
-	<diplo_panel x="562" y="76" width="450" height="252" stretch="1">
+	<diplo_panel x="562" y="48" width="450" height="252" stretch="1">
 		<bg x="0" y="0" width="450" height="252" stretch="1">
-			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+			<texture r="18" g="22" b="20" a="228">ui_icons_PDA_tooltips</texture>
 		</bg>
 		<header x="10" y="6" width="320" height="20" stretch="1">
 			<text r="235" g="170" b="155" font="letterica16" align="l" vert_align="c">FACTION DIPLOMACY</text>
@@ -205,20 +161,20 @@
 		</btn_vis>
 	</diplo_panel>
 
-	<!-- Construction & Defenses Drawer -->
-	<build_panel x="12" y="76" width="420" height="316" stretch="1">
+	<!-- Worker Construction & Field Defenses Drawer (opened from Worker UI / hotkey B) -->
+	<build_panel x="12" y="330" width="420" height="316" stretch="1">
 		<bg x="0" y="0" width="420" height="316" stretch="1">
-			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+			<texture r="18" g="22" b="20" a="230">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<header x="10" y="6" width="320" height="20" stretch="1">
-			<text r="235" g="195" b="115" font="letterica16" align="l" vert_align="c">CONSTRUCTION &amp; DEFENSES</text>
+		<header x="10" y="6" width="340" height="20" stretch="1">
+			<text r="235" g="195" b="115" font="letterica16" align="l" vert_align="c">WORKER CONSTRUCTION &amp; DEFENSES</text>
 		</header>
 		<btn_close x="376" y="4" width="36" height="22" stretch="1">
 			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_close>
 		<status x="10" y="288" width="400" height="22" stretch="1">
-			<text r="180" g="220" b="180" font="letterica16" align="l" vert_align="c">Select socket building or field defense</text>
+			<text r="180" g="220" b="180" font="letterica16" align="l" vert_align="c">Pick structure, then click a highlighted socket or terrain</text>
 		</status>
 		<item_btn x="0" y="0" width="396" height="25" stretch="1">
 			<text r="215" g="220" b="215" font="letterica16" align="l" vert_align="c">--</text>
@@ -226,13 +182,13 @@
 		</item_btn>
 	</build_panel>
 
-	<!-- Tech Research & Rank Drawer -->
-	<tech_panel x="12" y="76" width="400" height="250" stretch="1">
+	<!-- Tech Research Drawer (opened from HQ / Workshop / Barracks) -->
+	<tech_panel x="12" y="396" width="400" height="250" stretch="1">
 		<bg x="0" y="0" width="400" height="250" stretch="1">
-			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+			<texture r="18" g="22" b="20" a="230">ui_icons_PDA_tooltips</texture>
 		</bg>
 		<header x="10" y="6" width="300" height="20" stretch="1">
-			<text r="175" g="195" b="245" font="letterica16" align="l" vert_align="c">TECH &amp; UNIT RANKS</text>
+			<text r="175" g="195" b="245" font="letterica16" align="l" vert_align="c">TECH &amp; UPGRADES</text>
 		</header>
 		<btn_close x="356" y="4" width="36" height="22" stretch="1">
 			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
@@ -247,13 +203,13 @@
 		</item_btn>
 	</tech_panel>
 
-	<!-- Recruitment & Production Queue Drawer -->
-	<recruit_panel x="12" y="76" width="380" height="288" stretch="1">
+	<!-- Building-Contextual Recruitment Drawer (opened from HQ or Barracks) -->
+	<recruit_panel x="12" y="358" width="380" height="288" stretch="1">
 		<bg x="0" y="0" width="380" height="288" stretch="1">
-			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+			<texture r="18" g="22" b="20" a="230">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<header x="10" y="6" width="290" height="20" stretch="1">
-			<text r="225" g="195" b="105" font="letterica16" align="l" vert_align="c">RECRUITMENT &amp; PRODUCTION</text>
+		<header x="10" y="6" width="300" height="20" stretch="1">
+			<text r="225" g="195" b="105" font="letterica16" align="l" vert_align="c">BUILDING PRODUCTION</text>
 		</header>
 		<btn_close x="336" y="4" width="36" height="22" stretch="1">
 			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
@@ -268,13 +224,13 @@
 		</item_btn>
 	</recruit_panel>
 
-	<!-- Trader Market Drawer -->
-	<market_panel x="632" y="76" width="380" height="224" stretch="1">
+	<!-- Market / Trader Exchange Drawer (opened from Market building) -->
+	<market_panel x="12" y="422" width="380" height="224" stretch="1">
 		<bg x="0" y="0" width="380" height="224" stretch="1">
-			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+			<texture r="18" g="22" b="20" a="230">ui_icons_PDA_tooltips</texture>
 		</bg>
 		<header x="10" y="6" width="290" height="20" stretch="1">
-			<text r="145" g="205" b="235" font="letterica16" align="l" vert_align="c">TRADER EXCHANGE</text>
+			<text r="145" g="205" b="235" font="letterica16" align="l" vert_align="c">MARKET EXCHANGE</text>
 		</header>
 		<btn_close x="336" y="4" width="36" height="22" stretch="1">
 			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
@@ -289,14 +245,17 @@
 		</item_btn>
 	</market_panel>
 
-	<!-- AoE2-Style Bottom Selection Panel (auto-shown when units selected) -->
+	<!-- AoE2-Style Bottom Selection / Building Inspector Panel -->
 	<sel_panel x="12" y="654" width="712" height="68" stretch="1">
 		<bg x="0" y="0" width="712" height="68" stretch="1">
-			<texture r="20" g="24" b="22" a="210">ui_icons_PDA_tooltips</texture>
+			<texture r="20" g="24" b="22" a="215">ui_icons_PDA_tooltips</texture>
 		</bg>
 		<summary x="10" y="4" width="692" height="18" stretch="1">
 			<text r="220" g="195" b="115" font="letterica16" align="l" vert_align="c">SELECTED: 0</text>
 		</summary>
+		<bldg_detail x="10" y="26" width="692" height="36" stretch="1">
+			<text r="195" g="215" b="195" font="letterica16" align="l" vert_align="c" complex_mode="1">--</text>
+		</bldg_detail>
 		<!-- Template elements for unit cards inside sel_panel -->
 		<card_btn x="0" y="0" width="66" height="38" stretch="1">
 			<texture>ui_button_ordinary</texture>
@@ -315,76 +274,95 @@
 		</card_hp_fill>
 	</sel_panel>
 
-	<!-- Interactive Tactical Minimap (above cmd_card) -->
-	<minimap_panel x="856" y="492" width="156" height="156" stretch="1">
-		<bg x="0" y="0" width="156" height="156" stretch="1">
-			<texture r="14" g="18" b="16" a="220">ui_icons_PDA_tooltips</texture>
+	<!-- AoE2-Style Faction Scoreboard (directly above minimap) -->
+	<score_panel x="856" y="394" width="156" height="84" stretch="1">
+		<bg x="0" y="0" width="156" height="84" stretch="1">
+			<texture r="14" g="18" b="16" a="215">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<border x="6" y="18" width="144" height="132" stretch="1">
-			<texture r="32" g="42" b="36" a="210">ui_inGame2_white_rect</texture>
-		</border>
 		<hdr x="6" y="2" width="144" height="15" stretch="1">
-			<text r="205" g="190" b="125" font="letterica16" align="c" vert_align="c">TACTICAL MAP</text>
+			<text r="220" g="195" b="115" font="letterica16" align="c" vert_align="c">SCOREBOARD</text>
+		</hdr>
+		<row_txt x="0" y="0" width="144" height="15" stretch="1">
+			<text r="220" g="220" b="220" font="letterica16" align="l" vert_align="c">--</text>
+		</row_txt>
+	</score_panel>
+
+	<!-- Interactive Tactical Minimap with Cordon Map Texture & AoE2 Camera Box -->
+	<minimap_panel x="856" y="482" width="156" height="168" stretch="1">
+		<bg x="0" y="0" width="156" height="168" stretch="1">
+			<texture r="14" g="18" b="16" a="225">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<mm_map x="8" y="18" width="140" height="144" stretch="1">
+			<texture>map\map_escape</texture>
+		</mm_map>
+		<hdr x="6" y="2" width="144" height="15" stretch="1">
+			<text r="205" g="190" b="125" font="letterica16" align="c" vert_align="c">CORDON MAP</text>
 		</hdr>
 		<fog_cell x="0" y="0" width="9" height="9" stretch="1">
-			<texture r="8" g="10" b="10" a="185">ui_inGame2_white_rect</texture>
+			<texture r="6" g="8" b="8" a="235">ui_inGame2_white_rect</texture>
 		</fog_cell>
-		<mm_zone x="0" y="0" width="8" height="8" stretch="1">
-			<texture r="180" g="180" b="180" a="220">ui_inGame2_white_rect</texture>
+		<mm_node x="0" y="0" width="4" height="4" stretch="1">
+			<texture r="245" g="190" b="65" a="240">ui_inGame2_white_rect</texture>
+		</mm_node>
+		<mm_zone x="0" y="0" width="7" height="7" stretch="1">
+			<texture r="180" g="180" b="180" a="225">ui_inGame2_white_rect</texture>
 		</mm_zone>
 		<mm_bldg x="0" y="0" width="5" height="5" stretch="1">
-			<texture r="145" g="220" b="240" a="235">ui_inGame2_white_rect</texture>
+			<texture r="145" g="220" b="240" a="240">ui_inGame2_white_rect</texture>
 		</mm_bldg>
 		<mm_unit x="0" y="0" width="3" height="3" stretch="1">
 			<texture r="95" g="245" b="130" a="245">ui_inGame2_white_rect</texture>
 		</mm_unit>
 		<mm_alert x="0" y="0" width="7" height="7" stretch="1">
-			<texture r="255" g="190" b="55" a="240">ui_inGame2_white_rect</texture>
+			<texture r="255" g="190" b="55" a="245">ui_inGame2_white_rect</texture>
 		</mm_alert>
-		<mm_cam_h x="0" y="0" width="10" height="1" stretch="1">
-			<texture r="245" g="235" b="140" a="235">ui_inGame2_white_rect</texture>
-		</mm_cam_h>
-		<mm_cam_v x="0" y="0" width="1" height="10" stretch="1">
-			<texture r="245" g="235" b="140" a="235">ui_inGame2_white_rect</texture>
-		</mm_cam_v>
+		<!-- 4-edge AoE2 Camera Viewport Box -->
+		<mm_cam_top x="0" y="0" width="14" height="1" stretch="1">
+			<texture r="250" g="245" b="170" a="245">ui_inGame2_white_rect</texture>
+		</mm_cam_top>
+		<mm_cam_bot x="0" y="0" width="14" height="1" stretch="1">
+			<texture r="250" g="245" b="170" a="245">ui_inGame2_white_rect</texture>
+		</mm_cam_bot>
+		<mm_cam_left x="0" y="0" width="1" height="10" stretch="1">
+			<texture r="250" g="245" b="170" a="245">ui_inGame2_white_rect</texture>
+		</mm_cam_left>
+		<mm_cam_right x="0" y="0" width="1" height="10" stretch="1">
+			<texture r="250" g="245" b="170" a="245">ui_inGame2_white_rect</texture>
+		</mm_cam_right>
 	</minimap_panel>
 
-	<!-- Streamlined Command Card (AoE2: RMB handles Move/Attack directly) -->
+	<!-- Adaptive Context Command Card (Units / Workers / Buildings) -->
 	<cmd_card x="734" y="654" width="278" height="68" stretch="1">
 		<bg x="0" y="0" width="278" height="68" stretch="1">
-			<texture r="20" g="24" b="22" a="210">ui_icons_PDA_tooltips</texture>
+			<texture r="20" g="24" b="22" a="215">ui_icons_PDA_tooltips</texture>
 		</bg>
 		<header x="10" y="2" width="258" height="18" stretch="1">
-			<text r="215" g="185" b="110" font="letterica16" align="l" vert_align="c">COMMANDS  [Selected: 0]</text>
+			<text r="215" g="185" b="110" font="letterica16" align="l" vert_align="c">COMMANDS</text>
 		</header>
-		<btn_attack x="8" y="22" width="62" height="20" stretch="1">
-			<text r="240" g="155" b="120" font="letterica16" align="c" vert_align="c">Atk [Z]</text>
+		<btn_1 x="8" y="22" width="84" height="20" stretch="1">
+			<text r="230" g="225" b="195" font="letterica16" align="c" vert_align="c">--</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_attack>
-		<btn_hold x="75" y="22" width="62" height="20" stretch="1">
-			<text r="185" g="210" b="235" font="letterica16" align="c" vert_align="c">Hold [H]</text>
+		</btn_1>
+		<btn_2 x="97" y="22" width="84" height="20" stretch="1">
+			<text r="230" g="225" b="195" font="letterica16" align="c" vert_align="c">--</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_hold>
-		<btn_patrol x="142" y="22" width="62" height="20" stretch="1">
-			<text r="175" g="225" b="195" font="letterica16" align="c" vert_align="c">Pat [P]</text>
+		</btn_2>
+		<btn_3 x="186" y="22" width="85" height="20" stretch="1">
+			<text r="230" g="225" b="195" font="letterica16" align="c" vert_align="c">--</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_patrol>
-		<btn_retreat x="209" y="22" width="62" height="20" stretch="1">
-			<text r="240" g="200" b="120" font="letterica16" align="c" vert_align="c">Ret [R]</text>
+		</btn_3>
+		<btn_4 x="8" y="44" width="84" height="20" stretch="1">
+			<text r="210" g="215" b="230" font="letterica16" align="c" vert_align="c">--</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_retreat>
-		<btn_stance x="8" y="44" width="84" height="20" stretch="1">
-			<text r="210" g="215" b="230" font="letterica16" align="c" vert_align="c">Stance: AGG</text>
+		</btn_4>
+		<btn_5 x="97" y="44" width="84" height="20" stretch="1">
+			<text r="210" g="215" b="230" font="letterica16" align="c" vert_align="c">--</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_stance>
-		<btn_spawn_ally x="97" y="44" width="84" height="20" stretch="1">
-			<text r="140" g="230" b="155" font="letterica16" align="c" vert_align="c">+Squad</text>
+		</btn_5>
+		<btn_6 x="186" y="44" width="85" height="20" stretch="1">
+			<text r="210" g="215" b="230" font="letterica16" align="c" vert_align="c">--</text>
 			<texture>ui_button_ordinary</texture>
-		</btn_spawn_ally>
-		<btn_spawn_enemy x="186" y="44" width="85" height="20" stretch="1">
-			<text r="240" g="120" b="115" font="letterica16" align="c" vert_align="c">+Enemy</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_spawn_enemy>
+		</btn_6>
 	</cmd_card>
 
 	<!-- Bottom Controls Strip -->

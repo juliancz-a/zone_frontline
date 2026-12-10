@@ -17,10 +17,11 @@ local time_global = time_global
 local PICK_RADIUS_UI_SQR = 24.0 * 24.0
 local DOUBLE_TAP_MS      = 400
 
-local selected_map  = {} -- { [npc_id] = true }
-local control_groups = {} -- { [1..9] = { id1, id2, ... } }
-local last_group_slot = 0
-local last_group_tg   = 0
+local selected_map          = {} -- { [npc_id] = true }
+local selected_building_uid = nil
+local control_groups        = {} -- { [1..9] = { id1, id2, ... } }
+local last_group_slot       = 0
+local last_group_tg         = 0
 
 -- ---------------------------------------------------------------------------
 -- Internal Helpers
@@ -40,6 +41,12 @@ end
 
 local function notify_changed(prev_ids)
     local cur_ids = collect_ids(selected_map)
+    if #cur_ids > 0 then
+        selected_building_uid = nil
+    end
+    if zftl_ui and zftl_ui.set_selected_building then
+        zftl_ui.set_selected_building(selected_building_uid)
+    end
     if zftl_ui and zftl_ui.set_selected_count then
         zftl_ui.set_selected_count(#cur_ids)
     end
@@ -48,6 +55,47 @@ local function notify_changed(prev_ids)
     elseif prev_ids and #prev_ids > 0 then
         zftl_events.emit("zftl_on_unit_deselected", prev_ids)
     end
+end
+
+function get_selected_building()
+    if not selected_building_uid then return nil end
+    local b = (zftl_building and zftl_building.get_building)
+        and zftl_building.get_building(selected_building_uid)
+        or nil
+    if not b or (b.hp or 0) <= 0 then
+        selected_building_uid = nil
+        return nil
+    end
+    return b
+end
+
+function get_selected_building_uid()
+    local b = get_selected_building()
+    return b and b.uid or nil
+end
+
+function clear_building_selection()
+    if selected_building_uid then
+        selected_building_uid = nil
+        if zftl_ui and zftl_ui.set_selected_building then
+            zftl_ui.set_selected_building(nil)
+        end
+    end
+end
+
+function select_building(uid)
+    local b = (uid and zftl_building and zftl_building.get_building)
+        and zftl_building.get_building(uid)
+        or nil
+    if not b or (b.hp or 0) <= 0 then
+        clear_building_selection()
+        return false
+    end
+    local prev = collect_ids(selected_map)
+    selected_map = {}
+    selected_building_uid = b.uid
+    notify_changed(prev)
+    return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -77,6 +125,7 @@ end
 function clear()
     local prev = collect_ids(selected_map)
     selected_map = {}
+    selected_building_uid = nil
     notify_changed(prev)
 end
 
@@ -164,8 +213,18 @@ function select_at_cursor(ui_x, ui_y, hit, mods)
     local prev = collect_ids(selected_map)
 
     if not target_id then
+        -- 3. Check if player clicked an owned Building (Town Center, Barracks, Market, etc.)
+        if zftl_building and zftl_building.find_building_near_cursor then
+            local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+            local b = zftl_building.find_building_near_cursor(ui_x, ui_y, hit and hit.obj or nil, p_fac)
+            if b then
+                select_building(b.uid)
+                return
+            end
+        end
         if not mods.shift then
             selected_map = {}
+            selected_building_uid = nil
             notify_changed(prev)
         end
         return

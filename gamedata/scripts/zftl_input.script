@@ -111,20 +111,43 @@ function on_key_event(dik, is_pressed, is_over_hud)
         local cx, cy = get_cursor_xy()
         if is_pressed then
             if not is_over_hud then
-                -- If free-placement building preview is active, confirm placement on LMB press
+                -- If building placement preview is active (Tier A socket OR Tier B defense), confirm on LMB press
                 local pstate = zftl_building and zftl_building.get_placement_state and
                     zftl_building.get_placement_state()
                 if pstate and pstate.active then
-                    local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
-                    if hit and hit.hit and zftl_building.confirm_free_placement then
-                        local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or
-                            "stalker"
-                        local wpos = hit.snapped_pos or hit.pos
-                        local ok = zftl_building.confirm_free_placement(p_fac, wpos)
-                        if ok then
-                            trigger_ping(wpos, "move")
-                            if not get_modifiers().shift and zftl_building.cancel_free_placement then
+                    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or
+                        "stalker"
+                    local placed_handle = nil
+                    local ping_pos = nil
+
+                    if pstate.mode == "socket" and zftl_building.find_socket_near_cursor and zftl_building.confirm_socket_placement then
+                        local sock = zftl_building.find_socket_near_cursor(cx, cy, p_fac, pstate.bldg_type)
+                        if sock then
+                            placed_handle = zftl_building.confirm_socket_placement(p_fac, sock.id)
+                            ping_pos = sock.pos
+                        end
+                    else
+                        local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
+                        if hit and hit.hit and zftl_building.confirm_free_placement then
+                            local wpos = hit.snapped_pos or hit.pos
+                            placed_handle = zftl_building.confirm_free_placement(p_fac, wpos)
+                            ping_pos = wpos
+                            if placed_handle and not get_modifiers().shift and zftl_building.cancel_free_placement then
                                 zftl_building.cancel_free_placement()
+                            end
+                        end
+                    end
+
+                    if placed_handle then
+                        if ping_pos then trigger_ping(ping_pos, "move") end
+                        -- Auto-dispatch selected Workers to construct the newly placed building!
+                        if zftl_selection and zftl_workers and zftl_workers.assign_build then
+                            local sel = zftl_selection.get_selected_ids() or {}
+                            for i = 1, #sel do
+                                local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(sel[i]) or nil
+                                if h and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role) then
+                                    zftl_workers.assign_build(sel[i], placed_handle.uid)
+                                end
                             end
                         end
                     end
@@ -241,6 +264,10 @@ function on_key_event(dik, is_pressed, is_over_hud)
         elseif dik == DIK_keys.DIK_Z then
             -- Z arms Attack-Move (keeps A free for WASD panning!)
             set_armed_command(armed_command == "attack_move" and nil or "attack_move")
+        elseif dik == DIK_keys.DIK_B then
+            if zftl_ui and zftl_ui.toggle_worker_build then
+                zftl_ui.toggle_worker_build()
+            end
         elseif dik >= DIK_keys.DIK_1 and dik <= DIK_keys.DIK_9 then
             local slot = (dik - DIK_keys.DIK_1) + 1
             if zftl_selection then
@@ -327,7 +354,7 @@ function on_fast_tick()
     if pstate and pstate.active and zftl_building.update_placement_preview then
         local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
         local wpos = hovered_hit and hovered_hit.hit and (hovered_hit.snapped_pos or hovered_hit.pos) or nil
-        zftl_building.update_placement_preview(wpos, p_fac)
+        zftl_building.update_placement_preview(wpos, p_fac, cx, cy)
     end
 end
 

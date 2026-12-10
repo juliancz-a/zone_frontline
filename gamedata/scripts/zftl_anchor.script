@@ -47,9 +47,38 @@ local saved = {
     was_invuln      = false,
 }
 
-local target_switch_distance = 400.0
-local follow_deadzone_sqr    = 144.0
-local snap_to_navmesh        = true
+local target_switch_distance = 750.0
+local follow_deadzone_sqr    = 280.0 * 280.0
+local snap_to_navmesh        = false
+local safe_anchor_pos        = nil
+
+-- Common engine/script PP effector IDs (radiation, hit, psy, blood, blackout)
+local CLEAR_PP_IDS = { 1000, 1001, 1002, 1003, 1004, 1005, 1999, 2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 3000, 3001, 3002, 3003, 3004, 3005 }
+
+local function clear_actor_visual_effects()
+    if not active or strategy ~= STRATEGY_INVISIBLE then return end
+    if db.actor then
+        pcall(function()
+            db.actor.health     = 1.0
+            db.actor.power      = 1.0
+            db.actor.radiation  = 0.0
+            db.actor.bleeding   = 0.0
+            db.actor.psy_health = 1.0
+            if db.actor.change_radiation then
+                local r = db.actor.radiation or 0
+                if r > 0 then db.actor:change_radiation(-r) end
+            end
+            if db.actor.change_bleeding then
+                db.actor:change_bleeding(1.0)
+            end
+        end)
+    end
+    if level and level.remove_pp_effector then
+        for i = 1, #CLEAR_PP_IDS do
+            pcall(level.remove_pp_effector, CLEAR_PP_IDS[i])
+        end
+    end
+end
 
 -- ---------------------------------------------------------------------------
 -- Apply / Guard A-Life switch_distance
@@ -110,7 +139,7 @@ function set_strategy(new_strategy)
 end
 
 -- ---------------------------------------------------------------------------
--- Enemy Eval Override (Stalkers & Mutants ignore Invisible Commander Anchor)
+-- Enemy Eval, Hit & Anomaly Suppression (Invisible Commander Anchor)
 -- ---------------------------------------------------------------------------
 local function on_enemy_eval(obj, enemy, flags)
     if not active then return end
@@ -118,6 +147,25 @@ local function on_enemy_eval(obj, enemy, flags)
     if enemy and enemy:id() == AC_ID then
         flags.override = true
         flags.result   = false
+    end
+end
+
+local function actor_on_before_hit(s_hit, bone_id, flags)
+    if not active then return end
+    if strategy ~= STRATEGY_INVISIBLE then return end
+    if s_hit then
+        s_hit.power = 0
+    end
+    if flags then
+        flags.ret_value = false
+    end
+end
+
+local function actor_on_feeling_anomaly(obj, flags)
+    if not active then return end
+    if strategy ~= STRATEGY_INVISIBLE then return end
+    if flags then
+        flags.ret_value = false
     end
 end
 
@@ -264,15 +312,16 @@ function enter()
     if active then return end
     if not db.actor then return end
 
-    target_switch_distance = zftl_config.get_number("zftl_anchor", "rts_switch_distance", 400.0)
-    local dz = zftl_config.get_number("zftl_anchor", "follow_deadzone", 12.0)
+    target_switch_distance = zftl_config.get_number("zftl_anchor", "rts_switch_distance", 750.0)
+    local dz = zftl_config.get_number("zftl_anchor", "follow_deadzone", 280.0)
     follow_deadzone_sqr = dz * dz
-    snap_to_navmesh = zftl_config.get_bool("zftl_anchor", "snap_to_navmesh", true)
+    snap_to_navmesh = zftl_config.get_bool("zftl_anchor", "snap_to_navmesh", false)
 
     -- Reset and snapshot A-Life switch_distance
     saved.actor_pos       = nil
     saved.switch_distance = nil
     saved.was_invuln      = false
+    safe_anchor_pos       = nil
 
     local sim = alife()
     if sim and sim.switch_distance then
@@ -290,6 +339,7 @@ function enter()
 
     if strategy == STRATEGY_INVISIBLE then
         saved.actor_pos = vector():set(db.actor:position())
+        safe_anchor_pos = vector():set(saved.actor_pos.x, saved.actor_pos.y, saved.actor_pos.z)
         pcall(function()
             db.actor:set_invisible(true)
         end)
@@ -301,6 +351,7 @@ function enter()
 
     apply_switch_distance()
     active = true
+    clear_actor_visual_effects()
     zftl_events.debug_log("anchor", "Anchor active (strategy=%s, saved switch_dist=%s, rts_min=%.0f).",
         strategy, tostring(saved.switch_distance), target_switch_distance)
 end
@@ -356,8 +407,38 @@ function on_fast_tick()
     update_follow()
 
     if strategy ~= STRATEGY_INVISIBLE then return end
-    if not (zftl_camera and zftl_camera.get_focus_pos) then return end
 
+    -- Keep actor meters clean and suppress any stray anomaly/radiation overlays
+    pcall(function()
+        if db.actor.radiation and db.actor.radiation > 0.001 then
+            db.actor.radiation = 0.0
+        end
+        if db.actor.bleeding and db.actor.bleeding > 0.001 then
+            db.actor.bleeding = 0.0
+        end
+        if db.actor.health and db.actor.health < 0.99 then
+            db.actor.health = 1.0
+        end
+        if db.actor.psy_health and db.actor.psy_health < 0.99 then
+            db.actor.psy_health = 1.0
+        end
+    end)
+
+    -- With switch_distance >= 750m, keep db.actor parked safely at safe_anchor_pos
+    -- instead of dragging them across ground anomalies/radiation fields.
+    if safe_anchor_pos and not snap_to_navmesh then
+        local apos = db.actor:position()
+        local dx = safe_anchor_pos.x - apos.x
+        local dz = safe_anchor_pos.z - apos.z
+        if (dx * dx + dz * dz) > 25.0 then
+            pcall(function()
+                db.actor:set_actor_position(safe_anchor_pos)
+            end)
+        end
+        return
+    end
+
+    if not (zftl_camera and zftl_camera.get_focus_pos) then return end
     local focus = zftl_camera.get_focus_pos()
     if not focus then return end
 
@@ -368,7 +449,6 @@ function on_fast_tick()
         return
     end
 
-    -- Reposition actor near camera focus so viewed battlefield stays online
     local dest = nil
     if snap_to_navmesh and zftl_raycast and zftl_raycast.find_nearest_lvid then
         local _, vpos = zftl_raycast.find_nearest_lvid(focus, 14.0)
@@ -389,15 +469,8 @@ function on_slow_tick()
     -- Guard against vanilla xr_patch.script resetting switch_distance
     apply_switch_distance()
 
-    -- Keep basic survival meters topped off while in invisible commander mode
-    if strategy == STRATEGY_INVISIBLE and db.actor then
-        pcall(function()
-            db.actor.health    = 1.0
-            db.actor.power     = 1.0
-            db.actor.radiation = 0.0
-            db.actor.bleeding  = 0.0
-        end)
-    end
+    -- Keep basic survival meters topped off & clear any stray PP effectors
+    clear_actor_visual_effects()
 end
 
 function get_saved_origin()
@@ -409,4 +482,6 @@ end
 
 function on_game_start()
     RegisterScriptCallback("on_enemy_eval", on_enemy_eval)
+    RegisterScriptCallback("actor_on_before_hit", actor_on_before_hit)
+    RegisterScriptCallback("actor_on_feeling_anomaly", actor_on_feeling_anomaly)
 end

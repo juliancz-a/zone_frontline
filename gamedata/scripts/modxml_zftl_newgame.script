@@ -1,0 +1,61 @@
+--[[
+    Zone Frontline — DXML New Game Screen Patch (modxml_zftl_newgame.script)
+
+    Loaded at Main Menu boot by Modded Exes `dxml_core.script`:
+      1. Non-destructively injects the "Zone Frontline (RTS)" mode checkbox into
+         `ui_mm_faction_select[_16].xml` in the open top-right slot above Campfire mode.
+      2. Registers `main_menu_on_init` so `zftl_newgame.patch_new_game_ui()` hooks
+         `ui_mm_faction_select.UINewGame` BEFORE the player opens New Game.
+--]]
+
+local XML_SNIPPET_16 = [[
+    <cap_check_zftl_rts x="543" y="30" width="160" height="20" stretch="1">
+        <text r="235" g="195" b="95" font="letterica16" align="l" vert_align="c">st_cap_check_zftl_rts</text>
+    </cap_check_zftl_rts>
+    <check_zftl_rts x="511" y="29" width="28" height="23" stretch="1">
+        <texture>ui_inGame2_checkbox</texture>
+    </check_zftl_rts>
+]]
+
+local XML_SNIPPET_43 = [[
+    <cap_check_zftl_rts x="679" y="30" width="180" height="20" stretch="1">
+        <text r="235" g="195" b="95" font="letterica16" align="l" vert_align="c">st_cap_check_zftl_rts</text>
+    </cap_check_zftl_rts>
+    <check_zftl_rts x="639" y="29" width="35" height="23" stretch="1">
+        <texture>ui_inGame2_checkbox</texture>
+    </check_zftl_rts>
+]]
+
+local function ensure_newgame_hook()
+    if zftl_newgame and zftl_newgame.patch_new_game_ui then
+        zftl_newgame.patch_new_game_ui()
+    end
+end
+
+function on_xml_read()
+    -- Hook UINewGame as soon as the Main Menu opens (before user clicks New Game)
+    if RegisterScriptCallback then
+        RegisterScriptCallback("main_menu_on_init", ensure_newgame_hook)
+    end
+    ensure_newgame_hook()
+
+    RegisterScriptCallback("on_xml_read", function(xml_file_name, xml_obj)
+        local snippet = nil
+        if xml_file_name == [[ui\ui_mm_faction_select_16.xml]] then
+            snippet = XML_SNIPPET_16
+        elseif xml_file_name == [[ui\ui_mm_faction_select.xml]] then
+            snippet = XML_SNIPPET_43
+        else
+            return
+        end
+
+        ensure_newgame_hook()
+
+        pcall(function()
+            local res = xml_obj:query("main_dialog > options")
+            if res and res[1] then
+                xml_obj:insertFromXMLString(snippet, res[1])
+            end
+        end)
+    end)
+end

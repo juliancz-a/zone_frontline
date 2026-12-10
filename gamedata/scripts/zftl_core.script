@@ -71,6 +71,100 @@ function is_skirmish_active()
     return match_state.active == true and not match_state.ended
 end
 
+function is_rts_save()
+    if alife_storage_manager and alife_storage_manager.get_state then
+        local st = alife_storage_manager.get_state()
+        if type(st) == "table" and st.enable_zftl_rts then
+            return true
+        end
+    end
+    return match_state.active == true
+end
+
+-- ---------------------------------------------------------------------------
+-- Vanilla A-Life Purge (Full Purge for Accurate RTS Population)
+-- ---------------------------------------------------------------------------
+function purge_vanilla_alife(target_level)
+    local sim = alife()
+    if not sim then return 0 end
+
+    local cur_lvl = target_level or (level and level.name and tostring(level.name())) or "l01_escape"
+    local gg = game_graph and game_graph() or nil
+    local actor_se = sim:actor()
+    local cur_lid = (gg and actor_se) and gg:vertex(actor_se.m_game_vertex_id):level_id() or nil
+
+    local released = 0
+
+    -- 1. Remove vanilla SIMBOARD squads on this level (skipping ZFTL-managed squads)
+    if SIMBOARD and type(SIMBOARD.squads) == "table" then
+        local to_remove = {}
+        for sq_id, _ in pairs(SIMBOARD.squads) do
+            local se_sq = sim:object(sq_id)
+            if se_sq then
+                local on_lvl = false
+                if cur_lid and gg and se_sq.m_game_vertex_id then
+                    local ok_v, vtx = pcall(function() return gg:vertex(se_sq.m_game_vertex_id) end)
+                    if ok_v and vtx and vtx:level_id() == cur_lid then
+                        on_lvl = true
+                    end
+                end
+                if on_lvl then
+                    local is_zftl_sq = false
+                    if zftl_units and zftl_units.get_handle then
+                        for k in se_sq:squad_members() do
+                            if zftl_units.get_handle(k.id) then
+                                is_zftl_sq = true
+                                break
+                            end
+                        end
+                    end
+                    if not is_zftl_sq then
+                        to_remove[#to_remove + 1] = se_sq
+                    end
+                end
+            end
+        end
+        for i = 1, #to_remove do
+            local se_sq = to_remove[i]
+            pcall(function()
+                if SIMBOARD.remove_squad then
+                    SIMBOARD:remove_squad(se_sq)
+                else
+                    alife_release(se_sq)
+                end
+            end)
+            released = released + 1
+        end
+    end
+
+    -- 2. Release any remaining non-squad vanilla stalkers / monsters on this level
+    if cur_lid and gg then
+        local npc_to_release = {}
+        for id = 1, 65534 do
+            local se = sim:object(id)
+            if se and se.id ~= 0 and se.m_game_vertex_id then
+                local clsid_val = se:clsid()
+                if (IsStalker and IsStalker(nil, clsid_val)) or (IsMonster and IsMonster(nil, clsid_val)) then
+                    local ok_v, vtx = pcall(function() return gg:vertex(se.m_game_vertex_id) end)
+                    if ok_v and vtx and vtx:level_id() == cur_lid then
+                        local is_zftl = (zftl_units and zftl_units.get_handle and zftl_units.get_handle(id) ~= nil)
+                        if not is_zftl then
+                            npc_to_release[#npc_to_release + 1] = se
+                        end
+                    end
+                end
+            end
+        end
+        for i = 1, #npc_to_release do
+            pcall(alife_release, npc_to_release[i])
+            released = released + 1
+        end
+    end
+
+    zftl_events.log("core", "Purged %d vanilla A-Life squads/NPCs on '%s' for RTS mode.", released, cur_lvl)
+    return released
+end
+
 -- ---------------------------------------------------------------------------
 -- Vanilla Survival & Storyline Suppression (Chained & Symmetric)
 -- ---------------------------------------------------------------------------
@@ -217,12 +311,8 @@ function set_mode(target_mode)
 end
 
 function start_campaign(player_fac)
-    if not (zftl_campaign and zftl_campaign.start_campaign) then return false end
-    local ok = zftl_campaign.start_campaign(player_fac)
-    if ok then
-        enter_rts("campaign")
-    end
-    return ok
+    zftl_events.log("core", "Campaign mode is disabled for Alpha. Starting Skirmish on Cordon instead.")
+    return false
 end
 
 -- ---------------------------------------------------------------------------
@@ -297,17 +387,19 @@ function start_skirmish(cfg)
         zftl_registry.load_all(false)
     end
 
-    -- Suppress vanilla storyline & warfare clutter cleanly
+    -- Suppress vanilla storyline & warfare clutter cleanly and mark save as RTS
     if alife_storage_manager and alife_storage_manager.get_state then
         local st = alife_storage_manager.get_state()
         if type(st) == "table" then
             st.story_mode_disabled = true
+            st.enable_zftl_rts     = true
         end
     end
 
     local lvl = tostring(level.name() or "l01_escape")
     local map_cfg = zftl_registry and zftl_registry.get_map_config and zftl_registry.get_map_config(lvl) or nil
-    local p_fac = cfg.player_faction or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    -- Alpha locks player faction to Loners (stalker) unless explicitly overridden via console
+    local p_fac = cfg.player_faction or "stalker"
 
     local ai_facs = cfg.ai_factions
     if not ai_facs then
@@ -333,6 +425,9 @@ function start_skirmish(cfg)
     if zftl_ai_scheme and zftl_ai_scheme.clear_all_orders then
         zftl_ai_scheme.clear_all_orders()
     end
+
+    -- Full purge of vanilla Cordon A-Life squads/NPCs so RTS population & combat are clean
+    purge_vanilla_alife(lvl)
 
     match_state = {
         active             = true,
@@ -378,6 +473,13 @@ function start_skirmish(cfg)
 
     if zftl_units and zftl_units.refresh_tracked_units then
         zftl_units.refresh_tracked_units()
+    end
+    -- Stamp initial Fog of War and discover starting-radius resource nodes on frame 1
+    if zftl_fog and zftl_fog.on_medium_tick then
+        zftl_fog.on_medium_tick(0.5)
+    end
+    if zftl_workers and zftl_workers.on_medium_tick then
+        zftl_workers.on_medium_tick(0.5)
     end
 
     zftl_events.emit("zftl_on_match_start", {
@@ -533,6 +635,12 @@ end
 local function on_save_state(m_data)
     if type(m_data) ~= "table" then return end
 
+    -- Keep normal vanilla Anomaly saves 100% untouched when RTS mode is off
+    if (not is_active()) and (not is_rts_save()) then
+        m_data.zftl_state = nil
+        return
+    end
+
     local st = {
         version     = 2,
         was_active  = is_active(),
@@ -571,6 +679,13 @@ local function apply_pending_restore()
     local st = pending_restore
     pending_restore = nil
 
+    -- Never restore or spawn ZFTL props/units on a non-RTS vanilla save
+    local is_rts_snapshot = (st.was_active == true)
+        or (type(st.match_state) == "table" and st.match_state.active == true)
+    if not is_rts_snapshot then
+        return
+    end
+
     mode_name = st.mode_name or "skirmish"
     if type(st.match_state) == "table" then
         match_state = st.match_state
@@ -602,17 +717,10 @@ end
 -- ---------------------------------------------------------------------------
 -- Engine Callbacks
 -- ---------------------------------------------------------------------------
-local function on_key_press(key)
-    local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
-    if key == toggle_dik then
-        if not is_active() then
-            -- Only enter when no other blocking UI dialog is open
-            if game and game.top_input_receiver and game.top_input_receiver() then
-                return
-            end
-            toggle_rts()
-        else
-            exit_rts()
+local function on_try_respawn(smart, flags)
+    if is_active() or is_rts_save() then
+        if type(flags) == "table" then
+            flags.disabled = true
         end
     end
 end
@@ -620,8 +728,6 @@ end
 local function on_console_execute(cmd, arg1)
     if cmd == "zftl_skirmish" then
         start_skirmish({ player_faction = arg1 })
-    elseif cmd == "zftl_campaign" then
-        start_campaign(arg1)
     elseif cmd == "zftl_hybrid" then
         if is_active() then
             set_mode(mode_name == "hybrid" and "skirmish" or "hybrid")
@@ -634,25 +740,47 @@ local function on_console_execute(cmd, arg1)
 end
 
 local function actor_on_first_update()
+    local cur_lvl = level and level.name and tostring(level.name()) or ""
+    -- Never boot RTS on Anomaly's transient character-creation fake_start level
+    if cur_lvl == "" or cur_lvl == "fake_start" then
+        return
+    end
+
     if not initialized then
         initialized = true
         if zftl_registry and zftl_registry.load_all then
-            zftl_registry.load_all(false)
+            local ok_reg, err_reg = pcall(zftl_registry.load_all, false)
+            if not ok_reg then
+                zftl_events.log("core", "Registry load error: %s", tostring(err_reg))
+            end
         end
         zftl_events.emit("zftl_on_init", zftl_core)
 
+        -- Check New Game "Zone Frontline (RTS)" checkbox flag from character creation
+        local new_game_rts = false
+        if axr_main and axr_main.config and axr_main.config.r_value then
+            local flag = axr_main.config:r_value("character_creation", "new_game_zftl_rts", 1)
+            if flag == true then
+                new_game_rts = true
+                axr_main.config:w_value("character_creation", "new_game_zftl_rts", nil)
+                axr_main.config:save()
+            end
+        end
+
         if pending_restore then
             apply_pending_restore()
-        elseif zftl_campaign and zftl_campaign.is_campaign_active and zftl_campaign.is_campaign_active() then
-            if zftl_campaign.on_level_entered and level and level.name then
-                zftl_campaign.on_level_entered(tostring(level.name()))
+        elseif new_game_rts then
+            if alife_storage_manager and alife_storage_manager.get_state then
+                local st = alife_storage_manager.get_state()
+                if type(st) == "table" then
+                    st.enable_zftl_rts = true
+                end
             end
-        elseif zftl_config.get_bool("zftl_general", "skirmish_auto_start", false)
-               and not match_state.active
-               and tostring(level.name()) == "l01_escape" then
-            start_skirmish()
+            start_skirmish({ player_faction = "stalker" })
+        elseif is_rts_save() and not match_state.active then
+            start_skirmish({ player_faction = "stalker" })
         else
-            zftl_events.debug_log("core", "Initialized on level '%s'. Press F8 to toggle Zone Frontline RTS.", tostring(level.name()))
+            zftl_events.debug_log("core", "Normal Anomaly game on '%s' (RTS mode inactive).", cur_lvl)
         end
     end
 end
@@ -664,11 +792,6 @@ local function actor_on_update()
 end
 
 local function on_before_level_changing()
-    if zftl_campaign and zftl_campaign.is_campaign_active and zftl_campaign.is_campaign_active() then
-        if zftl_campaign.on_level_leaving and level and level.name then
-            zftl_campaign.on_level_leaving(tostring(level.name()))
-        end
-    end
     if is_active() then
         exit_rts()
     end
@@ -682,7 +805,7 @@ local function actor_on_net_destroy()
 end
 
 function on_game_start()
-    RegisterScriptCallback("on_key_press", on_key_press)
+    RegisterScriptCallback("on_try_respawn", on_try_respawn)
     RegisterScriptCallback("on_console_execute", on_console_execute)
     RegisterScriptCallback("save_state", on_save_state)
     RegisterScriptCallback("load_state", on_load_state)

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="windows-1251"?>
 <string_table>
+	<!-- New Game Mode Checkbox -->
+	<string id="st_cap_check_zftl_rts">
+		<text>Zone Frontline (RTS)</text>
+	</string>
+
 	<!-- MCM Tab & Section Headers -->
 	<string id="ui_mcm_menu_zftl">
 		<text>Zone Frontline (RTS)</text>
@@ -184,7 +189,7 @@
 		<text>Reset</text>
 	</string>
 	<string id="st_zftl_btn_exit">
-		<text>Exit [F8]</text>
+		<text>Menu [Esc]</text>
 	</string>
 	<string id="st_zftl_match_victory">
 		<text>VICTORY - ZONE SECURED</text>
@@ -238,7 +243,46 @@
 		<text>TACTICAL MAP</text>
 	</string>
 	<string id="st_zftl_bottom_hint">
-		<text>LMB/Drag: Select (+Alt Solo, +Shift Queue) | RMB: Move/Attack | Z: Atk-Move | P: Patrol | R: Retreat | H: Hold | X: Stop | Ctrl+1..9 | Wheel: Zoom | Q/E/MMB: Orbit</text>
+		<text>LMB: Select Units/Buildings | RMB: Move/Attack/Gather/Rally | B: Worker Build | Z: Atk-Move | H: Hold | Ctrl+1..9 | Wheel: Zoom | Q/E/MMB: Orbit | Esc: Menu</text>
+	</string>
+	<string id="st_zftl_node_rv_salvage">
+		<text>Village Salvage</text>
+	</string>
+	<string id="st_zftl_node_rv_hunting">
+		<text>Village Hunting</text>
+	</string>
+	<string id="st_zftl_node_underpass_salvage">
+		<text>Underpass Salvage</text>
+	</string>
+	<string id="st_zftl_node_abandoned_salvage">
+		<text>Abandoned Salvage</text>
+	</string>
+	<string id="st_zftl_node_anom_trash">
+		<text>Trash Anomaly</text>
+	</string>
+	<string id="st_zftl_node_anom_crusher">
+		<text>Crusher Anomaly</text>
+	</string>
+	<string id="st_zftl_node_anom_eater">
+		<text>Eater Anomaly</text>
+	</string>
+	<string id="st_zftl_unit_worker_general">
+		<text>Worker</text>
+	</string>
+	<string id="st_zftl_bldg_hq">
+		<text>Town Center (HQ)</text>
+	</string>
+	<string id="st_zftl_bldg_barracks">
+		<text>Barracks</text>
+	</string>
+	<string id="st_zftl_bldg_workshop">
+		<text>Workshop</text>
+	</string>
+	<string id="st_zftl_bldg_trader_post">
+		<text>Market</text>
+	</string>
+	<string id="st_zftl_bldg_watchtower">
+		<text>Watchtower</text>
 	</string>
 	<string id="st_zftl_btn_campaign">
 		<text>Zone</text>

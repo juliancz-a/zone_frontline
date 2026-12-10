@@ -50,14 +50,16 @@ local sockets_by_id                = {} -- { [socket_id] = SocketRecord }
 local buildings_by_uid             = {} -- { [uid] = BuildingHandle }
 local prop_to_uid                  = {} -- { [prop_id] = uid }
 
--- Transient Tier-B placement preview state (never persisted)
+-- Transient placement preview state (Tier A socket or Tier B defense; never persisted)
 local placement_state              = {
-    active    = false,
-    bldg_type = nil,
-    valid     = false,
-    reason    = nil,
-    pos       = nil,
-    lvid      = nil,
+    active            = false,
+    mode              = nil, -- "socket" | "defense"
+    bldg_type         = nil,
+    valid             = false,
+    reason            = nil,
+    pos               = nil,
+    lvid              = nil,
+    hovered_socket_id = nil,
 }
 
 -- ---------------------------------------------------------------------------
@@ -182,20 +184,32 @@ local function resolve_lvid_and_ground(pos)
     return (lvid and lvid < INVALID_LVID) and lvid or nil, final_pos, to_plain_pos(snapped)
 end
 
+local function spawn_single_prop(sec, spawn_vec, lvid, gvid)
+    if not (sec and ini_sys and ini_sys:section_exist(sec)) then
+        return nil
+    end
+    local ok, se_obj = pcall(alife_create, sec, spawn_vec, lvid, gvid)
+    if not ok or not se_obj then
+        zftl_events.debug_log("building", "alife_create failed for prop '%s': %s", tostring(sec), tostring(se_obj))
+        return nil
+    end
+    return se_obj.id
+end
+
 local function spawn_prop_object(tpl, pos, rally_lvid)
     if not (alife_create and db and db.actor) then
-        return nil
+        return nil, {}
     end
 
     local sec = resolve_prop_section(tpl)
     if not sec then
         zftl_events.log("building", "No valid prop section in ini_sys for building '%s'.",
             tostring(tpl and tpl.id))
-        return nil
+        return nil, {}
     end
 
     local spawn_vec = to_vector(pos)
-    if not spawn_vec then return nil end
+    if not spawn_vec then return nil, {} end
 
     local lvid = tonumber(rally_lvid)
     if not (lvid and lvid < INVALID_LVID) then
@@ -208,17 +222,55 @@ local function spawn_prop_object(tpl, pos, rally_lvid)
         lvid = db.actor:level_vertex_id()
     end
     if not (lvid and lvid < INVALID_LVID) then
-        return nil
+        return nil, {}
     end
 
     local gvid = db.actor:game_vertex_id()
-    local ok, se_obj = pcall(alife_create, sec, spawn_vec, lvid, gvid)
-    if not ok or not se_obj then
-        zftl_events.log("building", "alife_create failed for prop '%s': %s", tostring(sec), tostring(se_obj))
-        return nil
+    local prop_ids = {}
+    local main_id = spawn_single_prop(sec, spawn_vec, lvid, gvid)
+    if main_id then
+        prop_ids[#prop_ids + 1] = main_id
     end
 
-    return se_obj.id
+    -- Spawn multi-prop S.T.A.L.K.E.R. prefab sub-elements if defined
+    if tpl and type(tpl.extra_props) == "table" then
+        for i = 1, #tpl.extra_props do
+            local ep = tpl.extra_props[i]
+            if ep and ep.section then
+                local sx = spawn_vec.x + (ep.dx or 0.0)
+                local sz = spawn_vec.z + (ep.dz or 0.0)
+                local sy = spawn_vec.y + (ep.dy or 0.0)
+                -- Ground-snap floor-level sub-props (dy == 0) so slopes stay neat
+                if (ep.dy or 0.0) == 0.0 and zftl_raycast and zftl_raycast.get_ground_y then
+                    local gy, ok_gy = zftl_raycast.get_ground_y(sx, sz, spawn_vec.y)
+                    if ok_gy and gy then
+                        sy = gy
+                    end
+                end
+                local sub_vec = vector():set(sx, sy, sz)
+                local sub_id = spawn_single_prop(ep.section, sub_vec, lvid, gvid)
+                if sub_id then
+                    prop_ids[#prop_ids + 1] = sub_id
+                end
+            end
+        end
+    end
+
+    return main_id, prop_ids
+end
+
+local function release_building_props(b)
+    if not b then return end
+    if type(b.prop_ids) == "table" then
+        for i = 1, #b.prop_ids do
+            release_prop_object(b.prop_ids[i])
+        end
+        b.prop_ids = {}
+    end
+    if b.prop_id then
+        release_prop_object(b.prop_id)
+        b.prop_id = nil
+    end
 end
 
 local function release_prop_object(prop_id)
@@ -376,20 +428,20 @@ end
 -- Initialization
 -- ---------------------------------------------------------------------------
 function cancel_free_placement()
-    placement_state.active    = false
-    placement_state.bldg_type = nil
-    placement_state.valid     = false
-    placement_state.reason    = nil
-    placement_state.pos       = nil
-    placement_state.lvid      = nil
+    placement_state.active            = false
+    placement_state.mode              = nil
+    placement_state.bldg_type         = nil
+    placement_state.valid             = false
+    placement_state.reason            = nil
+    placement_state.pos               = nil
+    placement_state.lvid              = nil
+    placement_state.hovered_socket_id = nil
 end
 
 function init_level(level_name)
     -- Clean up any existing spawned props from prior session on this runtime
     for _, b in pairs(buildings_by_uid) do
-        if b.prop_id then
-            release_prop_object(b.prop_id)
-        end
+        release_building_props(b)
     end
 
     buildings_by_uid = {}
@@ -486,6 +538,7 @@ local function create_building_handle(params)
         rally_pos        = to_plain_pos(params.rally_pos or params.pos),
         rally_lvid       = tonumber(params.rally_lvid),
         prop_id          = tonumber(params.prop_id),
+        prop_ids         = type(params.prop_ids) == "table" and params.prop_ids or (params.prop_id and { tonumber(params.prop_id) } or {}),
         hp               = init_hp,
         max_hp           = max_hp,
         base_max_hp      = base_max_hp,
@@ -500,6 +553,12 @@ local function create_building_handle(params)
     buildings_by_uid[uid] = handle
     if handle.prop_id then
         prop_to_uid[handle.prop_id] = uid
+    end
+    for i = 1, #handle.prop_ids do
+        local pid = tonumber(handle.prop_ids[i])
+        if pid then
+            prop_to_uid[pid] = uid
+        end
     end
     return handle
 end
@@ -549,7 +608,7 @@ function place_starting_hq(faction_id, zone_id)
         fallback_prop    = "box_metall_01",
     }
 
-    local prop_id = spawn_prop_object(tpl, chosen_sock.pos, chosen_sock.rally_lvid)
+    local prop_id, prop_ids = spawn_prop_object(tpl, chosen_sock.pos, chosen_sock.rally_lvid)
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "socket",
@@ -561,6 +620,7 @@ function place_starting_hq(faction_id, zone_id)
         rally_pos  = chosen_sock.rally_pos,
         rally_lvid = chosen_sock.rally_lvid,
         prop_id    = prop_id,
+        prop_ids   = prop_ids,
         progress   = 100,
         completed  = true,
     })
@@ -610,7 +670,7 @@ function place_socket_building(faction_id, socket_id, bldg_type)
         end
     end
 
-    local prop_id = spawn_prop_object(tpl, sock.pos, sock.rally_lvid)
+    local prop_id, prop_ids = spawn_prop_object(tpl, sock.pos, sock.rally_lvid)
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "socket",
@@ -622,6 +682,7 @@ function place_socket_building(faction_id, socket_id, bldg_type)
         rally_pos  = sock.rally_pos,
         rally_lvid = sock.rally_lvid,
         prop_id    = prop_id,
+        prop_ids   = prop_ids,
         progress   = 10,
         completed  = false,
     })
@@ -658,6 +719,162 @@ function get_socket(socket_id)
     return socket_id and sockets_by_id[socket_id] or nil
 end
 
+function get_owned_sockets(faction_id)
+    ensure_level_initialized()
+    local out = {}
+    if not faction_id then return out end
+    for _, sock in pairs(sockets_by_id) do
+        if is_zone_owned_by(sock.zone_id, faction_id) then
+            out[#out + 1] = sock
+        end
+    end
+    return out
+end
+
+function start_socket_placement(bldg_type)
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bldg_type) or nil
+    if not tpl or tpl.tier ~= "socket" then
+        return false, "invalid_socket_building"
+    end
+    placement_state.active            = true
+    placement_state.mode              = "socket"
+    placement_state.bldg_type         = tpl.id
+    placement_state.valid             = false
+    placement_state.reason            = "select_socket"
+    placement_state.pos               = nil
+    placement_state.lvid              = nil
+    placement_state.hovered_socket_id = nil
+    return true
+end
+
+function find_socket_near_cursor(ui_x, ui_y, faction_id, bldg_type)
+    ensure_level_initialized()
+    if not (ui_x and ui_y and zftl_raycast and zftl_raycast.world_to_ui_many) then
+        return nil
+    end
+    local fac = faction_id or get_player_faction()
+    local bt  = bldg_type or placement_state.bldg_type
+    local candidates = {}
+    local positions  = {}
+    for _, sock in pairs(sockets_by_id) do
+        if sock.pos and sock.occupied_uid == nil and is_zone_owned_by(sock.zone_id, fac) then
+            if (not bt) or (sock.allowed_map and sock.allowed_map[bt]) then
+                candidates[#candidates + 1] = sock
+                positions[#positions + 1]   = vector():set(sock.pos.x, sock.pos.y + 1.5, sock.pos.z)
+            end
+        end
+    end
+    if #candidates == 0 then return nil end
+
+    local projected = zftl_raycast.world_to_ui_many(positions, false)
+    local best_sock = nil
+    local best_d2   = 44.0 * 44.0
+    for i = 1, #candidates do
+        local p = projected[i]
+        if p and p.z > 0.5 then
+            local dx = p.x - ui_x
+            local dy = p.y - ui_y
+            local d2 = dx * dx + dy * dy
+            if d2 < best_d2 then
+                best_d2   = d2
+                best_sock = candidates[i]
+            end
+        end
+    end
+    return best_sock
+end
+
+function confirm_socket_placement(faction_id, socket_id)
+    if not (placement_state.active and placement_state.mode == "socket" and placement_state.bldg_type) then
+        return nil, "not_in_socket_placement"
+    end
+    local fac = faction_id or get_player_faction()
+    local handle, err = place_socket_building(fac, socket_id, placement_state.bldg_type)
+    if handle then
+        cancel_free_placement()
+        return handle, nil
+    end
+    return nil, err
+end
+
+function find_building_near_cursor(ui_x, ui_y, hit_obj, faction_id)
+    ensure_level_initialized()
+    local fac = faction_id or get_player_faction()
+
+    -- 1. Direct 3D prop hit
+    if hit_obj and hit_obj.id then
+        local uid = prop_to_uid[hit_obj:id()]
+        local b = uid and buildings_by_uid[uid] or nil
+        if b and (not fac or b.faction_id == fac) and (b.hp or 0) > 0 then
+            return b
+        end
+    end
+
+    -- 2. 2D screen proximity to building center or banner
+    if not (ui_x and ui_y and zftl_raycast and zftl_raycast.world_to_ui_many) then
+        return nil
+    end
+    local list = {}
+    local pos_base = {}
+    local pos_top  = {}
+    for _, b in pairs(buildings_by_uid) do
+        if b and b.pos and (b.hp or 0) > 0 and (not fac or b.faction_id == fac) then
+            list[#list + 1]     = b
+            pos_base[#list]     = vector():set(b.pos.x, b.pos.y + 0.8, b.pos.z)
+            pos_top[#list]      = vector():set(b.pos.x, b.pos.y + 2.8, b.pos.z)
+        end
+    end
+    if #list == 0 then return nil end
+
+    local p1 = zftl_raycast.world_to_ui_many(pos_base, false)
+    local p2 = zftl_raycast.world_to_ui_many(pos_top, false)
+    local best_b  = nil
+    local best_d2 = 36.0 * 36.0
+    for i = 1, #list do
+        local a = p1[i]
+        if a and a.z > 0.5 then
+            local dx, dy = a.x - ui_x, a.y - ui_y
+            local d2 = dx * dx + dy * dy
+            if d2 < best_d2 then best_d2 = d2; best_b = list[i] end
+        end
+        local c = p2[i]
+        if c and c.z > 0.5 then
+            local dx, dy = c.x - ui_x, c.y - ui_y
+            local d2 = dx * dx + dy * dy
+            if d2 < best_d2 then best_d2 = d2; best_b = list[i] end
+        end
+    end
+    return best_b
+end
+
+function set_rally_point(uid, world_pos, lvid)
+    local b = uid and buildings_by_uid[uid] or nil
+    if not b or not world_pos then return false end
+    local r_lvid, r_pos, snapped = resolve_lvid_and_ground(world_pos)
+    b.rally_pos  = snapped or r_pos or to_plain_pos(world_pos)
+    b.rally_lvid = tonumber(lvid) or r_lvid or b.rally_lvid
+    zftl_events.debug_log("building", "Set rally point for '%s' (%s) to (%.1f, %.1f, %.1f).",
+        tostring(uid), tostring(b.bldg_type), b.rally_pos.x, b.rally_pos.y, b.rally_pos.z)
+    return true
+end
+
+function salvage_building(uid)
+    local b = uid and buildings_by_uid[uid] or nil
+    if not b then return false, "not_found" end
+    if b.bldg_type == "hq" then
+        return false, "cannot_salvage_hq"
+    end
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+    if tpl and zftl_economy and zftl_economy.add_resource then
+        local ref_r = math_floor((tonumber(tpl.cost_rubles) or 0) * 0.5)
+        local ref_s = math_floor((tonumber(tpl.cost_supplies) or 0) * 0.5)
+        if ref_r > 0 then zftl_economy.add_resource(b.faction_id, "rubles", ref_r, "salvage") end
+        if ref_s > 0 then zftl_economy.add_resource(b.faction_id, "supplies", ref_s, "salvage") end
+    end
+    damage_building(uid, (b.hp or 1) + 9999, AC_ID)
+    return true
+end
+
 -- ---------------------------------------------------------------------------
 -- Tier B — Free-Placement Field Defenses
 -- ---------------------------------------------------------------------------
@@ -666,12 +883,14 @@ function start_free_placement(bldg_type)
     if not tpl or tpl.tier ~= "defense" then
         return false, "invalid_defense_type"
     end
-    placement_state.active    = true
-    placement_state.bldg_type = tpl.id
-    placement_state.valid     = false
-    placement_state.reason    = "awaiting_cursor"
-    placement_state.pos       = nil
-    placement_state.lvid      = nil
+    placement_state.active            = true
+    placement_state.mode              = "defense"
+    placement_state.bldg_type         = tpl.id
+    placement_state.valid             = false
+    placement_state.reason            = "awaiting_cursor"
+    placement_state.pos               = nil
+    placement_state.lvid              = nil
+    placement_state.hovered_socket_id = nil
     return true
 end
 
@@ -781,11 +1000,20 @@ function validate_free_placement(faction_id, bldg_type, world_pos)
     return true, "ok", check_pos, lvid
 end
 
-function update_placement_preview(world_pos, faction_id)
+function update_placement_preview(world_pos, faction_id, ui_x, ui_y)
     if not placement_state.active then
         return placement_state
     end
-    local fac                   = faction_id or get_player_faction()
+    local fac = faction_id or get_player_faction()
+    if placement_state.mode == "socket" then
+        local sock = find_socket_near_cursor(ui_x, ui_y, fac, placement_state.bldg_type)
+        placement_state.hovered_socket_id = sock and sock.id or nil
+        placement_state.valid             = (sock ~= nil)
+        placement_state.reason            = sock and "click_socket" or "hover_green_socket"
+        placement_state.pos               = sock and sock.pos or nil
+        placement_state.lvid              = sock and sock.rally_lvid or nil
+        return placement_state
+    end
     local ok, reason, pos, lvid = validate_free_placement(fac, placement_state.bldg_type, world_pos)
     placement_state.valid       = ok == true
     placement_state.reason      = reason
@@ -821,7 +1049,7 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
         end
     end
 
-    local prop_id = spawn_prop_object(tpl, valid_pos, valid_lvid)
+    local prop_id, prop_ids = spawn_prop_object(tpl, valid_pos, valid_lvid)
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "defense",
@@ -833,6 +1061,7 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
         rally_pos  = valid_pos,
         rally_lvid = valid_lvid,
         prop_id    = prop_id,
+        prop_ids   = prop_ids,
         progress   = 25,
         completed  = false,
     })
@@ -946,9 +1175,7 @@ function damage_building(uid, amount, killer_id)
     b.hp = (b.hp or 0) - dmg
     if b.hp <= 0 then
         b.hp = 0
-        if b.prop_id then
-            release_prop_object(b.prop_id)
-        end
+        release_building_props(b)
         if b.socket_id and sockets_by_id[b.socket_id] then
             if sockets_by_id[b.socket_id].occupied_uid == uid then
                 sockets_by_id[b.socket_id].occupied_uid = nil
@@ -971,14 +1198,12 @@ local function collect_online_entities()
     if not (db and db.storage) then return entities end
     for id, st in pairs(db.storage) do
         local obj = st and st.object
-        if obj and id ~= AC_ID and obj:alive() then
-            if (IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj)) then
-                entities[#entities + 1] = {
-                    id  = id,
-                    obj = obj,
-                    pos = obj:position(),
-                }
-            end
+        if obj and id ~= AC_ID and ((IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj))) and obj:alive() then
+            entities[#entities + 1] = {
+                id  = id,
+                obj = obj,
+                pos = obj:position(),
+            }
         end
     end
     return entities
@@ -1205,6 +1430,7 @@ function save_state(st)
             rally_pos        = to_plain_pos(b.rally_pos),
             rally_lvid       = tonumber(b.rally_lvid),
             prop_id          = tonumber(b.prop_id),
+            prop_ids         = type(b.prop_ids) == "table" and b.prop_ids or nil,
             hp               = tonumber(b.hp) or 0,
             max_hp           = tonumber(b.max_hp) or 1,
             base_max_hp      = tonumber(b.base_max_hp) or tonumber(b.max_hp) or 1,
@@ -1259,6 +1485,7 @@ function load_state(st)
                     rally_pos        = to_plain_pos(b.rally_pos or b.pos),
                     rally_lvid       = tonumber(b.rally_lvid),
                     prop_id          = tonumber(b.prop_id),
+                    prop_ids         = type(b.prop_ids) == "table" and b.prop_ids or (b.prop_id and { tonumber(b.prop_id) } or {}),
                     hp               = tonumber(b.hp) or 1,
                     max_hp           = tonumber(b.max_hp) or 1,
                     base_max_hp      = tonumber(b.base_max_hp) or tonumber(b.max_hp) or 1,
@@ -1272,6 +1499,10 @@ function load_state(st)
                 buildings_by_uid[tostring(uid)] = handle
                 if handle.prop_id then
                     prop_to_uid[handle.prop_id] = handle.uid
+                end
+                for pi = 1, #handle.prop_ids do
+                    local pid = tonumber(handle.prop_ids[pi])
+                    if pid then prop_to_uid[pid] = handle.uid end
                 end
                 if handle.socket_id and sockets_by_id[handle.socket_id] then
                     sockets_by_id[handle.socket_id].occupied_uid = handle.uid
