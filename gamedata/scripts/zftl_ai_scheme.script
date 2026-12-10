@@ -433,27 +433,36 @@ function eva_zftl_order:evaluate()
     local ord = npc_orders[id]
     local stance = get_stance(id)
 
-    -- Idle stance enforcement when no explicit order exists
+    -- Idle stance enforcement when no explicit order exists:
+    -- Keep ALL idle friendly RTS units anchored in place so vanilla Anomaly
+    -- smart_terrain / house / campfire routines NEVER hijack them!
     if not ord then
-        if zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(npc) then
-            if stance == "defensive" then
-                local anchor = ensure_idle_anchor(npc, id)
-                if anchor then
-                    local be = npc:best_enemy()
-                    if be and be:alive() then
-                        local drifted = npc:position():distance_to_sqr(anchor.pos) > DEFENSIVE_LEASH_SQR
-                        if drifted and (not is_ready_to_shoot_target(npc, be))
-                            and npc:position():distance_to_sqr(be:position()) > DEFENSIVE_SCAN_SQR then
-                            return true
-                        end
-                        return false
-                    end
-                    return npc:position():distance_to_sqr(anchor.pos) > DEFENSIVE_LEASH_SQR
-                end
+        if zftl_core and zftl_core.is_active and zftl_core.is_active()
+            and zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(npc) then
+            local anchor = ensure_idle_anchor(npc, id)
+            if stance == "passive" then
+                return true
             elseif stance == "stand_ground" then
-                ensure_idle_anchor(npc, id)
                 local be = npc:best_enemy()
                 if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+                    return false
+                end
+                return true
+            elseif stance == "defensive" then
+                local be = npc:best_enemy()
+                if be and be:alive() then
+                    local drifted = anchor and (npc:position():distance_to_sqr(anchor.pos) > DEFENSIVE_LEASH_SQR)
+                    if drifted and (not is_ready_to_shoot_target(npc, be))
+                        and npc:position():distance_to_sqr(be:position()) > DEFENSIVE_SCAN_SQR then
+                        return true
+                    end
+                    return false
+                end
+                return true
+            else
+                -- Aggressive: fight any visible/nearby enemy, otherwise hold spawn/rally spot
+                local be = npc:best_enemy()
+                if be and be:alive() then
                     return false
                 end
                 return true

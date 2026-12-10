@@ -1,0 +1,13 @@
+#include "common.h"
+
+struct v2p_zftl_hidden
+{
+	float4 hpos : SV_Position;
+};
+
+float4 main(v2p_zftl_hidden I) : SV_Target
+{
+	discard;
+	return float4(0.0, 0.0, 0.0, 0.0);
+}
+

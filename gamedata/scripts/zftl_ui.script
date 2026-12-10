@@ -69,10 +69,6 @@ local CLR_DMG_ENEMY      = GetARGB(255, 255, 95, 80)
 local CLR_DMG_FRIENDLY   = GetARGB(255, 250, 195, 75)
 local CLR_FOG_UNEXP      = GetARGB(238, 6, 8, 8)
 local CLR_FOG_SHROUD     = GetARGB(120, 10, 14, 14)
-local CLR_WORLD_FOG_SHROUD = GetARGB(64, 24, 28, 30)   -- Soft AoE2 explored grey tint
-local CLR_WORLD_FOG_UNEXP  = GetARGB(128, 12, 15, 17)  -- Soft atmospheric grey unexplored mist
-local WORLD_FOG_COLS     = 12
-local WORLD_FOG_ROWS     = 8
 local CLR_MM_BLDG        = GetARGB(240, 135, 220, 245)
 local CLR_BLDG_SEL_BG    = GetARGB(225, 30, 78, 45)
 local CLR_BLDG_IDLE_BG   = GetARGB(175, 14, 20, 16)
@@ -277,28 +273,6 @@ function ZFTL_HudWnd:InitControls()
             pcall(function() self.wheel_catcher:ForceUpdate() end)
         end
         self:RecenterWheelCatcher()
-    end
-
-    -- Soft AoE2-Style Grey 3D World Fog of War Shroud Grid (drawn BEHIND markers & HUD!)
-    self.world_fog_cells = {}
-    local wf_w = 1024.0 / WORLD_FOG_COLS
-    local wf_h = 610.0 / WORLD_FOG_ROWS
-    for gy = 1, WORLD_FOG_ROWS do
-        for gx = 1, WORLD_FOG_COLS do
-            local cell = xml:InitStatic("world_fog_cell", self)
-            local cx = (gx - 1) * wf_w
-            local cy = 44.0 + (gy - 1) * wf_h
-            scratch_pos:set(cx, cy)
-            scratch_size:set(wf_w + 1.0, wf_h + 1.0)
-            cell:SetWndPos(scratch_pos)
-            cell:SetWndSize(scratch_size)
-            cell:Show(false)
-            self.world_fog_cells[#self.world_fog_cells + 1] = {
-                w  = cell,
-                ux = cx + wf_w * 0.5,
-                uy = cy + wf_h * 0.5,
-            }
-        end
     end
 
     -- Pre-allocated 2D Unit Marker & Floating Task Status Pool
@@ -569,11 +543,27 @@ function ZFTL_HudWnd:InitControls()
         self.score_rows[i] = r
     end
 
-    -- Interactive Tactical Minimap (Cordon Map Texture + 16x16 FoW + AoE2 Camera Box)
+    -- Interactive Tactical Minimap (True 1:2 Cordon Map Aspect + 16x16 FoW + AoE2 Camera Box)
     self.minimap_panel = xml:InitStatic("minimap_panel", self)
     xml:InitStatic("minimap_panel:bg", self.minimap_panel)
     self.mm_map = xml:InitStatic("minimap_panel:mm_map", self.minimap_panel)
     xml:InitTextWnd("minimap_panel:hdr", self.minimap_panel)
+
+    -- Sync MM_RECT & inner offsets directly from XML (works identically on 4:3 and 16:9!)
+    if self.minimap_panel and self.mm_map then
+        local pp = self.minimap_panel:GetWndPos()
+        local mp = self.mm_map:GetWndPos()
+        local mw = self.mm_map:GetWidth()
+        local mh = self.mm_map:GetHeight()
+        if pp and mp and mw and mw > 10 and mh and mh > 10 then
+            MM_INNER_X = mp.x
+            MM_INNER_Y = mp.y
+            MM_RECT.x  = pp.x + mp.x
+            MM_RECT.y  = pp.y + mp.y
+            MM_RECT.w  = mw
+            MM_RECT.h  = mh
+        end
+    end
 
     self.mm_fog_cells = {}
     local cw = MM_RECT.w / MM_FOG_GRID
@@ -2640,46 +2630,10 @@ function ZFTL_HudWnd:UpdateOcclusionBatch()
     end
 end
 
-function ZFTL_HudWnd:HideAllWorldFog()
-    if not self.world_fog_cells then return end
-    for i = 1, #self.world_fog_cells do
-        self.world_fog_cells[i].w:Show(false)
-    end
-end
-
-function ZFTL_HudWnd:UpdateWorldFog()
-    if not self.world_fog_cells then return end
-    local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
-    if not (fog_on and zftl_fog.world_to_cell and zftl_fog.get_cell_state and game and game.ui2world) then
-        self:HideAllWorldFog()
-        return
-    end
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local u2w_pos = vector2()
-    for i = 1, #self.world_fog_cells do
-        local c = self.world_fog_cells[i]
-        u2w_pos:set(c.ux, c.uy)
-        local ok, wpos, oid = pcall(game.ui2world, u2w_pos)
-        if ok and wpos and oid and oid > 0 and (wpos.x ~= 0 or wpos.z ~= 0) then
-            local cx, cz = zftl_fog.world_to_cell(wpos.x, wpos.z)
-            local st = zftl_fog.get_cell_state(p_fac, cx, cz)
-            if st == 0 then
-                c.w:SetTextureColor(CLR_WORLD_FOG_UNEXP)
-                c.w:Show(true)
-            elseif st == 1 then
-                c.w:SetTextureColor(CLR_WORLD_FOG_SHROUD)
-                c.w:Show(true)
-            else
-                c.w:Show(false)
-            end
-        else
-            c.w:Show(false)
-        end
-    end
-end
-
 function ZFTL_HudWnd:UpdateTelemetry()
-    self:UpdateWorldFog()
+    if zftl_fow_3d and zftl_fow_3d.on_fast_tick then
+        zftl_fow_3d.on_fast_tick()
+    end
     self:UpdateOcclusionBatch()
     self:UpdateMinimap()
     self:UpdateScoreboard()
@@ -2728,12 +2682,14 @@ function close()
     if zftl_rim and zftl_rim.clear_all then
         zftl_rim.clear_all()
     end
+    if zftl_fow_3d and zftl_fow_3d.disable then
+        zftl_fow_3d.disable()
+    end
     occluded_units = {}
     if GUI and GUI:IsShown() then
         dmg_entries = {}
         pre_hit_hp  = {}
         GUI:HideAllMarkers()
-        GUI:HideAllWorldFog()
         GUI:HideAllDamagePopups()
         GUI:HideAllZoneBanners()
         GUI:HideAllBldgMarkers()
@@ -2751,6 +2707,9 @@ function close()
 end
 
 function on_frame(dt)
+    if zftl_fow_3d and zftl_fow_3d.on_frame then
+        zftl_fow_3d.on_frame()
+    end
     if GUI and GUI:IsShown() then
         GUI:UpdateOverlays(dt)
         zftl_events.emit("zftl_on_ui_render", GUI)

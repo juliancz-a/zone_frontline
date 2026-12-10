@@ -3,11 +3,6 @@
 	<wheel_catcher x="0" y="0" width="1048" height="768" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="1" scroll_profile="default"/>
 	<wheel_spacer x="0" y="0" width="1024" height="3200"/>
 
-	<!-- Soft AoE2-Style Grey 3D World Fog of War Shroud Tile (pooled behind markers/HUD) -->
-	<world_fog_cell x="0" y="0" width="86" height="77" stretch="1">
-		<texture r="20" g="24" b="26" a="68">ui_inGame2_white_rect</texture>
-	</world_fog_cell>
-
 	<!-- 2D World-Projected Unit Badge & Task Label Templates (pooled in zftl_ui.script) -->
 	<unit_task_txt x="0" y="0" width="96" height="14" stretch="1">
 		<text r="250" g="215" b="110" font="letterica16" align="c" vert_align="c"></text>
@@ -277,7 +272,7 @@
 	</sel_panel>
 
 	<!-- AoE2-Style Faction Scoreboard (directly above minimap) -->
-	<score_panel x="856" y="394" width="156" height="84" stretch="1">
+	<score_panel x="856" y="324" width="156" height="84" stretch="1">
 		<bg x="0" y="0" width="156" height="84" stretch="1">
 			<texture r="14" g="18" b="16" a="215">ui_icons_PDA_tooltips</texture>
 		</bg>
@@ -289,15 +284,15 @@
 		</row_txt>
 	</score_panel>
 
-	<!-- Interactive Tactical Minimap with Cordon Map Texture & AoE2 Camera Box -->
-	<minimap_panel x="856" y="482" width="156" height="168" stretch="1">
-		<bg x="0" y="0" width="156" height="168" stretch="1">
+	<!-- Interactive Tactical Minimap (True 1:2 Cordon World Aspect Ratio) -->
+	<minimap_panel x="884" y="412" width="128" height="238" stretch="1">
+		<bg x="0" y="0" width="128" height="238" stretch="1">
 			<texture r="14" g="18" b="16" a="225">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<mm_map x="8" y="18" width="140" height="144" stretch="1">
+		<mm_map x="10" y="18" width="108" height="214" stretch="1">
 			<texture>map\map_escape</texture>
 		</mm_map>
-		<hdr x="6" y="2" width="144" height="15" stretch="1">
+		<hdr x="6" y="2" width="116" height="15" stretch="1">
 			<text r="205" g="190" b="125" font="letterica16" align="c" vert_align="c">CORDON MAP</text>
 		</hdr>
 		<fog_cell x="0" y="0" width="9" height="9" stretch="1">

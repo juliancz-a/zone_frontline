@@ -33,7 +33,7 @@ function on_mcm_load()
 
             { id = "div_anchor", type = "line" },
             { id = "hdr_anchor", type = "title", text = "ui_mcm_zftl_hdr_anchor", clr = { 255, 225, 185, 95 } },
-            { id = "rts_switch_distance",     type = "track", val = 2, min = 200,  max = 900,  step = 25,     def = 400 },
+            { id = "rts_switch_distance",     type = "track", val = 2, min = 400,  max = 1500, step = 50,     def = 1200 },
             { id = "follow_deadzone",         type = "track", val = 2, min = 4,    max = 40,   step = 2,      def = 12 },
 
             { id = "div_general", type = "line" },

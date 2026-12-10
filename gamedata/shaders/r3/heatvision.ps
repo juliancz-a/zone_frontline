@@ -1,0 +1,137 @@
+#include "common.h"
+
+// Modded Exes built-in fullscreen post-process pass (r__heatvision 1 / 0)
+// Bound by CBlender_heatvision:
+//   s_image    = $user$generic0 (lit 3D scene)
+//   s_position = $user$position (deferred view-space position/depth)
+// Zero vanilla or SSS shaders overwritten; never frustum-culled at any camera angle!
+
+uniform float4 shader_param_1;
+uniform float4 shader_param_2;
+uniform float4 shader_param_3;
+uniform float4 shader_param_4;
+uniform float4 shader_param_5;
+uniform float4 shader_param_6;
+uniform float4 shader_param_7;
+uniform float4 shader_param_8;
+
+float hash21(float2 p)
+{
+	p = frac(p * float2(127.1, 311.7));
+	p += dot(p, p + 34.53);
+	return frac(p.x * p.y);
+}
+
+float noise2d(float2 p)
+{
+	float2 i = floor(p);
+	float2 f = frac(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + float2(1.0, 0.0));
+	float c = hash21(i + float2(0.0, 1.0));
+	float d = hash21(i + float2(1.0, 1.0));
+	return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float mist_fbm(float2 world_xz, float t)
+{
+	float2 d1 = float2(t * 0.28, t * 0.16);
+	float2 d2 = float2(-t * 0.20, t * 0.22);
+	return noise2d((world_xz + d1) * 0.030) * 0.65
+	     + noise2d((world_xz + d2) * 0.070 + float2(11.4, 7.2)) * 0.35;
+}
+
+// Each shader_param_N encodes a camera-relative circle normalized by 500m:
+//   c.xy = (circle_xz - eye_xz) / 500.0
+//   c.z  = radius_m / 500.0
+//   c.w  = 0.0 -> Active Vision (also counts as Explored)
+//          1.0 -> Explored-Only Shroud memory
+void eval_circle(float2 rel_xz, float4 c, float curl_n, inout float vis, inout float exp_mask)
+{
+	float r = c.z * 500.0;
+	if (r <= 0.5)
+		return;
+	float2 center_rel = c.xy * 500.0;
+	float dist = length(rel_xz - center_rel) + (curl_n - 0.5) * 7.5;
+	float m_vis = smoothstep(r, r * 0.84, dist);
+	float m_exp = smoothstep(r + 2.0, r * 0.82, dist);
+	if (c.w < 0.5)
+	{
+		vis      = max(vis, m_vis);
+		exp_mask = max(exp_mask, m_exp);
+	}
+	else
+	{
+		exp_mask = max(exp_mask, m_exp);
+	}
+}
+
+float4 main(p_screen I) : SV_Target
+{
+	float4 scene = s_image.Sample(smp_rtlinear, I.tc0);
+
+#ifndef USE_MSAA
+	float4 P_raw = s_position.Load(int3(I.hpos.xy, 0));
+#else
+	float4 P_raw = s_position.Load(int3(I.hpos.xy, 0), 0);
+#endif
+
+	// Sky / distant horizon pixels (no terrain depth)
+	if (P_raw.z <= 0.05)
+	{
+		return float4(lerp(scene.rgb, float3(0.05, 0.06, 0.07), 0.78), 1.0);
+	}
+
+	// In X-Ray R3 G-Buffer ($user$position), P_raw.xy is the packed view-space NORMAL,
+	// while P_raw.z is exact linear view-space depth! Reconstruct true 3D P_view from
+	// screen UV I.tc0, depth P_raw.z, and projection matrix m_P:
+	float2 ndc    = float2(I.tc0.x * 2.0 - 1.0, 1.0 - I.tc0.y * 2.0);
+	float3 P_view = float3(
+		P_raw.z * ndc.x / m_P._11,
+		P_raw.z * ndc.y / m_P._22,
+		P_raw.z
+	);
+
+	// Exact, 100% camera-angle-independent 3D world-space offset (Pw - eye_position)
+	float3 rel_world = mul(P_view, (float3x3)m_V);
+	float3 Pw        = eye_position + rel_world;
+
+	float mist_n   = mist_fbm(Pw.xz, timers.x);
+	float vis      = 0.0;
+	float exp_mask = 0.0;
+
+	eval_circle(rel_world.xz, shader_param_1, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_2, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_3, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_4, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_5, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_6, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_7, mist_n, vis, exp_mask);
+	eval_circle(rel_world.xz, shader_param_8, mist_n, vis, exp_mask);
+
+	vis      = saturate(vis);
+	exp_mask = saturate(exp_mask);
+
+	// 1) Active Vision: 100% crystal-clear untouched S.T.A.L.K.E.R. scene!
+	if (vis > 0.995)
+	{
+		return float4(scene.rgb, 1.0);
+	}
+
+	// 2) Explored Shroud (AoE2 / CoH style): desaturated cool grey + darkened ~48%,
+	//    keeping terrain, roads, and buildings crisp and readable!
+	float  luma       = dot(scene.rgb, float3(0.299, 0.587, 0.114));
+	float3 shroud_rgb = lerp(scene.rgb, float3(luma, luma * 1.04, luma * 1.10), 0.65) * 0.52;
+
+	// 3) Unexplored Territory: deep dark atmospheric Zone shroud (~92% covered) with drifting mist
+	float3 mist_col   = lerp(float3(0.020, 0.026, 0.032), float3(0.075, 0.090, 0.102), mist_n);
+	float3 unexp_rgb  = lerp(scene.rgb * 0.12, mist_col, 0.88 + mist_n * 0.08);
+
+	// Blend Unexplored -> Explored Shroud -> Active Vision cleanly
+	float3 shrouded   = lerp(unexp_rgb, shroud_rgb, exp_mask);
+	float3 final_rgb  = lerp(shrouded, scene.rgb, vis);
+
+	return float4(final_rgb, 1.0);
+}
+

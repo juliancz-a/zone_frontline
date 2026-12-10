@@ -1,0 +1,394 @@
+--[[
+    Zone Frontline — Fullscreen DX11 3D Depth-Buffer Fog of War & Entity Culling (zftl_fow_3d.script)
+
+    1. Drives our true fullscreen DX11 post-process 3D Fog of War shader
+       (`gamedata/shaders/r3/heatvision.ps`, toggled cleanly via `r__heatvision 1` / `0`!):
+         - True fullscreen screen-space quad (`stub_screen_space.vs`), NEVER frustum-culled
+           at any camera angle or zoom height, ZERO vanilla or SSS shader overwrites!
+         - Reconstructs exact 3D world `(x, y, z)` from `$user$position` via `mul(P_raw.xyz, (float3x3)m_V)`.
+         - 3-state CoH / AoE2 visual separation:
+             * Active Vision: 100% clear scene
+             * Explored Shroud: cool desaturated grey (~52% brightness)
+             * Unexplored: deep dark atmospheric Zone shroud with drifting 3D mist
+    2. Hides enemy 3D unit models, weapons, mutants, and enemy building props outside
+       Fog of War via `models\zftl_hidden` and restores them cleanly on reveal/death/exit.
+--]]
+
+local level         = level
+local pairs         = pairs
+local pcall         = pcall
+local type          = type
+local tonumber      = tonumber
+local math_abs      = math.abs
+local math_max      = math.max
+local math_min      = math.min
+local math_sqrt     = math.sqrt
+local table_sort    = table.sort
+local string_format = string.format
+local vector        = vector
+
+local HIDDEN_SHADER = "models\\zftl_hidden"
+local FOW_TEX       = "act\\act_stalker_neutral_1"
+local MAX_SLOTS     = 8
+local MAX_VIS_SLOTS = 5
+local CLUSTER_R_SQR = 14.0 * 14.0
+local EXP_MERGE_SQR = 32.0 * 32.0
+local NORM_SCALE    = 500.0
+
+local pp_enabled     = false
+local logged_init    = false
+local last_slots     = {} -- { [1..8] = { x, z, r, w } }
+local last_clusters  = {} -- cached top-8 world vision/explored circles for 60 FPS smooth pan
+local explored_spots = {} -- persistent explored breadcrumb circles { { x, z, r }, ... }
+local hidden_objs    = {} -- { [obj_id] = { idx1, idx2, ... } }
+
+local function clamp_norm(v)
+    if v > 0.999 then return 0.999 end
+    if v < -0.999 then return -0.999 end
+    return v
+end
+
+local function set_shader_param(idx, nx, nz, nr, nw)
+    if not exec_console_cmd then return end
+    nx = clamp_norm(nx)
+    nz = clamp_norm(nz)
+    nr = clamp_norm(nr)
+    nw = nw or 0.0
+    local prev = last_slots[idx]
+    if prev
+        and math_abs((prev.x or 0) - nx) < 0.0006
+        and math_abs((prev.z or 0) - nz) < 0.0006
+        and math_abs((prev.r or 0) - nr) < 0.0006
+        and math_abs((prev.w or 0) - nw) < 0.05 then
+        return
+    end
+    last_slots[idx] = { x = nx, z = nz, r = nr, w = nw }
+    -- Exact CCC_Vector4 format: (%f,%f,%f,%f) with no spaces & values in [-1, 1]
+    exec_console_cmd(string_format("shader_param_%d (%.4f,%.4f,%.4f,%.1f)", idx, nx, nz, nr, nw))
+end
+
+local function reset_all_params()
+    if not exec_console_cmd then return end
+    for i = 1, MAX_SLOTS do
+        if last_slots[i] then
+            exec_console_cmd(string_format("shader_param_%d (0.0,0.0,0.0,0.0)", i))
+        end
+    end
+    last_slots = {}
+end
+
+local function set_pp_enabled(on)
+    if pp_enabled == on then return end
+    pp_enabled = on
+    if exec_console_cmd then
+        exec_console_cmd(on and "r__heatvision 1" or "r__heatvision 0")
+    end
+    if on and not logged_init then
+        logged_init = true
+        zftl_events.log("fow_3d", "Activated fullscreen DX11 3D depth-buffer Fog of War (r__heatvision 1 -> heatvision.ps).")
+    end
+end
+
+local function set_obj_fow_visible(obj_id, should_show)
+    if not (obj_id and level and level.object_by_id) then return end
+    local obj = level.object_by_id(obj_id)
+    if not (obj and obj.set_shader and obj.reset_shader) then
+        if should_show then hidden_objs[obj_id] = nil end
+        return
+    end
+    if should_show then
+        local ids = hidden_objs[obj_id]
+        if ids then
+            for i = 1, #ids do
+                pcall(function() obj:reset_shader(ids[i], false) end)
+            end
+            hidden_objs[obj_id] = nil
+        end
+    else
+        if not hidden_objs[obj_id] then
+            local ids = {}
+            if obj.get_default_shaders then
+                local ok_d, defs = pcall(function() return obj:get_default_shaders(false) end)
+                if not (ok_d and type(defs) == "table") then
+                    ok_d, defs = pcall(function() return obj:get_default_shaders() end)
+                end
+                if ok_d and type(defs) == "table" then
+                    for raw_idx, _ in pairs(defs) do
+                        local idx = tonumber(raw_idx)
+                        if idx ~= nil then
+                            if pcall(function() obj:set_shader(idx, HIDDEN_SHADER, FOW_TEX, false) end) then
+                                ids[#ids + 1] = idx
+                            end
+                        end
+                    end
+                end
+            end
+            if #ids == 0 then
+                if pcall(function() obj:set_shader(1, HIDDEN_SHADER, FOW_TEX, false) end) then
+                    ids[1] = 1
+                end
+            end
+            if #ids > 0 then
+                hidden_objs[obj_id] = ids
+            end
+        end
+    end
+end
+
+local function restore_all_hidden()
+    if level and level.object_by_id then
+        for obj_id, ids in pairs(hidden_objs) do
+            local obj = level.object_by_id(obj_id)
+            if obj and obj.reset_shader and type(ids) == "table" then
+                for i = 1, #ids do
+                    pcall(function() obj:reset_shader(ids[i], false) end)
+                end
+            end
+        end
+    end
+    hidden_objs = {}
+end
+
+local function set_stalker_weapons_fow_visible(npc_obj, should_show)
+    if not (npc_obj and IsStalker and IsStalker(npc_obj)) then return end
+    local act = npc_obj.active_item and npc_obj:active_item() or nil
+    if act then set_obj_fow_visible(act:id(), should_show) end
+    local bw = npc_obj.best_weapon and npc_obj:best_weapon() or nil
+    if bw and (not act or bw:id() ~= act:id()) then
+        set_obj_fow_visible(bw:id(), should_show)
+    end
+    if npc_obj.item_in_slot then
+        for _, slot in pairs({ 2, 3 }) do
+            local it = npc_obj:item_in_slot(slot)
+            if it then set_obj_fow_visible(it:id(), should_show) end
+        end
+    end
+end
+
+local function update_3d_entity_visibility(p_fac)
+    if not (zftl_fog and zftl_fog.is_entity_visible) then return end
+
+    -- 1. Hide/reveal hostile 3D unit, weapon & mutant models outside Fog of War
+    if zftl_units and zftl_units.get_tracked_units then
+        local units = zftl_units.get_tracked_units()
+        for i = 1, #units do
+            local u = units[i]
+            if u and u.id then
+                local obj = level.object_by_id(u.id)
+                if u.is_friendly then
+                    if hidden_objs[u.id] then
+                        set_obj_fow_visible(u.id, true)
+                    end
+                    if obj then set_stalker_weapons_fow_visible(obj, true) end
+                elseif u.is_hostile then
+                    local vis = zftl_fog.is_entity_visible(p_fac, u.id) == true
+                    set_obj_fow_visible(u.id, vis)
+                    if obj then set_stalker_weapons_fow_visible(obj, vis) end
+                end
+            end
+        end
+    end
+
+    -- 2. Hide/reveal enemy building 3D props outside Fog of War
+    if zftl_building and zftl_building.get_buildings and zftl_fog.is_pos_visible then
+        local bldgs = zftl_building.get_buildings()
+        for _, b in pairs(bldgs) do
+            if b and b.pos and (b.hp or 0) > 0 then
+                local vis = (b.faction_id == p_fac) or (zftl_fog.is_pos_visible(p_fac, b.pos) == true)
+                if type(b.prop_ids) == "table" then
+                    for i = 1, #b.prop_ids do
+                        set_obj_fow_visible(b.prop_ids[i], vis)
+                    end
+                elseif b.prop_id then
+                    set_obj_fow_visible(b.prop_id, vis)
+                end
+            end
+        end
+    end
+end
+
+local function upload_vision_clusters(cam_pos)
+    if not cam_pos then return end
+    for i = 1, MAX_SLOTS do
+        local c = last_clusters[i]
+        if c then
+            set_shader_param(i, (c.x - cam_pos.x) / NORM_SCALE, (c.z - cam_pos.z) / NORM_SCALE, c.r / NORM_SCALE, c.kind or 0.0)
+        else
+            set_shader_param(i, 0.0, 0.0, 0.0, 0.0)
+        end
+    end
+end
+
+function on_frame()
+    if not pp_enabled then return end
+    local cpos = (zftl_camera and zftl_camera.get_cam_pos and zftl_camera.get_cam_pos())
+        or (device and device().cam_pos)
+        or nil
+    if cpos then
+        upload_vision_clusters(cpos)
+    end
+end
+
+function disable()
+    set_pp_enabled(false)
+    reset_all_params()
+    restore_all_hidden()
+end
+
+-- Collect, cluster (14m), upload top 8 vision/explored circles & cull enemy 3D models in FoW
+function on_fast_tick()
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        if pp_enabled or next(hidden_objs) ~= nil then disable() end
+        return
+    end
+    local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
+    if not fog_on then
+        if pp_enabled or next(hidden_objs) ~= nil then disable() end
+        return
+    end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    update_3d_entity_visibility(p_fac)
+    set_pp_enabled(true)
+
+    local fp = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
+        or (db.actor and db.actor:position())
+        or vector():set(0, 0, 0)
+
+    local clusters = {}
+
+    local function record_explored(wx, wz, radius)
+        for i = 1, #explored_spots do
+            local e = explored_spots[i]
+            local dx = wx - e.x
+            local dz = wz - e.z
+            if (dx * dx + dz * dz) <= EXP_MERGE_SQR then
+                if radius > e.r then e.r = radius end
+                return
+            end
+        end
+        explored_spots[#explored_spots + 1] = { x = wx, z = wz, r = radius }
+    end
+
+    local function add_vision_source(wx, wz, radius)
+        if not (wx and wz and radius and radius > 1.0) then return end
+        record_explored(wx, wz, radius)
+        for i = 1, #clusters do
+            local c = clusters[i]
+            local dx = wx - c.x
+            local dz = wz - c.z
+            if (dx * dx + dz * dz) <= CLUSTER_R_SQR then
+                c.x = (c.x * c.w + wx) / (c.w + 1)
+                c.z = (c.z * c.w + wz) / (c.w + 1)
+                c.w = c.w + 1
+                c.r = math_max(c.r, radius + 3.0)
+                return
+            end
+        end
+        clusters[#clusters + 1] = { x = wx, z = wz, r = radius, w = 1, kind = 0.0 }
+    end
+
+    -- 1. Friendly Buildings
+    if zftl_building and zftl_building.get_buildings then
+        local bldgs = zftl_building.get_buildings()
+        for _, b in pairs(bldgs) do
+            if b and b.pos and (b.hp or 0) > 0 and b.faction_id == p_fac then
+                local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+                local raw_sr = (tpl and tonumber(tpl.sight_radius)) or (b.bldg_type == "watchtower" and 115 or 72)
+                local sr = raw_sr * 0.62
+                if not b.completed then sr = sr * 0.65 end
+                add_vision_source(b.pos.x, b.pos.z, sr)
+            end
+        end
+    end
+
+    -- 2. Friendly Online Units (Squads & Workers)
+    if zftl_units and zftl_units.get_tracked_units then
+        local units = zftl_units.get_tracked_units()
+        for i = 1, #units do
+            local u = units[i]
+            if u and u.is_friendly and u.ground_pos then
+                local sr = 42.0
+                if u.role == "worker" or u.role == "engineer" then
+                    sr = 36.0
+                elseif u.role == "leader" or u.role == "bounty_hunter" then
+                    sr = 52.0
+                end
+                add_vision_source(u.ground_pos.x, u.ground_pos.z, sr)
+            end
+        end
+    end
+
+    -- Rank active vision clusters by proximity to camera focus
+    for i = 1, #clusters do
+        local c = clusters[i]
+        local dx = c.x - fp.x
+        local dz = c.z - fp.z
+        c.score = math_sqrt(dx * dx + dz * dz) - (c.r * 0.65)
+    end
+    table_sort(clusters, function(a, b) return a.score < b.score end)
+
+    local cam_pos = (zftl_camera and zftl_camera.get_cam_pos and zftl_camera.get_cam_pos())
+        or (device and device().cam_pos)
+        or fp
+
+    last_clusters = {}
+    local active_count = math_min(MAX_VIS_SLOTS, #clusters)
+    for i = 1, active_count do
+        last_clusters[#last_clusters + 1] = clusters[i]
+    end
+
+    local rem = MAX_SLOTS - #last_clusters
+    if rem > 0 and #explored_spots > 0 then
+        local exp_cands = {}
+        for i = 1, #explored_spots do
+            local e = explored_spots[i]
+            local covered = false
+            for j = 1, active_count do
+                local a = clusters[j]
+                local dx = e.x - a.x
+                local dz = e.z - a.z
+                if (dx * dx + dz * dz) <= (a.r * a.r * 0.45) then
+                    covered = true
+                    break
+                end
+            end
+            if not covered then
+                local dx = e.x - fp.x
+                local dz = e.z - fp.z
+                exp_cands[#exp_cands + 1] = {
+                    x     = e.x,
+                    z     = e.z,
+                    r     = e.r,
+                    kind  = 1.0,
+                    score = math_sqrt(dx * dx + dz * dz) - (e.r * 0.5),
+                }
+            end
+        end
+        table_sort(exp_cands, function(a, b) return a.score < b.score end)
+        for i = 1, math_min(rem, #exp_cands) do
+            last_clusters[#last_clusters + 1] = exp_cands[i]
+        end
+    end
+
+    upload_vision_clusters(cam_pos)
+end
+
+local function on_entity_death(victim)
+    if victim then
+        set_obj_fow_visible(victim:id(), true)
+        set_stalker_weapons_fow_visible(victim, true)
+    end
+end
+
+local function on_match_start()
+    explored_spots = {}
+    last_clusters  = {}
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_mode_exit", disable)
+    zftl_events.register("zftl_on_match_start", on_match_start)
+    RegisterScriptCallback("npc_on_death_callback", on_entity_death)
+    RegisterScriptCallback("monster_on_death_callback", on_entity_death)
+end

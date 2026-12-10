@@ -47,7 +47,7 @@ local saved = {
     was_invuln      = false,
 }
 
-local target_switch_distance = 750.0
+local target_switch_distance = 1200.0
 local follow_deadzone_sqr    = 280.0 * 280.0
 local snap_to_navmesh        = false
 local safe_anchor_pos        = nil
@@ -312,7 +312,11 @@ function enter()
     if active then return end
     if not db.actor then return end
 
-    target_switch_distance = zftl_config.get_number("zftl_anchor", "rts_switch_distance", 750.0)
+    target_switch_distance = zftl_config.get_number("zftl_anchor", "rts_switch_distance", 1200.0)
+    -- Guarantee full-level online simulation in Skirmish (overrides stale 400m MCM defaults)
+    if target_switch_distance < 1100.0 then
+        target_switch_distance = 1100.0
+    end
     local dz = zftl_config.get_number("zftl_anchor", "follow_deadzone", 280.0)
     follow_deadzone_sqr = dz * dz
     snap_to_navmesh = zftl_config.get_bool("zftl_anchor", "snap_to_navmesh", false)
