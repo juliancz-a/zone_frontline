@@ -13,27 +13,27 @@
     Stores numeric IDs and primitive tables ONLY (never caches C++ userdata).
 --]]
 
-local level              = level
-local alife_object       = alife_object
-local pairs              = pairs
-local ipairs             = ipairs
-local tonumber           = tonumber
-local tostring           = tostring
-local type               = type
-local time_global        = time_global
-local math_floor         = math.floor
-local math_min           = math.min
-local math_max           = math.max
-local math_huge          = math.huge
-local table_sort         = table.sort
-local vector             = vector
-local hit                = hit
-local IsMonster          = IsMonster
-local IsStalker          = IsStalker
-local IsAnomaly          = IsAnomaly
-local character_community = character_community
+local level                     = level
+local alife_object              = alife_object
+local pairs                     = pairs
+local ipairs                    = ipairs
+local tonumber                  = tonumber
+local tostring                  = tostring
+local type                      = type
+local time_global               = time_global
+local math_floor                = math.floor
+local math_min                  = math.min
+local math_max                  = math.max
+local math_huge                 = math.huge
+local table_sort                = table.sort
+local vector                    = vector
+local hit                       = hit
+local IsMonster                 = IsMonster
+local IsStalker                 = IsStalker
+local IsAnomaly                 = IsAnomaly
+local character_community       = character_community
 
-local INVALID_LVID = 4294967295
+local INVALID_LVID              = 4294967295
 
 -- Distance thresholds (meters / squared)
 local ARRIVAL_DIST_SQR          = 5.5 * 5.5
@@ -46,7 +46,7 @@ local BOUNTY_ENGAGE_DIST_SQR    = 46.0 * 46.0
 local BOUNTY_DISENGAGE_DIST_SQR = 70.0 * 70.0
 local REPATH_INTERVAL_MS        = 2500
 
-local WORKER_ROLES = {
+local WORKER_ROLES              = {
     worker          = true,
     food_hunter     = true,
     artifact_hunter = true,
@@ -55,7 +55,7 @@ local WORKER_ROLES = {
     trader          = true,
 }
 
-local DEFAULT_NODE_STATS = {
+local DEFAULT_NODE_STATS        = {
     salvage = {
         resource        = "supplies",
         yield_per_trip  = 25,
@@ -80,13 +80,13 @@ local DEFAULT_NODE_STATS = {
 }
 
 -- Runtime state (serializable)
-local current_level  = nil
-local nodes_by_id    = {} -- { [node_id] = NodeRecord }
-local tasks_by_npc   = {} -- { [npc_id]  = WorkerTask }
-local idle_cycle_idx = {} -- { [faction_id] = integer }
+local current_level             = nil
+local nodes_by_id               = {} -- { [node_id] = NodeRecord }
+local tasks_by_npc              = {} -- { [npc_id]  = WorkerTask }
+local idle_cycle_idx            = {} -- { [faction_id] = integer }
 
 -- Internal guard so our own issue_order() calls don't cancel the worker's task
-local issuing_internal_order = false
+local issuing_internal_order    = false
 
 -- ---------------------------------------------------------------------------
 -- Geometry & Vector Helpers (No userdata persisted)
@@ -344,7 +344,7 @@ function find_node_near(pos, radius, node_type_filter, require_stock)
     local p = to_plain_pos(pos)
     if not p then return nil, nil end
 
-    local max_d2 = radius and (radius * radius) or math_huge
+    local max_d2    = radius and (radius * radius) or math_huge
     local best_node = nil
     local best_d2   = max_d2
 
@@ -431,10 +431,12 @@ local function resolve_dropoff(faction_id, from_pos)
             local bldgs = zftl_building.get_faction_buildings(faction_id)
             if type(bldgs) == "table" then
                 for _, b in pairs(bldgs) do
-                    local done = (b.completed == true) or (b.state == "completed") or (b.progress == nil or b.progress >= 1.0)
+                    local done = (b.completed == true) or (b.state == "completed") or
+                    (b.progress == nil or b.progress >= 1.0)
                     local btype = b.building_type or b.type or b.template_id
                     local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or nil
-                    local is_drop = b.is_dropoff or (tpl and tpl.is_dropoff) or (btype == "hq") or (btype == "trader_post") or (btype == "supply_crate")
+                    local is_drop = b.is_dropoff or (tpl and tpl.is_dropoff) or (btype == "hq") or
+                    (btype == "trader_post") or (btype == "supply_crate")
                     if done and is_drop then
                         local bp = to_plain_pos(b.rally_pos or b.pos)
                         if bp then
@@ -597,7 +599,8 @@ local function collect_friendly_trade_stops(faction_id)
         local bldgs = zftl_building.get_faction_buildings(faction_id)
         if type(bldgs) == "table" then
             for _, b in pairs(bldgs) do
-                local done = (b.completed == true) or (b.state == "completed") or (b.progress == nil or b.progress >= 1.0)
+                local done = (b.completed == true) or (b.state == "completed") or
+                (b.progress == nil or b.progress >= 1.0)
                 local btype = b.building_type or b.type or b.template_id
                 if done and (btype == "trader_post" or btype == "hq" or btype == "supply_crate") then
                     add_stop(b.uid or btype, b.rally_pos or b.pos, b.rally_lvid or b.lvid, btype == "trader_post")
@@ -637,7 +640,7 @@ end
 -- ---------------------------------------------------------------------------
 local function find_mutant_near_node(node, radius_sqr)
     if not (node and node.pos) then return nil end
-    local center = node.pos
+    local center   = node.pos
     local best_obj = nil
     local best_d2  = radius_sqr or PREY_SEARCH_RADIUS_SQR
 
@@ -841,7 +844,8 @@ local function tick_gather_task(npc, npc_id, task, dt)
                 task.node_id = alt.id
                 task.harvest_elapsed = 0
                 task.prey_id = nil
-                task.state = is_food_hunter and "SEEK_PREY" or (is_artifact_hunter and "MOVE_TO_ANOMALY" or "MOVE_TO_NODE")
+                task.state = is_food_hunter and "SEEK_PREY" or
+                (is_artifact_hunter and "MOVE_TO_ANOMALY" or "MOVE_TO_NODE")
             else
                 clear_task(npc_id)
                 return
@@ -934,7 +938,7 @@ local function tick_gather_task(npc, npc_id, task, dt)
             local yield_mult = is_food_hunter and 1.5 or 1.0
             local base_take = math_min(math_floor(node.stock or 0), node.yield_per_trip or 10)
             if base_take < 1 then base_take = 1 end
-            node.stock = math_max(0, (node.stock or 0) - base_take)
+            node.stock          = math_max(0, (node.stock or 0) - base_take)
 
             task.carry_resource = node.resource or "supplies"
             task.carry_amount   = math_max(1, math_floor(base_take * yield_mult + 0.5))
@@ -1072,7 +1076,8 @@ local function tick_bounty_task(npc, npc_id, task, dt)
 
     if task.state == "CLAIM_BOUNTY" then
         if not task.bounty_awarded then
-            local econ_gen = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or {}
+            local econ_gen = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or
+            {}
             local reward = tonumber(econ_gen.bounty_base_reward) or 850
             if zftl_economy and zftl_economy.add_resource then
                 zftl_economy.add_resource(faction_id, "rubles", reward, "bounty_claim")
@@ -1186,7 +1191,7 @@ local function tick_trade_task(npc, npc_id, task, dt)
                 candidates[#candidates + 1] = stops[i]
             end
         end
-        local chosen = (#candidates > 0) and candidates[math.random(1, #candidates)] or stops[1]
+        local chosen      = (#candidates > 0) and candidates[math.random(1, #candidates)] or stops[1]
         task.dest_stop_id = chosen.id
         task.dest_pos     = chosen.pos
         task.dest_lvid    = chosen.lvid
@@ -1468,7 +1473,7 @@ function cycle_idle_worker(faction_id)
     end
 
     if zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(obj)
-       and zftl_selection and zftl_selection.select_single_by_id then
+        and zftl_selection and zftl_selection.select_single_by_id then
         zftl_selection.select_single_by_id(npc_id, true)
     elseif zftl_camera and zftl_camera.focus_on then
         zftl_camera.focus_on(obj:position())
@@ -1560,10 +1565,11 @@ local function handle_bounty_kill(victim, killer)
     local k_handle = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(killer_id) or nil
     if not (k_handle and k_handle.role == "bounty_hunter") then return end
 
-    local victim_id = victim:id()
-    local econ_gen = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or {}
-    local base_rwd  = tonumber(econ_gen.bounty_base_reward) or 850
-    local elite_rwd = tonumber(econ_gen.bounty_elite_reward) or 1800
+    local victim_id    = victim:id()
+    local econ_gen     = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or
+    {}
+    local base_rwd     = tonumber(econ_gen.bounty_base_reward) or 850
+    local elite_rwd    = tonumber(econ_gen.bounty_elite_reward) or 1800
 
     local bounty_entry = nil
     if zftl_mutants and zftl_mutants.get_active_bounties then
@@ -1763,4 +1769,3 @@ function on_game_start()
 
     zftl_events.debug_log("workers", "Worker & Specialist FSM registered.")
 end
-

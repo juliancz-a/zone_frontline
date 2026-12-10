@@ -13,55 +13,55 @@
       - Floating 3D-projected damage numbers on stalker & mutant hits.
 --]]
 
-local string_format = string.format
-local math_max      = math.max
-local math_min      = math.min
-local math_abs      = math.abs
-local math_floor    = math.floor
-local math_random   = math.random
-local vector        = vector
-local vector2       = vector2
-local Frect         = Frect
-local GetARGB       = GetARGB
+local string_format      = string.format
+local math_max           = math.max
+local math_min           = math.min
+local math_abs           = math.abs
+local math_floor         = math.floor
+local math_random        = math.random
+local vector             = vector
+local vector2            = vector2
+local Frect              = Frect
+local GetARGB            = GetARGB
 
-GUI = nil
-local opened_tg = 0
-local WHEEL_MID = 400
-local MAX_UNIT_MARKERS = 48
-local MAX_MARKER_DEPTH = 180.0
-local MAX_SEL_CARDS    = 10
-local MAX_DMG_POPUPS   = 16
-local DMG_DURATION     = 0.85
-local MAX_RECRUIT_BTNS = 8
-local MAX_MARKET_BTNS  = 5
-local MAX_BUILD_BTNS   = 9
-local MAX_TECH_BTNS    = 6
-local MAX_DIPLO_ROWS   = 6
-local MAX_CAMP_LVLS    = 7
-local MAX_ZONE_BANNERS = 8
-local MAX_BLDG_MARKERS = 12
-local MM_FOG_GRID      = 12
-local MAX_MM_ZONES     = 12
-local MAX_MM_BLDGS     = 16
-local MAX_MM_UNITS     = 48
-local MM_RECT          = { x = 862, y = 510, w = 144, h = 132 }
+GUI                      = nil
+local opened_tg          = 0
+local WHEEL_MID          = 400
+local MAX_UNIT_MARKERS   = 48
+local MAX_MARKER_DEPTH   = 180.0
+local MAX_SEL_CARDS      = 10
+local MAX_DMG_POPUPS     = 16
+local DMG_DURATION       = 0.85
+local MAX_RECRUIT_BTNS   = 8
+local MAX_MARKET_BTNS    = 5
+local MAX_BUILD_BTNS     = 9
+local MAX_TECH_BTNS      = 6
+local MAX_DIPLO_ROWS     = 6
+local MAX_CAMP_LVLS      = 7
+local MAX_ZONE_BANNERS   = 8
+local MAX_BLDG_MARKERS   = 12
+local MM_FOG_GRID        = 12
+local MAX_MM_ZONES       = 12
+local MAX_MM_BLDGS       = 16
+local MAX_MM_UNITS       = 48
+local MM_RECT            = { x = 862, y = 510, w = 144, h = 132 }
 
 -- Pre-computed ARGB colors
-local CLR_FRIEND_SEL   = GetARGB(245,  95, 255, 130)
-local CLR_FRIEND_IDLE  = GetARGB(190, 105, 195, 115)
-local CLR_FRIEND_OCCL  = GetARGB(245,  85, 235, 255)
-local CLR_HOSTILE      = GetARGB(225, 235,  70,  65)
-local CLR_HP_MED       = GetARGB(235, 235, 190,  65)
-local CLR_HP_LOW       = GetARGB(240, 235,  75,  65)
-local CLR_PING_MOVE    = GetARGB(235, 245, 195,  65)
-local CLR_PING_ATTACK  = GetARGB(245, 245,  80,  65)
-local CLR_DMG_ENEMY    = GetARGB(255, 255,  95,  80)
-local CLR_DMG_FRIENDLY = GetARGB(255, 250, 195,  75)
-local CLR_FOG_UNEXP    = GetARGB(215,   6,   8,   8)
-local CLR_FOG_SHROUD   = GetARGB(115,  14,  18,  18)
-local CLR_MM_BLDG      = GetARGB(235, 145, 220, 240)
+local CLR_FRIEND_SEL     = GetARGB(245, 95, 255, 130)
+local CLR_FRIEND_IDLE    = GetARGB(190, 105, 195, 115)
+local CLR_FRIEND_OCCL    = GetARGB(245, 85, 235, 255)
+local CLR_HOSTILE        = GetARGB(225, 235, 70, 65)
+local CLR_HP_MED         = GetARGB(235, 235, 190, 65)
+local CLR_HP_LOW         = GetARGB(240, 235, 75, 65)
+local CLR_PING_MOVE      = GetARGB(235, 245, 195, 65)
+local CLR_PING_ATTACK    = GetARGB(245, 245, 80, 65)
+local CLR_DMG_ENEMY      = GetARGB(255, 255, 95, 80)
+local CLR_DMG_FRIENDLY   = GetARGB(255, 250, 195, 75)
+local CLR_FOG_UNEXP      = GetARGB(215, 6, 8, 8)
+local CLR_FOG_SHROUD     = GetARGB(115, 14, 18, 18)
+local CLR_MM_BLDG        = GetARGB(235, 145, 220, 240)
 
-local ROLE_SHORT = {
+local ROLE_SHORT         = {
     worker          = "WRK",
     engineer        = "ENG",
     food_hunter     = "FOD",
@@ -71,7 +71,7 @@ local ROLE_SHORT = {
     leader          = "LDR",
 }
 
-local STANCE_SHORT = {
+local STANCE_SHORT       = {
     aggressive   = "AGG",
     defensive    = "DEF",
     stand_ground = "STD",
@@ -79,32 +79,32 @@ local STANCE_SHORT = {
 }
 
 -- Rank tier badge colors (Novice / Experienced / Veteran / Master)
-local RANK_COLORS = {
+local RANK_COLORS        = {
     [1] = GetARGB(235, 165, 180, 160), -- Tier 1: Novice / Trainee
-    [2] = GetARGB(240,  95, 200, 225), -- Tier 2: Experienced / Pro
-    [3] = GetARGB(245, 245, 195,  70), -- Tier 3: Veteran / Expert
-    [4] = GetARGB(250, 245, 110,  75), -- Tier 4: Master / Legend
+    [2] = GetARGB(240, 95, 200, 225),  -- Tier 2: Experienced / Pro
+    [3] = GetARGB(245, 245, 195, 70),  -- Tier 3: Veteran / Expert
+    [4] = GetARGB(250, 245, 110, 75),  -- Tier 4: Master / Legend
 }
 
 -- Reusable scratch objects (zero per-frame allocations)
-local scratch_pos       = vector2()
-local scratch_size      = vector2()
-local scratch_positions = {}
+local scratch_pos        = vector2()
+local scratch_size       = vector2()
+local scratch_positions  = {}
 
 -- Cached UI state
 local cur_selected_count = 0
 local cur_armed_cmd      = nil
 
 -- Floating damage popup pool (world-space entries) & pre-hit HP snapshot
-local dmg_entries  = {}
-local dmg_next_idx = 1
-local pre_hit_hp   = {} -- { [obj_id] = normalized 0..1 health before hit }
+local dmg_entries        = {}
+local dmg_next_idx       = 1
+local pre_hit_hp         = {} -- { [obj_id] = normalized 0..1 health before hit }
 
 -- Staggered camera-to-unit occlusion state + minimap combat alert ping
-local occluded_units = {} -- { [npc_id] = true }
-local occl_cursor    = 1
-local mm_alert_pos   = nil
-local mm_alert_until = 0
+local occluded_units     = {} -- { [npc_id] = true }
+local occl_cursor        = 1
+local mm_alert_pos       = nil
+local mm_alert_until     = 0
 
 -- ---------------------------------------------------------------------------
 -- True 0-100 HP Damage Popup Spawner
@@ -178,7 +178,8 @@ end
 -- ---------------------------------------------------------------------------
 class "ZFTL_HudWnd" (CUIScriptWnd)
 
-function ZFTL_HudWnd:__init() super()
+function ZFTL_HudWnd:__init()
+    super()
     self:InitControls()
     self:InitCallbacks()
 end
@@ -273,9 +274,9 @@ function ZFTL_HudWnd:InitControls()
     -- Top Status Bar
     self.top_bar = xml:InitStatic("top_bar", self)
     xml:InitStatic("top_bar:bg", self.top_bar)
-    self.txt_title = xml:InitTextWnd("top_bar:title", self.top_bar)
-    self.txt_cam   = xml:InitTextWnd("top_bar:cam_info", self.top_bar)
-    self.txt_hover = xml:InitTextWnd("top_bar:hover_info", self.top_bar)
+    self.txt_title    = xml:InitTextWnd("top_bar:title", self.top_bar)
+    self.txt_cam      = xml:InitTextWnd("top_bar:cam_info", self.top_bar)
+    self.txt_hover    = xml:InitTextWnd("top_bar:hover_info", self.top_bar)
 
     self.btn_skirmish = xml:Init3tButton("top_bar:btn_skirmish", self.top_bar)
     self:Register(self.btn_skirmish, "zftl_btn_skirmish")
@@ -289,18 +290,18 @@ function ZFTL_HudWnd:InitControls()
     -- Economy & Worker Status Strip
     self.res_bar = xml:InitStatic("res_bar", self)
     xml:InitStatic("res_bar:bg", self.res_bar)
-    self.txt_res     = xml:InitTextWnd("res_bar:txt_res", self.res_bar)
-    self.btn_idle    = xml:Init3tButton("res_bar:btn_idle", self.res_bar)
+    self.txt_res  = xml:InitTextWnd("res_bar:txt_res", self.res_bar)
+    self.btn_idle = xml:Init3tButton("res_bar:btn_idle", self.res_bar)
     self:Register(self.btn_idle, "zftl_btn_idle")
     self.btn_recruit = xml:Init3tButton("res_bar:btn_recruit", self.res_bar)
     self:Register(self.btn_recruit, "zftl_btn_recruit")
-    self.btn_build   = xml:Init3tButton("res_bar:btn_build", self.res_bar)
+    self.btn_build = xml:Init3tButton("res_bar:btn_build", self.res_bar)
     self:Register(self.btn_build, "zftl_btn_build")
-    self.btn_tech    = xml:Init3tButton("res_bar:btn_tech", self.res_bar)
+    self.btn_tech = xml:Init3tButton("res_bar:btn_tech", self.res_bar)
     self:Register(self.btn_tech, "zftl_btn_tech")
-    self.btn_market  = xml:Init3tButton("res_bar:btn_market", self.res_bar)
+    self.btn_market = xml:Init3tButton("res_bar:btn_market", self.res_bar)
     self:Register(self.btn_market, "zftl_btn_market")
-    self.btn_diplo   = xml:Init3tButton("res_bar:btn_diplo", self.res_bar)
+    self.btn_diplo = xml:Init3tButton("res_bar:btn_diplo", self.res_bar)
     self:Register(self.btn_diplo, "zftl_btn_diplo")
     self.btn_campaign = xml:Init3tButton("res_bar:btn_campaign", self.res_bar)
     self:Register(self.btn_campaign, "zftl_btn_campaign")
@@ -382,8 +383,8 @@ function ZFTL_HudWnd:InitControls()
     self:Register(self.btn_diplo_close, "zftl_btn_diplo_close")
     self.diplo_rows = {}
     for i = 1, MAX_DIPLO_ROWS do
-        local ry = 32 + (i - 1) * 30
-        local lbl  = xml:InitTextWnd("diplo_panel:row_label", self.diplo_panel)
+        local ry  = 32 + (i - 1) * 30
+        local lbl = xml:InitTextWnd("diplo_panel:row_label", self.diplo_panel)
         lbl:SetWndPos(vector2():set(10, ry))
         lbl:Show(false)
 
@@ -558,8 +559,8 @@ function ZFTL_HudWnd:InitControls()
     -- Match Summary Overlay
     self.match_panel = xml:InitStatic("match_panel", self)
     xml:InitStatic("match_panel:bg", self.match_panel)
-    self.txt_match_title  = xml:InitTextWnd("match_panel:title", self.match_panel)
-    self.txt_match_detail = xml:InitTextWnd("match_panel:detail", self.match_panel)
+    self.txt_match_title   = xml:InitTextWnd("match_panel:title", self.match_panel)
+    self.txt_match_detail  = xml:InitTextWnd("match_panel:detail", self.match_panel)
     self.btn_match_restart = xml:Init3tButton("match_panel:btn_restart", self.match_panel)
     self:Register(self.btn_match_restart, "zftl_btn_match_restart")
     self.btn_match_close = xml:Init3tButton("match_panel:btn_close", self.match_panel)
@@ -568,34 +569,34 @@ function ZFTL_HudWnd:InitControls()
 end
 
 function ZFTL_HudWnd:InitCallbacks()
-    self:AddCallback("zftl_btn_skirmish",      ui_events.BUTTON_CLICKED, self.OnBtnSkirmish,     self)
-    self:AddCallback("zftl_btn_reset",         ui_events.BUTTON_CLICKED, self.OnBtnReset,        self)
-    self:AddCallback("zftl_btn_exit",          ui_events.BUTTON_CLICKED, self.OnBtnExit,         self)
-    self:AddCallback("zftl_btn_attack",        ui_events.BUTTON_CLICKED, self.OnBtnAttack,       self)
-    self:AddCallback("zftl_btn_hold",          ui_events.BUTTON_CLICKED, self.OnBtnHold,         self)
-    self:AddCallback("zftl_btn_patrol",        ui_events.BUTTON_CLICKED, self.OnBtnPatrol,       self)
-    self:AddCallback("zftl_btn_retreat",       ui_events.BUTTON_CLICKED, self.OnBtnRetreat,      self)
-    self:AddCallback("zftl_btn_stance",        ui_events.BUTTON_CLICKED, self.OnBtnStance,       self)
-    self:AddCallback("zftl_btn_spawn_ally",    ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly,    self)
-    self:AddCallback("zftl_btn_spawn_enemy",   ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy,   self)
+    self:AddCallback("zftl_btn_skirmish", ui_events.BUTTON_CLICKED, self.OnBtnSkirmish, self)
+    self:AddCallback("zftl_btn_reset", ui_events.BUTTON_CLICKED, self.OnBtnReset, self)
+    self:AddCallback("zftl_btn_exit", ui_events.BUTTON_CLICKED, self.OnBtnExit, self)
+    self:AddCallback("zftl_btn_attack", ui_events.BUTTON_CLICKED, self.OnBtnAttack, self)
+    self:AddCallback("zftl_btn_hold", ui_events.BUTTON_CLICKED, self.OnBtnHold, self)
+    self:AddCallback("zftl_btn_patrol", ui_events.BUTTON_CLICKED, self.OnBtnPatrol, self)
+    self:AddCallback("zftl_btn_retreat", ui_events.BUTTON_CLICKED, self.OnBtnRetreat, self)
+    self:AddCallback("zftl_btn_stance", ui_events.BUTTON_CLICKED, self.OnBtnStance, self)
+    self:AddCallback("zftl_btn_spawn_ally", ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly, self)
+    self:AddCallback("zftl_btn_spawn_enemy", ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy, self)
     self:AddCallback("zftl_btn_match_restart", ui_events.BUTTON_CLICKED, self.OnBtnMatchRestart, self)
-    self:AddCallback("zftl_btn_match_close",   ui_events.BUTTON_CLICKED, self.OnBtnMatchClose,   self)
-    self:AddCallback("zftl_btn_idle",          ui_events.BUTTON_CLICKED, self.OnBtnIdle,         self)
-    self:AddCallback("zftl_btn_recruit",       ui_events.BUTTON_CLICKED, self.OnBtnRecruit,      self)
+    self:AddCallback("zftl_btn_match_close", ui_events.BUTTON_CLICKED, self.OnBtnMatchClose, self)
+    self:AddCallback("zftl_btn_idle", ui_events.BUTTON_CLICKED, self.OnBtnIdle, self)
+    self:AddCallback("zftl_btn_recruit", ui_events.BUTTON_CLICKED, self.OnBtnRecruit, self)
     self:AddCallback("zftl_btn_recruit_close", ui_events.BUTTON_CLICKED, self.OnBtnRecruitClose, self)
-    self:AddCallback("zftl_btn_market",        ui_events.BUTTON_CLICKED, self.OnBtnMarket,       self)
-    self:AddCallback("zftl_btn_market_close",  ui_events.BUTTON_CLICKED, self.OnBtnMarketClose,  self)
-    self:AddCallback("zftl_btn_build",         ui_events.BUTTON_CLICKED, self.OnBtnBuild,        self)
-    self:AddCallback("zftl_btn_build_close",   ui_events.BUTTON_CLICKED, self.OnBtnBuildClose,   self)
-    self:AddCallback("zftl_btn_tech",          ui_events.BUTTON_CLICKED, self.OnBtnTech,         self)
-    self:AddCallback("zftl_btn_tech_close",    ui_events.BUTTON_CLICKED, self.OnBtnTechClose,    self)
-    self:AddCallback("zftl_btn_diplo",         ui_events.BUTTON_CLICKED, self.OnBtnDiplo,        self)
-    self:AddCallback("zftl_btn_diplo_close",   ui_events.BUTTON_CLICKED, self.OnBtnDiploClose,   self)
-    self:AddCallback("zftl_btn_campaign",      ui_events.BUTTON_CLICKED, self.OnBtnCampaign,     self)
-    self:AddCallback("zftl_btn_camp_close",    ui_events.BUTTON_CLICKED, self.OnBtnCampClose,    self)
-    self:AddCallback("zftl_btn_start_camp",    ui_events.BUTTON_CLICKED, self.OnBtnStartCamp,    self)
-    self:AddCallback("zftl_btn_hybrid",        ui_events.BUTTON_CLICKED, self.OnBtnHybrid,       self)
-    self:AddCallback("zftl_btn_follow",        ui_events.BUTTON_CLICKED, self.OnBtnFollow,       self)
+    self:AddCallback("zftl_btn_market", ui_events.BUTTON_CLICKED, self.OnBtnMarket, self)
+    self:AddCallback("zftl_btn_market_close", ui_events.BUTTON_CLICKED, self.OnBtnMarketClose, self)
+    self:AddCallback("zftl_btn_build", ui_events.BUTTON_CLICKED, self.OnBtnBuild, self)
+    self:AddCallback("zftl_btn_build_close", ui_events.BUTTON_CLICKED, self.OnBtnBuildClose, self)
+    self:AddCallback("zftl_btn_tech", ui_events.BUTTON_CLICKED, self.OnBtnTech, self)
+    self:AddCallback("zftl_btn_tech_close", ui_events.BUTTON_CLICKED, self.OnBtnTechClose, self)
+    self:AddCallback("zftl_btn_diplo", ui_events.BUTTON_CLICKED, self.OnBtnDiplo, self)
+    self:AddCallback("zftl_btn_diplo_close", ui_events.BUTTON_CLICKED, self.OnBtnDiploClose, self)
+    self:AddCallback("zftl_btn_campaign", ui_events.BUTTON_CLICKED, self.OnBtnCampaign, self)
+    self:AddCallback("zftl_btn_camp_close", ui_events.BUTTON_CLICKED, self.OnBtnCampClose, self)
+    self:AddCallback("zftl_btn_start_camp", ui_events.BUTTON_CLICKED, self.OnBtnStartCamp, self)
+    self:AddCallback("zftl_btn_hybrid", ui_events.BUTTON_CLICKED, self.OnBtnHybrid, self)
+    self:AddCallback("zftl_btn_follow", ui_events.BUTTON_CLICKED, self.OnBtnFollow, self)
 
     for i = 1, MAX_CAMP_LVLS do
         local idx = i
@@ -664,11 +665,11 @@ function ZFTL_HudWnd:OnSelCardClicked(idx)
 end
 
 function ZFTL_HudWnd:HideMarquee()
-    if self.marquee_fill   then self.marquee_fill:Show(false)   end
-    if self.marquee_top    then self.marquee_top:Show(false)    end
+    if self.marquee_fill then self.marquee_fill:Show(false) end
+    if self.marquee_top then self.marquee_top:Show(false) end
     if self.marquee_bottom then self.marquee_bottom:Show(false) end
-    if self.marquee_left   then self.marquee_left:Show(false)   end
-    if self.marquee_right  then self.marquee_right:Show(false)  end
+    if self.marquee_left then self.marquee_left:Show(false) end
+    if self.marquee_right then self.marquee_right:Show(false) end
 end
 
 function ZFTL_HudWnd:HidePing()
@@ -712,11 +713,11 @@ function ZFTL_HudWnd:HideAllBldgMarkers()
 end
 
 function ZFTL_HudWnd:CloseAllDrawers()
-    if self.recruit_panel  then self.recruit_panel:Show(false)  end
-    if self.market_panel   then self.market_panel:Show(false)   end
-    if self.build_panel    then self.build_panel:Show(false)    end
-    if self.tech_panel     then self.tech_panel:Show(false)     end
-    if self.diplo_panel    then self.diplo_panel:Show(false)    end
+    if self.recruit_panel then self.recruit_panel:Show(false) end
+    if self.market_panel then self.market_panel:Show(false) end
+    if self.build_panel then self.build_panel:Show(false) end
+    if self.tech_panel then self.tech_panel:Show(false) end
+    if self.diplo_panel then self.diplo_panel:Show(false) end
     if self.campaign_panel then self.campaign_panel:Show(false) end
 end
 
@@ -738,19 +739,19 @@ function ZFTL_HudWnd:RefreshCmdHeader()
 end
 
 function ZFTL_HudWnd:IsCursorOverHud()
-    if self.top_bar       and self.top_bar:IsCursorOverWindow()       then return true end
-    if self.res_bar       and self.res_bar:IsCursorOverWindow()       then return true end
+    if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
+    if self.res_bar and self.res_bar:IsCursorOverWindow() then return true end
     if self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then return true end
-    if self.cmd_card      and self.cmd_card:IsCursorOverWindow()      then return true end
-    if self.bottom_hint   and self.bottom_hint:IsCursorOverWindow()   then return true end
-    if self.sel_panel     and self.sel_panel:IsShown()     and self.sel_panel:IsCursorOverWindow()     then return true end
+    if self.cmd_card and self.cmd_card:IsCursorOverWindow() then return true end
+    if self.bottom_hint and self.bottom_hint:IsCursorOverWindow() then return true end
+    if self.sel_panel and self.sel_panel:IsShown() and self.sel_panel:IsCursorOverWindow() then return true end
     if self.recruit_panel and self.recruit_panel:IsShown() and self.recruit_panel:IsCursorOverWindow() then return true end
-    if self.market_panel  and self.market_panel:IsShown()  and self.market_panel:IsCursorOverWindow()  then return true end
-    if self.build_panel   and self.build_panel:IsShown()   and self.build_panel:IsCursorOverWindow()   then return true end
-    if self.tech_panel    and self.tech_panel:IsShown()    and self.tech_panel:IsCursorOverWindow()    then return true end
-    if self.diplo_panel    and self.diplo_panel:IsShown()    and self.diplo_panel:IsCursorOverWindow()    then return true end
+    if self.market_panel and self.market_panel:IsShown() and self.market_panel:IsCursorOverWindow() then return true end
+    if self.build_panel and self.build_panel:IsShown() and self.build_panel:IsCursorOverWindow() then return true end
+    if self.tech_panel and self.tech_panel:IsShown() and self.tech_panel:IsCursorOverWindow() then return true end
+    if self.diplo_panel and self.diplo_panel:IsShown() and self.diplo_panel:IsCursorOverWindow() then return true end
     if self.campaign_panel and self.campaign_panel:IsShown() and self.campaign_panel:IsCursorOverWindow() then return true end
-    if self.match_panel    and self.match_panel:IsShown()    and self.match_panel:IsCursorOverWindow()    then return true end
+    if self.match_panel and self.match_panel:IsShown() and self.match_panel:IsCursorOverWindow() then return true end
     return false
 end
 
@@ -1039,7 +1040,7 @@ function ZFTL_HudWnd:PollMouseWheel()
 end
 
 function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
-    local res = CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
+    local res         = CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
 
     local is_pressed  = (keyboard_action == ui_events.WINDOW_KEY_PRESSED)
     local is_released = (keyboard_action == ui_events.WINDOW_KEY_RELEASED)
@@ -1055,7 +1056,8 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
         local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
         if (dik == toggle_dik or dik == DIK_keys.DIK_ESCAPE) and (time_global() - opened_tg > 200) then
             if dik == DIK_keys.DIK_ESCAPE then
-                local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+                local pstate = zftl_building and zftl_building.get_placement_state and
+                zftl_building.get_placement_state()
                 if pstate and pstate.active and zftl_building.cancel_free_placement then
                     zftl_building.cancel_free_placement()
                     return true
@@ -1105,10 +1107,10 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
         if slot >= MAX_UNIT_MARKERS then break end
         local p = projected[i]
         local u = units[i]
-        local fog_vis = (not fog_on) or u.is_friendly or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
+        local fog_vis = (not fog_on) or u.is_friendly or
+        (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
         if fog_vis and p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
-           and p.x >= 4 and p.x <= 1020 and p.y >= 74 and p.y <= 648 then
-
+            and p.x >= 4 and p.x <= 1020 and p.y >= 74 and p.y <= 648 then
             slot = slot + 1
             local m = self.markers[slot]
 
@@ -1183,7 +1185,8 @@ function ZFTL_HudWnd:UpdateDamagePopups(dt)
         if entry and entry.age < DMG_DURATION then
             entry.age = entry.age + dt
             entry.pos.y = entry.pos.y + dt * 1.65
-            local visible = (not fog_on) or entry.is_friendly or (not entry.entity_id) or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, entry.entity_id))
+            local visible = (not fog_on) or entry.is_friendly or (not entry.entity_id) or
+            (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, entry.entity_id))
             local ui = visible and zftl_raycast and zftl_raycast.world_to_ui(entry.pos, false) or nil
             if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 74 and ui.y <= 650 then
                 scratch_pos:set(ui.x - 22, ui.y - 9)
@@ -1310,9 +1313,9 @@ function ZFTL_HudWnd:UpdateZoneBanners()
         if slot >= MAX_ZONE_BANNERS then break end
         local ui = projected[i]
         if ui and ui.z > 0.5 and ui.z <= 260.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 78 and ui.y <= 640 then
-            slot = slot + 1
-            local zb = self.zone_banners[slot]
-            local z  = zones[i]
+            slot        = slot + 1
+            local zb    = self.zone_banners[slot]
+            local z     = zones[i]
 
             local short = (game and game.translate_string and game.translate_string(z.display_name)) or z.id
             if short == z.display_name then short = z.id end
@@ -1391,7 +1394,8 @@ function ZFTL_HudWnd:UpdateBldgMarkers()
                 local hp_pct = math_floor(((b.hp or 1) / math_max(1, b.max_hp or 1)) * 100)
                 w:SetText(string_format("%s %d%%", string.upper(string.sub(tostring(b.bldg_type), 1, 5)), hp_pct))
             else
-                w:SetText(string_format("%s [%d%%]", string.upper(string.sub(tostring(b.bldg_type), 1, 5)), math_floor(b.progress or 0)))
+                w:SetText(string_format("%s [%d%%]", string.upper(string.sub(tostring(b.bldg_type), 1, 5)),
+                    math_floor(b.progress or 0)))
             end
             w:SetTextColor((b.faction_id == p_fac) and CLR_FRIEND_SEL or CLR_HOSTILE)
             w:Show(true)
@@ -1417,7 +1421,8 @@ function ZFTL_HudWnd:UpdatePlacementGhost()
     end
     scratch_pos:set(cx - 80, cy - 26)
     self.place_ghost_txt:SetWndPos(scratch_pos)
-    local tag = pstate.valid and ("[PLACE " .. tostring(pstate.bldg_type) .. "]") or ("[INVALID: " .. tostring(pstate.reason or "blocked") .. "]")
+    local tag = pstate.valid and ("[PLACE " .. tostring(pstate.bldg_type) .. "]") or
+    ("[INVALID: " .. tostring(pstate.reason or "blocked") .. "]")
     self.place_ghost_txt:SetText(tag)
     self.place_ghost_txt:SetTextColor(pstate.valid and CLR_FRIEND_SEL or CLR_HOSTILE)
     self.place_ghost_txt:Show(true)
@@ -1624,7 +1629,8 @@ function ZFTL_HudWnd:RefreshBuildPanel()
                             kind      = "socket",
                             bldg_type = bt,
                             socket_id = sock.id,
-                            label     = string_format("[Socket] %s (R:%d S:%d)", bt, math_floor(cfg.cost_rubles or 0), math_floor(cfg.cost_supplies or 0)),
+                            label     = string_format("[Socket] %s (R:%d S:%d)", bt, math_floor(cfg.cost_rubles or 0),
+                                math_floor(cfg.cost_supplies or 0)),
                         }
                     end
                 end
@@ -1647,7 +1653,8 @@ function ZFTL_HudWnd:RefreshBuildPanel()
             kind      = "defense",
             bldg_type = cfg.id,
             socket_id = nil,
-            label     = string_format("[Defense] %s (R:%d S:%d)", cfg.id, math_floor(cfg.cost_rubles or 0), math_floor(cfg.cost_supplies or 0)),
+            label     = string_format("[Defense] %s (R:%d S:%d)", cfg.id, math_floor(cfg.cost_rubles or 0),
+                math_floor(cfg.cost_supplies or 0)),
         }
     end
 
@@ -1784,7 +1791,7 @@ function ZFTL_HudWnd:HandleMinimapClick(is_rmb)
     local cp = GetCursorPosition()
     if not cp then return false end
     if cp.x < MM_RECT.x or cp.x > (MM_RECT.x + MM_RECT.w)
-       or cp.y < MM_RECT.y or cp.y > (MM_RECT.y + MM_RECT.h) then
+        or cp.y < MM_RECT.y or cp.y > (MM_RECT.y + MM_RECT.h) then
         return false
     end
 
@@ -1915,7 +1922,8 @@ function ZFTL_HudWnd:UpdateMinimap()
         for i = 1, #units do
             if slot >= MAX_MM_UNITS then break end
             local u = units[i]
-            local vis = u.is_friendly or (not fog_on) or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
+            local vis = u.is_friendly or (not fog_on) or
+            (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
             if vis and u.ground_pos then
                 slot = slot + 1
                 local w = self.mm_units[slot]
@@ -2096,7 +2104,7 @@ function open()
     end
 
     if GUI and not GUI:IsShown() then
-        opened_tg = time_global()
+        opened_tg   = time_global()
         dmg_entries = {}
         pre_hit_hp  = {}
         if GUI.wheel_catcher then
