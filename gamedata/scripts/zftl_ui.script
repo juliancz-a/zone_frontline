@@ -42,10 +42,10 @@ local MAX_DIPLO_ROWS     = 6
 local MAX_SCORE_ROWS     = 4
 local MAX_ZONE_BANNERS   = 8
 local MAX_BLDG_MARKERS   = 16
-local MAX_NODE_MARKERS   = 10
+local MAX_NODE_MARKERS   = 18
 local MAX_SOCKET_MARKERS = 16
 local MM_FOG_GRID        = 16
-local MAX_MM_NODES       = 10
+local MAX_MM_NODES       = 18
 local MAX_MM_ZONES       = 12
 local MAX_MM_BLDGS       = 16
 local MAX_MM_UNITS       = 48
@@ -69,6 +69,10 @@ local CLR_DMG_ENEMY      = GetARGB(255, 255, 95, 80)
 local CLR_DMG_FRIENDLY   = GetARGB(255, 250, 195, 75)
 local CLR_FOG_UNEXP      = GetARGB(238, 6, 8, 8)
 local CLR_FOG_SHROUD     = GetARGB(120, 10, 14, 14)
+local CLR_WORLD_FOG_SHROUD = GetARGB(64, 24, 28, 30)   -- Soft AoE2 explored grey tint
+local CLR_WORLD_FOG_UNEXP  = GetARGB(128, 12, 15, 17)  -- Soft atmospheric grey unexplored mist
+local WORLD_FOG_COLS     = 12
+local WORLD_FOG_ROWS     = 8
 local CLR_MM_BLDG        = GetARGB(240, 135, 220, 245)
 local CLR_BLDG_SEL_BG    = GetARGB(225, 30, 78, 45)
 local CLR_BLDG_IDLE_BG   = GetARGB(175, 14, 20, 16)
@@ -273,6 +277,28 @@ function ZFTL_HudWnd:InitControls()
             pcall(function() self.wheel_catcher:ForceUpdate() end)
         end
         self:RecenterWheelCatcher()
+    end
+
+    -- Soft AoE2-Style Grey 3D World Fog of War Shroud Grid (drawn BEHIND markers & HUD!)
+    self.world_fog_cells = {}
+    local wf_w = 1024.0 / WORLD_FOG_COLS
+    local wf_h = 610.0 / WORLD_FOG_ROWS
+    for gy = 1, WORLD_FOG_ROWS do
+        for gx = 1, WORLD_FOG_COLS do
+            local cell = xml:InitStatic("world_fog_cell", self)
+            local cx = (gx - 1) * wf_w
+            local cy = 44.0 + (gy - 1) * wf_h
+            scratch_pos:set(cx, cy)
+            scratch_size:set(wf_w + 1.0, wf_h + 1.0)
+            cell:SetWndPos(scratch_pos)
+            cell:SetWndSize(scratch_size)
+            cell:Show(false)
+            self.world_fog_cells[#self.world_fog_cells + 1] = {
+                w  = cell,
+                ux = cx + wf_w * 0.5,
+                uy = cy + wf_h * 0.5,
+            }
+        end
     end
 
     -- Pre-allocated 2D Unit Marker & Floating Task Status Pool
@@ -1176,6 +1202,16 @@ end
 function ZFTL_HudWnd:OnBuildItemClicked(idx)
     local item = self.build_items and self.build_items[idx]
     if not (item and item.bldg_type and zftl_building) then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(item.bldg_type) or nil
+    if tpl and zftl_economy and zftl_economy.can_afford and not zftl_economy.can_afford(p_fac, tpl) then
+        if zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
+        if self.txt_build_status then
+            self.txt_build_status:SetText("Insufficient resources for " .. tostring(BLDG_NICE_NAME[item.bldg_type] or item.bldg_type) .. "!")
+        end
+        return
+    end
+    if zftl_audio and zftl_audio.play_train_click then zftl_audio.play_train_click() end
     if item.kind == "socket" and zftl_building.start_socket_placement then
         -- Interactive Socket Selection: close drawer & highlight valid sockets on the map!
         zftl_building.start_socket_placement(item.bldg_type)
@@ -1191,7 +1227,14 @@ function ZFTL_HudWnd:OnTechItemClicked(idx)
     local item = self.tech_items and self.tech_items[idx]
     if not (item and item.tech_id and zftl_tech and zftl_tech.start_research) then return end
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    zftl_tech.start_research(p_fac, item.tech_id)
+    local ok = zftl_tech.start_research(p_fac, item.tech_id)
+    if zftl_audio then
+        if ok and zftl_audio.play_train_click then
+            zftl_audio.play_train_click()
+        elseif (not ok) and zftl_audio.play_error then
+            zftl_audio.play_error()
+        end
+    end
     self:RefreshTechPanel()
     self:UpdateEconomyBar()
 end
@@ -1209,7 +1252,14 @@ function ZFTL_HudWnd:OnMarketItemClicked(idx)
     local item = self.market_items and self.market_items[idx]
     if not (item and item.trade_id and zftl_economy and zftl_economy.execute_trade) then return end
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    zftl_economy.execute_trade(p_fac, item.trade_id)
+    local ok = zftl_economy.execute_trade(p_fac, item.trade_id)
+    if zftl_audio then
+        if ok and zftl_audio.play_train_click then
+            zftl_audio.play_train_click()
+        elseif (not ok) and zftl_audio.play_error then
+            zftl_audio.play_error()
+        end
+    end
     self:RefreshMarketPanel()
     self:UpdateEconomyBar()
 end
@@ -2590,7 +2640,46 @@ function ZFTL_HudWnd:UpdateOcclusionBatch()
     end
 end
 
+function ZFTL_HudWnd:HideAllWorldFog()
+    if not self.world_fog_cells then return end
+    for i = 1, #self.world_fog_cells do
+        self.world_fog_cells[i].w:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:UpdateWorldFog()
+    if not self.world_fog_cells then return end
+    local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
+    if not (fog_on and zftl_fog.world_to_cell and zftl_fog.get_cell_state and game and game.ui2world) then
+        self:HideAllWorldFog()
+        return
+    end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local u2w_pos = vector2()
+    for i = 1, #self.world_fog_cells do
+        local c = self.world_fog_cells[i]
+        u2w_pos:set(c.ux, c.uy)
+        local ok, wpos, oid = pcall(game.ui2world, u2w_pos)
+        if ok and wpos and oid and oid > 0 and (wpos.x ~= 0 or wpos.z ~= 0) then
+            local cx, cz = zftl_fog.world_to_cell(wpos.x, wpos.z)
+            local st = zftl_fog.get_cell_state(p_fac, cx, cz)
+            if st == 0 then
+                c.w:SetTextureColor(CLR_WORLD_FOG_UNEXP)
+                c.w:Show(true)
+            elseif st == 1 then
+                c.w:SetTextureColor(CLR_WORLD_FOG_SHROUD)
+                c.w:Show(true)
+            else
+                c.w:Show(false)
+            end
+        else
+            c.w:Show(false)
+        end
+    end
+end
+
 function ZFTL_HudWnd:UpdateTelemetry()
+    self:UpdateWorldFog()
     self:UpdateOcclusionBatch()
     self:UpdateMinimap()
     self:UpdateScoreboard()
@@ -2644,6 +2733,7 @@ function close()
         dmg_entries = {}
         pre_hit_hp  = {}
         GUI:HideAllMarkers()
+        GUI:HideAllWorldFog()
         GUI:HideAllDamagePopups()
         GUI:HideAllZoneBanners()
         GUI:HideAllBldgMarkers()

@@ -38,7 +38,7 @@ local INVALID_LVID              = 4294967295
 -- Distance thresholds (meters / squared)
 local ARRIVAL_DIST_SQR          = 5.5 * 5.5
 local ARRIVAL_ANOMALY_DIST_SQR  = 7.5 * 7.5
-local ARRIVAL_DROPOFF_DIST_SQR  = 6.5 * 6.5
+local ARRIVAL_DROPOFF_DIST_SQR  = 10.5 * 10.5
 local ARRIVAL_BUILD_DIST_SQR    = 6.5 * 6.5
 local PREY_SEARCH_RADIUS_SQR    = 36.0 * 36.0
 local PREY_LEASH_RADIUS_SQR     = 55.0 * 55.0
@@ -83,6 +83,7 @@ local DEFAULT_NODE_STATS        = {
 local current_level             = nil
 local nodes_by_id               = {} -- { [node_id] = NodeRecord }
 local tasks_by_npc              = {} -- { [npc_id]  = WorkerTask }
+local carried_cargo             = {} -- { [npc_id]  = { resource = ..., amount = ... } } (persisted across manual moves!)
 local idle_cycle_idx            = {} -- { [faction_id] = integer }
 local node_prop_ids             = {} -- { prop_id1, prop_id2, ... }
 
@@ -1099,6 +1100,7 @@ local function tick_gather_task(npc, npc_id, task, dt)
                 end
                 task.carry_resource = node.resource or "food"
                 task.carry_amount   = math_max(1, math_floor(base_take * yield_mult + 0.5))
+                carried_cargo[npc_id] = { resource = task.carry_resource, amount = task.carry_amount }
                 task.state          = "RETURN_DROPOFF"
                 return
             end
@@ -1168,32 +1170,20 @@ local function tick_gather_task(npc, npc_id, task, dt)
 
             task.carry_resource = node.resource or "supplies"
             task.carry_amount   = math_max(1, math_floor(base_take * yield_mult + 0.5))
+            carried_cargo[npc_id] = { resource = task.carry_resource, amount = task.carry_amount }
             task.state          = "RETURN_DROPOFF"
         end
         return
     end
 
-    -- RETURN DROPOFF
+    -- RETURN DROPOFF (anti-freeze: generous 10.5m radius + vertex arrival + stalled-near-HQ deposit)
     if task.state == "RETURN_DROPOFF" then
         local dpos, dlvid = resolve_dropoff(faction_id, npc_pos)
-        if not (dpos and dlvid) then
-            -- No dropoff available: deposit directly to avoid soft-lock
-            if (task.carry_amount or 0) > 0 and zftl_economy and zftl_economy.add_resource then
-                zftl_economy.add_resource(faction_id, task.carry_resource, task.carry_amount, "worker_gather")
-            end
-            zftl_events.emit("zftl_on_worker_task_completed",
-                make_event_handle(npc_id, handle, role, faction_id),
-                "gather",
-                { node_id = task.node_id, resource = task.carry_resource, amount = task.carry_amount }
-            )
-            task.carry_amount = 0
-            task.state = "IDLE"
-            return
-        end
+        local c = carried_cargo[npc_id]
+        local res = task.carry_resource or (c and c.resource) or node.resource
+        local amt = math_max(task.carry_amount or 0, (c and c.amount) or 0)
 
-        if dist_sqr_pos(npc_pos, dpos) <= ARRIVAL_DROPOFF_DIST_SQR then
-            local res = task.carry_resource or node.resource
-            local amt = task.carry_amount or 0
+        if not (dpos and dlvid) then
             if amt > 0 and zftl_economy and zftl_economy.add_resource then
                 zftl_economy.add_resource(faction_id, res, amt, "worker_gather")
             end
@@ -1204,6 +1194,29 @@ local function tick_gather_task(npc, npc_id, task, dt)
             )
             task.carry_amount   = 0
             task.carry_resource = nil
+            carried_cargo[npc_id] = nil
+            task.state          = "IDLE"
+            return
+        end
+
+        local cur_ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(npc_id) or nil
+        local d2 = dist_sqr_pos(npc_pos, dpos)
+        local near_arrived = (d2 <= ARRIVAL_DROPOFF_DIST_SQR)
+            or (npc:level_vertex_id() == dlvid)
+            or (cur_ord and cur_ord.mode == "move" and cur_ord.arrived and d2 <= (16.0 * 16.0))
+
+        if near_arrived then
+            if amt > 0 and zftl_economy and zftl_economy.add_resource then
+                zftl_economy.add_resource(faction_id, res, amt, "worker_gather")
+            end
+            zftl_events.emit("zftl_on_worker_task_completed",
+                make_event_handle(npc_id, handle, role, faction_id),
+                "gather",
+                { node_id = task.node_id, resource = res, amount = amt }
+            )
+            task.carry_amount   = 0
+            task.carry_resource = nil
+            carried_cargo[npc_id] = nil
             task.state          = "IDLE"
             return
         end
@@ -1636,12 +1649,52 @@ function get_task(npc_id)
     return npc_id and tasks_by_npc[npc_id] or nil
 end
 
+function has_cargo(npc_id)
+    local c = npc_id and carried_cargo[npc_id] or nil
+    return c ~= nil and (c.amount or 0) > 0
+end
+
+function assign_dropoff(npc_id, building_uid)
+    local npc, handle, role, faction_id = get_worker_info(npc_id)
+    if not (npc and is_worker_role(role)) then return false end
+    local c = carried_cargo[npc_id]
+    if not (c and (c.amount or 0) > 0) then return false end
+
+    local b, bp, blvid = resolve_building_target(building_uid)
+    if not (bp and blvid) then
+        bp, blvid = resolve_dropoff(faction_id, npc:position())
+    end
+    if not (bp and blvid) then return false end
+
+    tasks_by_npc[npc_id] = {
+        npc_id         = npc_id,
+        task_type      = "dropoff",
+        state          = "RETURN_DROPOFF",
+        role           = role,
+        faction_id     = faction_id,
+        building_uid   = building_uid,
+        carry_resource = c.resource,
+        carry_amount   = c.amount,
+        last_order_tg  = 0,
+    }
+    issue_worker_move(npc, npc_id, blvid, bp)
+    return true
+end
+
 -- Crisp floating world status label for active worker/task feedback (#4)
 function get_task_status_label(npc_id)
     local t = npc_id and tasks_by_npc[npc_id] or nil
-    if not t then return nil end
+    if not t then
+        local c = npc_id and carried_cargo[npc_id] or nil
+        if c and (c.amount or 0) > 0 then
+            return string.format("CARRY +%d", math_floor(c.amount))
+        end
+        return nil
+    end
 
-    if t.task_type == "build" then
+    if t.task_type == "dropoff" then
+        return string.format("DEPOSIT +%d", math_floor(t.carry_amount or 0))
+    elseif t.task_type == "build" then
         local b = t.building_uid and zftl_building and zftl_building.get_building
             and zftl_building.get_building(t.building_uid) or nil
         if t.state == "CONSTRUCT_OR_REPAIR" then
@@ -1810,9 +1863,61 @@ function on_medium_tick(dt)
                         tick_build_task(npc, npc_id, task, step)
                     elseif task.task_type == "bounty" then
                         tick_bounty_task(npc, npc_id, task, step)
+                    elseif task.task_type == "dropoff" then
+                        local b, dpos, dlvid = resolve_building_target(task.building_uid)
+                        if not (dpos and dlvid) then
+                            dpos, dlvid = resolve_dropoff(task.faction_id, npc:position())
+                        end
+                        local c = carried_cargo[npc_id]
+                        local res = task.carry_resource or (c and c.resource) or "supplies"
+                        local amt = math_max(task.carry_amount or 0, (c and c.amount) or 0)
+                        if amt <= 0 then
+                            clear_task(npc_id)
+                        elseif not (dpos and dlvid) then
+                            if zftl_economy and zftl_economy.add_resource then
+                                zftl_economy.add_resource(task.faction_id, res, amt, "worker_gather")
+                            end
+                            carried_cargo[npc_id] = nil
+                            clear_task(npc_id)
+                        else
+                            local npc_pos = npc:position()
+                            local d2 = dist_sqr_pos(npc_pos, dpos)
+                            local cur_ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(npc_id) or nil
+                            if d2 <= ARRIVAL_DROPOFF_DIST_SQR or npc:level_vertex_id() == dlvid
+                                or (cur_ord and cur_ord.mode == "move" and cur_ord.arrived and d2 <= (16.0 * 16.0)) then
+                                if zftl_economy and zftl_economy.add_resource then
+                                    zftl_economy.add_resource(task.faction_id, res, amt, "worker_gather")
+                                end
+                                carried_cargo[npc_id] = nil
+                                clear_task(npc_id)
+                            else
+                                issue_worker_move(npc, npc_id, dlvid, dpos)
+                            end
+                        end
                     elseif task.task_type == "trade" then
                         tick_trade_task(npc, npc_id, task, step)
                     end
+                end
+            end
+        end
+    end
+
+    -- 3. Auto-deposit preserved cargo if a manually-moved worker walks near any friendly dropoff (#4)
+    for npc_id, cargo in pairs(carried_cargo) do
+        if cargo and (cargo.amount or 0) > 0 and not tasks_by_npc[npc_id] then
+            local npc = level.object_by_id(npc_id)
+            if npc and npc:alive() then
+                local _, _, _, fac = get_worker_info(npc_id)
+                local dpos = resolve_dropoff(fac or p_fac, npc:position())
+                if dpos and dist_sqr_pos(npc:position(), dpos) <= ARRIVAL_DROPOFF_DIST_SQR then
+                    if zftl_economy and zftl_economy.add_resource then
+                        zftl_economy.add_resource(fac or p_fac, cargo.resource or "supplies", cargo.amount, "worker_gather")
+                    end
+                    carried_cargo[npc_id] = nil
+                end
+            else
+                if not is_npc_alive_or_offline_alive(npc_id) then
+                    carried_cargo[npc_id] = nil
                 end
             end
         end
@@ -1893,7 +1998,9 @@ end
 
 local function on_npc_death(victim, killer)
     if not victim then return end
-    clear_task(victim:id())
+    local vid = victim:id()
+    clear_task(vid)
+    carried_cargo[vid] = nil
     handle_bounty_kill(victim, killer)
 end
 
@@ -1918,6 +2025,7 @@ end
 
 local function on_match_start(match_cfg)
     tasks_by_npc   = {}
+    carried_cargo  = {}
     idle_cycle_idx = {}
     init_level(match_cfg and match_cfg.level_name or nil)
 end

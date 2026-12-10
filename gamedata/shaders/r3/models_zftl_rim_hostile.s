@@ -1,4 +1,4 @@
-function normal(shader, t_base, t_second, t_detail)
+local function build_rim(shader, t_base)
 	shader:begin("zftl_rim", "zftl_rim_vis")
 		:fog(true)
 		:zb(true, true)
@@ -15,7 +15,10 @@ function normal(shader, t_base, t_second, t_detail)
 		:sorting(3, false)
 end
 
-function normal_hq(shader, t_base, t_second, t_detail)
-	normal(shader, t_base, t_second, t_detail)
+function normal(shader, t_base, t_second, t_detail)
+	build_rim(shader, t_base)
 end
 
+function normal_hq(shader, t_base, t_second, t_detail)
+	build_rim(shader, t_base)
+end

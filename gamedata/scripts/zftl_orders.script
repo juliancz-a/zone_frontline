@@ -227,46 +227,58 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
         end
 
         if #worker_ids > 0 then
-            -- 1. Check nearby unfinished or damaged friendly building for engineers/generalists
+            local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+            -- 1. Check direct click on a friendly building (tight 6m radius so walking nearby works freely!)
             local target_bldg = nil
+            local dropoff_bldg = nil
             if zftl_building and zftl_building.get_faction_buildings then
-                local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
                 local bldgs = zftl_building.get_faction_buildings(p_fac)
-                local best_d2 = 16.0 * 16.0
+                local best_d2 = 6.0 * 6.0
                 for _, b in pairs(bldgs) do
-                    if b.pos and ((not b.completed) or ((b.hp or 1) < (b.max_hp or 1))) then
+                    if b.pos and (b.hp or 0) > 0 then
                         local dx = b.pos.x - click_pos.x
                         local dz = b.pos.z - click_pos.z
                         local d2 = dx * dx + dz * dz
                         if d2 <= best_d2 then
-                            best_d2 = d2
-                            target_bldg = b
+                            if (not b.completed) or ((b.hp or 1) < (b.max_hp or 1)) then
+                                best_d2 = d2
+                                target_bldg = b
+                            elseif b.is_dropoff or b.bldg_type == "hq" or b.bldg_type == "supply_crate" or b.bldg_type == "trader_post" then
+                                best_d2 = d2
+                                dropoff_bldg = b
+                            end
                         end
                     end
                 end
             end
 
-            -- 2. Check nearby DISCOVERED resource node (2D icon proximity OR 3D ground radius)
-            local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+            -- 2. Check direct click on a DISCOVERED resource node (2D icon click OR tight 5.5m radius)
             local node = nil
-            if not target_bldg then
+            if not target_bldg and not dropoff_bldg then
                 if ui_x and ui_y and zftl_workers.find_node_near_cursor then
                     node = zftl_workers.find_node_near_cursor(ui_x, ui_y, p_fac, true)
                 end
                 if not node and zftl_workers.find_node_near then
-                    local cand = zftl_workers.find_node_near(click_pos, 18.0)
+                    local cand = zftl_workers.find_node_near(click_pos, 5.5)
                     if cand and (not zftl_workers.is_node_discovered or zftl_workers.is_node_discovered(p_fac, cand.id)) then
                         node = cand
                     end
                 end
             end
 
-            if target_bldg or node then
+            if target_bldg or dropoff_bldg or node then
                 local handled_any = false
                 for i = 1, #worker_ids do
                     local w = worker_ids[i]
                     if target_bldg and zftl_workers.assign_build then
                         if zftl_workers.assign_build(w.id, target_bldg.uid) then
+                            handled_any = true
+                        else
+                            other_ids[#other_ids + 1] = w.id
+                        end
+                    elseif dropoff_bldg and zftl_workers.has_cargo and zftl_workers.has_cargo(w.id)
+                        and zftl_workers.assign_dropoff then
+                        if zftl_workers.assign_dropoff(w.id, dropoff_bldg.uid) then
                             handled_any = true
                         else
                             other_ids[#other_ids + 1] = w.id

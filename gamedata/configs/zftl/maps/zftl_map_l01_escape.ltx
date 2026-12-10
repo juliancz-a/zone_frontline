@@ -11,7 +11,7 @@ minimap_texture     = map\map_escape
 minimap_bound_rect  = -317.164, -633.718, 404.880, 811.627
 default_cam_pos     = -195, 45, -135
 zones               = zone_rookie_village, zone_car_park, zone_grain_mill, zone_rail_bridge, zone_farmstead, zone_north_outpost, zone_south_checkpoint
-nodes               = node_rv_salvage, node_underpass_salvage, node_abandoned_salvage, node_anom_trash, node_anom_crusher, node_anom_eater
+nodes               = node_rv_salvage, node_rv_west_salvage, node_sc_salvage, node_sc_depot_salvage, node_no_salvage, node_no_depot_salvage, node_cp_salvage, node_underpass_salvage, node_abandoned_salvage, node_sc_anom, node_anom_trash, node_anom_crusher, node_anom_eater
 faction_starts      = stalker:zone_rookie_village, bandit:zone_north_outpost, army:zone_south_checkpoint
 
 ; -----------------------------------------------------------------------------
@@ -223,6 +223,36 @@ display_name        = st_zftl_node_rv_salvage
 node_type           = salvage
 center              = -155.0, -19.5, -110.0
 
+[node_rv_west_salvage]
+display_name        = st_zftl_node_rv_west_salvage
+node_type           = salvage
+center              = -255.0, -20.0, -185.0
+
+[node_sc_salvage]
+display_name        = st_zftl_node_sc_salvage
+node_type           = salvage
+center              = -115.0, -27.0, -330.0
+
+[node_sc_depot_salvage]
+display_name        = st_zftl_node_sc_depot_salvage
+node_type           = salvage
+center              = -205.0, -28.0, -315.0
+
+[node_no_salvage]
+display_name        = st_zftl_node_no_salvage
+node_type           = salvage
+center              = 15.0, 14.5, 585.0
+
+[node_no_depot_salvage]
+display_name        = st_zftl_node_no_depot_salvage
+node_type           = salvage
+center              = -65.0, 14.5, 550.0
+
+[node_cp_salvage]
+display_name        = st_zftl_node_cp_salvage
+node_type           = salvage
+center              = 75.0, 2.5, -70.0
+
 [node_underpass_salvage]
 display_name        = st_zftl_node_underpass_salvage
 smart_terrain       = esc_smart_terrain_4_9
@@ -234,6 +264,11 @@ display_name        = st_zftl_node_abandoned_salvage
 smart_terrain       = esc_smart_terrain_6_6
 node_type           = salvage
 center              = 105.0, 6.0, 310.0
+
+[node_sc_anom]
+display_name        = st_zftl_node_sc_anom
+node_type           = anomaly_field
+center              = -65.0, -24.0, -280.0
 
 [node_anom_trash]
 display_name        = st_zftl_node_anom_trash

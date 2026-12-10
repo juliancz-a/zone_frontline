@@ -70,9 +70,27 @@ local FALLBACK_THEMES = {
 }
 
 local UI_CLICK_CANDIDATES = {
+    "interface\\inv_slot",
+    "device\\pda\\pda_tip",
+    "interface\\inv_properties",
+}
+
+local TRAIN_CLICK_CANDIDATES = {
     "device\\pda\\pda_tip",
     "interface\\inv_slot",
     "interface\\inv_properties",
+}
+
+local BLDG_DONE_CANDIDATES = {
+    "device\\pda\\pda_objective",
+    "device\\pda\\pda_news",
+    "device\\pda\\pda_tip",
+}
+
+local ERROR_CANDIDATES = {
+    "device\\pda\\pda_sos",
+    "detectors\\da-2_beep1",
+    "interface\\inv_drop",
 }
 
 local function sound_exists(rel_path)
@@ -113,6 +131,39 @@ function play_ui_click()
     if (tg - last_ui_tg) < UI_COOLDOWN_MS then return false end
     for i = 1, #UI_CLICK_CANDIDATES do
         if play_2d_ogg(UI_CLICK_CANDIDATES[i], 0.45) then
+            last_ui_tg = tg
+            return true
+        end
+    end
+    return false
+end
+
+function play_train_click()
+    local tg = time_global and time_global() or 0
+    if (tg - last_ui_tg) < UI_COOLDOWN_MS then return false end
+    for i = 1, #TRAIN_CLICK_CANDIDATES do
+        if play_2d_ogg(TRAIN_CLICK_CANDIDATES[i], 0.55) then
+            last_ui_tg = tg
+            return true
+        end
+    end
+    return false
+end
+
+function play_building_complete()
+    for i = 1, #BLDG_DONE_CANDIDATES do
+        if play_2d_ogg(BLDG_DONE_CANDIDATES[i], 0.70) then
+            return true
+        end
+    end
+    return false
+end
+
+function play_error()
+    local tg = time_global and time_global() or 0
+    if (tg - last_ui_tg) < UI_COOLDOWN_MS then return false end
+    for i = 1, #ERROR_CANDIDATES do
+        if play_2d_ogg(ERROR_CANDIDATES[i], 0.65) then
             last_ui_tg = tg
             return true
         end

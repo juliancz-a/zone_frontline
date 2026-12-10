@@ -248,6 +248,27 @@
 	<string id="st_zftl_node_rv_salvage">
 		<text>Village Salvage</text>
 	</string>
+	<string id="st_zftl_node_rv_west_salvage">
+		<text>West Village Salvage</text>
+	</string>
+	<string id="st_zftl_node_sc_salvage">
+		<text>Checkpoint Salvage</text>
+	</string>
+	<string id="st_zftl_node_sc_depot_salvage">
+		<text>South Road Salvage</text>
+	</string>
+	<string id="st_zftl_node_no_salvage">
+		<text>Outpost Salvage</text>
+	</string>
+	<string id="st_zftl_node_no_depot_salvage">
+		<text>North Road Salvage</text>
+	</string>
+	<string id="st_zftl_node_cp_salvage">
+		<text>Car Park Scrap</text>
+	</string>
+	<string id="st_zftl_node_sc_anom">
+		<text>South Gully Anomaly</text>
+	</string>
 	<string id="st_zftl_node_rv_hunting">
 		<text>Village Hunting</text>
 	</string>

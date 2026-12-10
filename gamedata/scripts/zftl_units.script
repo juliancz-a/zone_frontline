@@ -791,14 +791,18 @@ function enqueue_production(faction_id, template_id, building_uid)
         return false, "unknown_template"
     end
 
+    local is_player = (faction_id == get_player_faction())
+
     local b_ok, resolved_buid = check_building_requirement(faction_id, tpl, building_uid)
     if not b_ok then
+        if is_player and zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
         zftl_events.debug_log("units", "enqueue_production blocked for '%s': missing required building '%s'.",
             tostring(template_id), tostring(tpl.required_building))
         return false, "missing_building"
     end
 
     if not check_pop_cap(faction_id, tpl) then
+        if is_player and zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
         zftl_events.debug_log("units", "enqueue_production blocked for '%s': population cap reached for '%s'.",
             tostring(template_id), tostring(faction_id))
         return false, "pop_cap"
@@ -806,6 +810,7 @@ function enqueue_production(faction_id, template_id, building_uid)
 
     local costs = build_template_costs(tpl)
     if not try_spend_costs(faction_id, costs, "recruit:" .. tostring(template_id)) then
+        if is_player and zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
         zftl_events.debug_log("units", "enqueue_production blocked for '%s': insufficient resources for '%s'.",
             tostring(template_id), tostring(faction_id))
         return false, "insufficient_resources"
@@ -823,6 +828,9 @@ function enqueue_production(faction_id, template_id, building_uid)
         total_sec     = total_sec,
     }
 
+    if is_player and zftl_audio and zftl_audio.play_train_click then
+        zftl_audio.play_train_click()
+    end
     zftl_events.debug_log("units", "Queued '%s' for '%s' (queue=%d, time=%.1fs).",
         tostring(template_id), tostring(faction_id), #q, total_sec)
     return true, #q

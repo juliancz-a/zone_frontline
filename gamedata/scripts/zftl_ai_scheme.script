@@ -38,10 +38,11 @@ local npc_orders   = {}
 -- Idle stance anchors (for defensive / stand_ground when no active order exists)
 local idle_anchors = {}
 
-local INVALID_LVID         = 4294967295
-local ARRIVAL_DIST_SQR     = 2.25 * 2.25
-local COMBAT_RANGE_SQR     = 44.0 * 44.0   -- Max range to stop advancing and shoot target
-local CLOSE_ENGAGE_SQR     = 14.0 * 14.0   -- Close range: always yield to combat even if sight flickers
+local INVALID_LVID             = 4294967295
+local ARRIVAL_DIST_SQR         = 2.25 * 2.25
+local COMBAT_RANGE_SQR         = 34.0 * 34.0   -- Max range to stop advancing and shoot stalkers
+local MUTANT_COMBAT_RANGE_SQR  = 20.0 * 20.0   -- Closer effective range vs fast/low-profile mutants (#7)
+local CLOSE_ENGAGE_SQR         = 12.0 * 12.0   -- Close range: always yield to combat even if sight flickers
 local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for aggressive stance
 local DEFENSIVE_SCAN_SQR   = 38.0 * 38.0   -- Auto-acquire radius for defensive stance
 local DEFENSIVE_LEASH_SQR  = 20.0 * 20.0   -- Max drift from anchor in defensive stance
@@ -104,7 +105,8 @@ local function is_ready_to_shoot_target(npc, target)
     if d2 <= CLOSE_ENGAGE_SQR then
         return true
     end
-    if d2 <= COMBAT_RANGE_SQR and npc:see(target) then
+    local max_r2 = IsMonster(target) and MUTANT_COMBAT_RANGE_SQR or COMBAT_RANGE_SQR
+    if d2 <= max_r2 and npc:see(target) then
         return true
     end
     return false
@@ -156,8 +158,12 @@ local function kick_npc_immediately(npc, ord)
             ord.target_pos  = vector():set(target:position())
 
             if is_ready_to_shoot_target(npc, target) then
-                -- Do NOT force locomotion; face target and yield straight to combat AI!
-                state_mgr.set_state(npc, "threat_na", nil, nil, { look_object = target }, FAST_SET_EXTRA)
+                -- Snap aim & open fire IMMEDIATELY instead of hesitating!
+                state_mgr.set_state(npc, "threat_fire", nil, nil, { look_object = target }, FAST_SET_EXTRA)
+                pcall(function()
+                    local wpn = npc:best_weapon()
+                    if wpn then npc:set_item(object.fire1, wpn) end
+                end)
                 ord.needs_kick = false
                 return
             end
@@ -176,7 +182,11 @@ local function kick_npc_immediately(npc, ord)
             if be then spot_enemy(npc, be) end
         end
         if be and be:alive() and is_ready_to_shoot_target(npc, be) then
-            state_mgr.set_state(npc, "threat_na", nil, nil, { look_object = be }, FAST_SET_EXTRA)
+            state_mgr.set_state(npc, "threat_fire", nil, nil, { look_object = be }, FAST_SET_EXTRA)
+            pcall(function()
+                local wpn = npc:best_weapon()
+                if wpn then npc:set_item(object.fire1, wpn) end
+            end)
             ord.needs_kick = false
             return
         end
@@ -796,11 +806,11 @@ local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
     end
     if not (disp_tbl and disp_tbl.dispersion) then return end
 
-    local mult = zftl_config.get_number("zftl_combat", "npc_dispersion_mult", 0.45)
+    local mult = zftl_config.get_number("zftl_combat", "npc_dispersion_mult", 0.32)
     if npc then
         local be = npc:best_enemy()
         if be and IsMonster(be) then
-            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.70)
+            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.45)
             mult = mult * mmult
         end
     end

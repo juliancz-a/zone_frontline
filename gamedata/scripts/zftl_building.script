@@ -364,6 +364,17 @@ local function spawn_prop_object(tpl, pos, rally_lvid)
     return main_id, prop_ids
 end
 
+local function release_prop_object(prop_id)
+    if not prop_id then return end
+    prop_to_uid[prop_id] = nil
+    if alife_object and alife_release then
+        local se_obj = alife_object(prop_id)
+        if se_obj then
+            pcall(alife_release, se_obj)
+        end
+    end
+end
+
 local function release_building_props(b)
     if not b then return end
     if type(b.prop_ids) == "table" then
@@ -378,15 +389,30 @@ local function release_building_props(b)
     end
 end
 
-local function release_prop_object(prop_id)
-    if not prop_id then return end
-    prop_to_uid[prop_id] = nil
-    if alife_object and alife_release then
-        local se_obj = alife_object(prop_id)
-        if se_obj then
-            pcall(alife_release, se_obj)
+-- Small construction site marker (2 supply crates) spawned before worker completes the structure
+local function spawn_construction_site_props(pos, lvid)
+    if not (alife_create and db and db.actor and pos) then
+        return nil, {}
+    end
+    local spawn_vec = to_vector(pos)
+    if not spawn_vec then return nil, {} end
+    if not (lvid and lvid < INVALID_LVID) then
+        if zftl_raycast and zftl_raycast.find_nearest_lvid then
+            lvid = zftl_raycast.find_nearest_lvid(spawn_vec, 16.0)
         end
     end
+    if not (lvid and lvid < INVALID_LVID) then
+        lvid = db.actor:level_vertex_id()
+    end
+    if not (lvid and lvid < INVALID_LVID) then return nil, {} end
+
+    local gvid = db.actor:game_vertex_id()
+    local prop_ids = {}
+    local main_id = spawn_single_prop("zftl_sub_crate_wood", spawn_vec, lvid, gvid)
+    if main_id then prop_ids[#prop_ids + 1] = main_id end
+    local sub_id = spawn_single_prop("zftl_sub_crate_metal", vector():set(spawn_vec.x + 1.0, spawn_vec.y, spawn_vec.z + 0.6), lvid, gvid)
+    if sub_id then prop_ids[#prop_ids + 1] = sub_id end
+    return main_id, prop_ids
 end
 
 local function is_zone_owned_by(zone_id, faction_id)
@@ -775,14 +801,21 @@ function place_socket_building(faction_id, socket_id, bldg_type)
 
     if zftl_economy then
         if zftl_economy.can_afford and not zftl_economy.can_afford(faction_id, tpl) then
+            if faction_id == get_player_faction() and zftl_audio and zftl_audio.play_error then
+                zftl_audio.play_error()
+            end
             return nil, "insufficient_resources"
         end
         if zftl_economy.spend and not zftl_economy.spend(faction_id, tpl, "build:" .. bldg_type) then
+            if faction_id == get_player_faction() and zftl_audio and zftl_audio.play_error then
+                zftl_audio.play_error()
+            end
             return nil, "spend_failed"
         end
     end
 
-    local prop_id, prop_ids = spawn_prop_object(tpl, sock.pos, sock.rally_lvid)
+    -- Spawn small construction-site crates; full building prefab appears once Worker finishes building (#2)
+    local prop_id, prop_ids = spawn_construction_site_props(sock.pos, sock.rally_lvid)
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "socket",
@@ -795,9 +828,10 @@ function place_socket_building(faction_id, socket_id, bldg_type)
         rally_lvid = sock.rally_lvid,
         prop_id    = prop_id,
         prop_ids   = prop_ids,
-        progress   = 10,
+        progress   = 0,
         completed  = false,
     })
+    handle.full_props_spawned = false
 
     sock.occupied_uid = handle.uid
 
@@ -1154,14 +1188,20 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
 
     if zftl_economy then
         if zftl_economy.can_afford and not zftl_economy.can_afford(fac, tpl) then
+            if fac == get_player_faction() and zftl_audio and zftl_audio.play_error then
+                zftl_audio.play_error()
+            end
             return nil, "insufficient_resources"
         end
         if zftl_economy.spend and not zftl_economy.spend(fac, tpl, "build_defense:" .. bldg_type) then
+            if fac == get_player_faction() and zftl_audio and zftl_audio.play_error then
+                zftl_audio.play_error()
+            end
             return nil, "spend_failed"
         end
     end
 
-    local prop_id, prop_ids = spawn_prop_object(tpl, valid_pos, valid_lvid)
+    local prop_id, prop_ids = spawn_construction_site_props(valid_pos, valid_lvid)
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "defense",
@@ -1174,9 +1214,10 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
         rally_lvid = valid_lvid,
         prop_id    = prop_id,
         prop_ids   = prop_ids,
-        progress   = 25,
+        progress   = 0,
         completed  = false,
     })
+    handle.full_props_spawned = false
 
     if not maybe_bldg_type and placement_state.active then
         cancel_free_placement()
@@ -1216,6 +1257,26 @@ local function complete_building(b)
     b.hp        = math_max(b.hp or 1, b.max_hp or 1)
     if b.hp > (b.max_hp or 1) then
         b.hp = b.max_hp
+    end
+
+    -- Replace construction-site crates with the full completed building prefab!
+    if b.full_props_spawned == false then
+        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+        if tpl and b.pos then
+            release_building_props(b)
+            local prop_id, prop_ids = spawn_prop_object(tpl, b.pos, b.rally_lvid)
+            b.prop_id  = prop_id
+            b.prop_ids = prop_ids or {}
+            if prop_id then prop_to_uid[prop_id] = b.uid end
+            for i = 1, #b.prop_ids do
+                prop_to_uid[b.prop_ids[i]] = b.uid
+            end
+        end
+        b.full_props_spawned = true
+    end
+
+    if b.faction_id == get_player_faction() and zftl_audio and zftl_audio.play_building_complete then
+        zftl_audio.play_building_complete()
     end
 
     if zftl_events and zftl_events.emit then
@@ -1429,17 +1490,7 @@ function on_medium_tick(dt)
         local uid = uids[i]
         local b = buildings_by_uid[uid]
         if b then
-            if not b.completed then
-                local prev_p = tonumber(b.progress) or 0
-                local next_p = math_min(100.0, prev_p + AUTO_PROGRESS_PCT_PER_SEC * dt)
-                local frac = math_max(0, next_p - prev_p) / 100.0
-                b.progress = next_p
-                b.hp = math_min(b.max_hp or 1000, math_floor((b.hp or 1) + (b.max_hp or 1000) * frac + 0.5))
-                if b.progress >= 100.0 then
-                    complete_building(b)
-                end
-            end
-
+            -- Construction ONLY advances when an assigned Worker arrives and hammers (#2)
             local destroyed = false
             if b.completed then
                 local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or

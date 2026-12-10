@@ -3,6 +3,11 @@
 	<wheel_catcher x="0" y="0" width="1048" height="768" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="1" scroll_profile="default"/>
 	<wheel_spacer x="0" y="0" width="1024" height="3200"/>
 
+	<!-- Soft AoE2-Style Grey 3D World Fog of War Shroud Tile (pooled behind markers/HUD) -->
+	<world_fog_cell x="0" y="0" width="86" height="77" stretch="1">
+		<texture r="20" g="24" b="26" a="68">ui_inGame2_white_rect</texture>
+	</world_fog_cell>
+
 	<!-- 2D World-Projected Unit Badge & Task Label Templates (pooled in zftl_ui.script) -->
 	<unit_task_txt x="0" y="0" width="96" height="14" stretch="1">
 		<text r="250" g="215" b="110" font="letterica16" align="c" vert_align="c"></text>
