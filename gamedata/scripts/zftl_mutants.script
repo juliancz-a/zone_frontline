@@ -1,0 +1,1133 @@
+--[[
+    Zone Frontline — Mutant Lairs, Threat Director & Bounty Registry (zftl_mutants.script)
+
+    Manages:
+      - Verified vanilla mutant squad pools (validated with ini_sys:section_exist)
+      - Anomaly Field & Hunting Ground guardian packs (capped at MAX_ACTIVE_MUTANT_SQUADS)
+      - Periodic multi-faction raid waves (accelerated during Emissions / Psy-Storms)
+        with time-scaled tiers (0-5m Tier 1, 5-12m Tier 2, 12m+ Tier 3)
+      - Elite bounty tracking & pruning for Bounty Hunter specialists
+      - Save/load state serialization under `st.mutants`
+
+    Stores numeric IDs and primitive tables ONLY (never caches C++ userdata).
+--]]
+
+local level         = level
+local alife         = alife
+local alife_object  = alife_object
+local alife_create  = alife_create
+local alife_release = alife_release
+local pairs         = pairs
+local ipairs        = ipairs
+local next          = next
+local tonumber      = tonumber
+local tostring      = tostring
+local type          = type
+local pcall         = pcall
+local math_floor    = math.floor
+local math_random   = math.random
+local math_max      = math.max
+local math_min      = math.min
+local math_huge     = math.huge
+local math_cos      = math.cos
+local math_sin      = math.sin
+local math_pi       = math.pi
+local table_remove  = table.remove
+local string_find   = string.find
+local string_lower  = string.lower
+local vector        = vector
+local IsMonster     = IsMonster
+
+local INVALID_LVID = 4294967295
+
+MAX_ACTIVE_MUTANT_SQUADS = 6
+
+local WAVE_INTERVAL_MIN       = 90.0
+local WAVE_INTERVAL_MAX       = 120.0
+local SURGE_WAVE_RATE_MULT    = 2.5
+local GUARDIAN_CHECK_INTERVAL = 16.0
+local GUARDIAN_NODE_COOLDOWN  = 45.0
+local GUARDIAN_NEAR_DIST_SQR  = 45.0 * 45.0
+local RAID_MIN_SPAWN_DIST_SQR = 70.0 * 70.0
+local RAID_NUDGE_DIST_SQR     = 28.0 * 28.0
+local OFFLINE_GRACE_SEC       = 5.0
+
+-- Verified vanilla Anomaly mutant squad pools
+local TIER_POOLS = {
+    [1] = { "simulation_dog", "simulation_boar", "simulation_flesh" },
+    [2] = { "simulation_pseudodog", "simulation_snork", "simulation_cat" },
+    [3] = { "simulation_bloodsucker", "simulation_bloodsucker_1_2" },
+}
+
+local FALLBACK_POOL = { "simulation_dog", "simulation_boar" }
+
+local GUARDIAN_PREFS = {
+    hunting_ground = {
+        [1] = { "simulation_boar", "simulation_flesh", "simulation_dog" },
+        [2] = { "simulation_cat", "simulation_pseudodog", "simulation_boar" },
+        [3] = { "simulation_pseudodog", "simulation_snork", "simulation_cat" },
+    },
+    anomaly_field = {
+        [1] = { "simulation_dog", "simulation_flesh", "simulation_boar" },
+        [2] = { "simulation_snork", "simulation_cat", "simulation_pseudodog" },
+        [3] = { "simulation_bloodsucker", "simulation_snork", "simulation_pseudodog" },
+    },
+}
+
+local ELITE_PATTERNS = {
+    "pseudodog",
+    "snork",
+    "bloodsucker",
+    "psysucker",
+    "chimera",
+    "controller",
+    "burer",
+    "gigant",
+}
+
+local POWER_RANK = {
+    { pattern = "bloodsucker", score = 100 },
+    { pattern = "psysucker",   score = 95 },
+    { pattern = "chimera",     score = 110 },
+    { pattern = "gigant",      score = 120 },
+    { pattern = "controller",  score = 105 },
+    { pattern = "burer",       score = 100 },
+    { pattern = "snork",       score = 75 },
+    { pattern = "pseudodog",   score = 65 },
+    { pattern = "cat",         score = 45 },
+    { pattern = "boar",        score = 35 },
+    { pattern = "flesh",       score = 25 },
+    { pattern = "dog",         score = 20 },
+}
+
+-- Runtime & serializable state (numeric IDs and primitives only)
+local current_level      = nil
+local mutant_squads      = {} -- { [squad_id] = { squad_id, section, role, node_id, target_zone_id, target_smart, target_pos, target_lvid, is_surge_wave, member_ids, spawned_sec } }
+local tracked_mutants    = {} -- { [npc_id]   = { npc_id, squad_id, section, role, level_name } }
+local bounties           = {} -- { [npc_id]   = { npc_id, id, target_id, section, reward, is_elite, level_name, spawned_sec } }
+local recent_elite_cache = {} -- non-serialized short-lived cache for same-tick death callbacks
+local node_cooldowns     = {} -- { [node_id]  = remaining_sec }
+local elapsed_sec        = 0.0
+local wave_timer         = 100.0
+local guardian_timer     = 2.0
+
+-- ---------------------------------------------------------------------------
+-- Geometry & Section Helpers
+-- ---------------------------------------------------------------------------
+local function to_plain_pos(p)
+    if not p then return nil end
+    if p.x ~= nil and p.y ~= nil and p.z ~= nil then
+        return {
+            x = tonumber(p.x) or 0,
+            y = tonumber(p.y) or 0,
+            z = tonumber(p.z) or 0,
+        }
+    end
+    return nil
+end
+
+local function to_vector(p)
+    if not p then return nil end
+    if type(p) == "userdata" then
+        return p
+    end
+    if type(p) == "table" and p.x ~= nil and p.y ~= nil and p.z ~= nil then
+        return vector():set(tonumber(p.x) or 0, tonumber(p.y) or 0, tonumber(p.z) or 0)
+    end
+    return nil
+end
+
+local function dist_sqr_pos(a, b)
+    if not (a and b) then return math_huge end
+    local dx = (a.x or 0) - (b.x or 0)
+    local dy = (a.y or 0) - (b.y or 0)
+    local dz = (a.z or 0) - (b.z or 0)
+    return dx * dx + dy * dy + dz * dz
+end
+
+local function get_max_squad_cap()
+    if zftl_config and zftl_config.get_number then
+        return math_max(1, math_floor(zftl_config.get_number("zftl_mutants", "max_active_squads", MAX_ACTIVE_MUTANT_SQUADS)))
+    end
+    return MAX_ACTIVE_MUTANT_SQUADS
+end
+
+local function next_wave_cooldown()
+    return WAVE_INTERVAL_MIN + math_random() * (WAVE_INTERVAL_MAX - WAVE_INTERVAL_MIN)
+end
+
+local function is_valid_lvid(lvid)
+    return lvid ~= nil and lvid >= 0 and lvid < INVALID_LVID
+end
+
+local function resolve_valid_lvid(pos, radius)
+    local vec = to_vector(pos)
+    if not vec then return nil, nil end
+
+    if zftl_raycast and zftl_raycast.find_nearest_lvid then
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(vec, radius or 24.0)
+        if is_valid_lvid(lvid) then
+            local p = vpos or (level.vertex_position and level.vertex_position(lvid)) or vec
+            return lvid, to_plain_pos(p)
+        end
+    end
+
+    if level and level.vertex_id then
+        local lvid = level.vertex_id(vec)
+        if is_valid_lvid(lvid) then
+            local p = (level.vertex_position and level.vertex_position(lvid)) or vec
+            return lvid, to_plain_pos(p)
+        end
+    end
+
+    return nil, nil
+end
+
+local function resolve_valid_squad_section(candidates)
+    if not ini_sys then return nil end
+
+    if type(candidates) == "table" and #candidates > 0 then
+        -- Shuffle order via random start offset so variety stays high
+        local n = #candidates
+        local start_idx = math_random(1, n)
+        for offset = 0, n - 1 do
+            local idx = ((start_idx + offset - 1) % n) + 1
+            local sec = candidates[idx]
+            if sec and ini_sys:section_exist(sec) then
+                return sec
+            end
+        end
+    end
+
+    for i = 1, #FALLBACK_POOL do
+        local sec = FALLBACK_POOL[i]
+        if ini_sys:section_exist(sec) then
+            return sec
+        end
+    end
+
+    return nil
+end
+
+local function get_current_tier(boost)
+    local tier = 1
+    if elapsed_sec >= 720.0 then
+        tier = 3
+    elseif elapsed_sec >= 300.0 then
+        tier = 2
+    end
+    if boost and boost > 0 then
+        tier = math_min(3, tier + boost)
+    end
+    return tier
+end
+
+local function is_elite_section(sec)
+    if type(sec) ~= "string" or sec == "" then return false end
+    local low = string_lower(sec)
+    for i = 1, #ELITE_PATTERNS do
+        if string_find(low, ELITE_PATTERNS[i], 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function get_section_power(sec)
+    if type(sec) ~= "string" then return 0 end
+    local low = string_lower(sec)
+    for i = 1, #POWER_RANK do
+        if string_find(low, POWER_RANK[i].pattern, 1, true) then
+            return POWER_RANK[i].score
+        end
+    end
+    return 10
+end
+
+local function get_bounty_reward_values()
+    local econ_gen = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or nil
+    local base_rwd  = (econ_gen and tonumber(econ_gen.bounty_base_reward)) or 850
+    local elite_rwd = (econ_gen and tonumber(econ_gen.bounty_elite_reward)) or 1800
+    return base_rwd, elite_rwd
+end
+
+local function is_emission_or_psystorm_active()
+    if surge_manager and surge_manager.is_started then
+        local ok, active = pcall(surge_manager.is_started)
+        if ok and active == true then
+            return true
+        end
+    end
+    if psi_storm_manager and psi_storm_manager.is_started then
+        local ok, active = pcall(psi_storm_manager.is_started)
+        if ok and active == true then
+            return true
+        end
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Alive / Prune Helpers (Never cache userdata)
+-- ---------------------------------------------------------------------------
+local function is_mutant_alive(npc_id, allow_offline_grace, spawned_sec)
+    if not npc_id then return false end
+
+    local obj = level and level.object_by_id and level.object_by_id(npc_id) or nil
+    if obj then
+        return obj:alive() == true
+    end
+
+    local se_obj = alife_object and alife_object(npc_id) or nil
+    if not se_obj then
+        return false
+    end
+    if se_obj.alive and not se_obj:alive() then
+        return false
+    end
+
+    if allow_offline_grace then
+        local age = elapsed_sec - (tonumber(spawned_sec) or elapsed_sec)
+        if age >= 0 and age < OFFLINE_GRACE_SEC then
+            return true
+        end
+        return false
+    end
+
+    return true
+end
+
+local function prune_bounties()
+    for npc_id, b in pairs(bounties) do
+        local wrong_level = (current_level and b.level_name and b.level_name ~= "" and b.level_name ~= current_level)
+        if wrong_level or not is_mutant_alive(npc_id, true, b.spawned_sec) then
+            bounties[npc_id] = nil
+        end
+    end
+end
+
+local function prune_all()
+    for npc_id, m in pairs(tracked_mutants) do
+        if not is_mutant_alive(npc_id, false, nil) then
+            tracked_mutants[npc_id] = nil
+            bounties[npc_id] = nil
+        elseif current_level and m.level_name and m.level_name ~= "" and m.level_name ~= current_level then
+            tracked_mutants[npc_id] = nil
+            bounties[npc_id] = nil
+        end
+    end
+
+    for sq_id, sq_rec in pairs(mutant_squads) do
+        local se_sq = alife_object and alife_object(sq_id) or nil
+        if not se_sq then
+            mutant_squads[sq_id] = nil
+        else
+            local mids = sq_rec.member_ids
+            if type(mids) == "table" then
+                for i = #mids, 1, -1 do
+                    local mid = mids[i]
+                    if not tracked_mutants[mid] then
+                        table_remove(mids, i)
+                    end
+                end
+            end
+            if not mids or #mids == 0 then
+                mutant_squads[sq_id] = nil
+            end
+        end
+    end
+
+    prune_bounties()
+end
+
+local function get_active_squad_count()
+    local cnt = 0
+    for _ in pairs(mutant_squads) do
+        cnt = cnt + 1
+    end
+    return cnt
+end
+
+-- ---------------------------------------------------------------------------
+-- Bounty Registration
+-- ---------------------------------------------------------------------------
+local function register_bounty(npc_id, sec, is_elite_flag)
+    if not npc_id then return end
+    local base_rwd, elite_rwd = get_bounty_reward_values()
+    local elite = (is_elite_flag == true) or is_elite_section(sec)
+    local reward = elite and elite_rwd or base_rwd
+
+    bounties[npc_id] = {
+        npc_id      = npc_id,
+        id          = npc_id,
+        target_id   = npc_id,
+        section     = tostring(sec or "mutant"),
+        reward      = reward,
+        is_elite    = elite,
+        level_name  = tostring(current_level or ""),
+        spawned_sec = elapsed_sec,
+    }
+    if elite then
+        recent_elite_cache[npc_id] = true
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Mutant Squad Spawner
+-- ---------------------------------------------------------------------------
+local function spawn_mutant_squad_at(candidates, pos, opts)
+    if not (db and db.actor and alife) then return nil end
+    local sim = alife()
+    if not sim then return nil end
+
+    local sec = resolve_valid_squad_section(candidates)
+    if not sec then
+        zftl_events.log("mutants", "No valid mutant squad section found in ini_sys.")
+        return nil
+    end
+
+    local lvid, vpos = resolve_valid_lvid(pos, 28.0)
+    if not (is_valid_lvid(lvid) and vpos) then
+        lvid, vpos = resolve_valid_lvid(pos, 48.0)
+    end
+    if not (is_valid_lvid(lvid) and vpos) then
+        zftl_events.debug_log("mutants", "Skipped spawn '%s': no valid AI-Mesh vertex.", sec)
+        return nil
+    end
+
+    local vec_pos = to_vector(vpos)
+    local gvid = db.actor:game_vertex_id()
+    local se_squad = alife_create(sec, vec_pos, lvid, gvid)
+    if not se_squad then
+        zftl_events.log("mutants", "alife_create failed for mutant squad '%s'.", sec)
+        return nil
+    end
+
+    local role           = opts and opts.role or "guardian"
+    local node_id        = opts and opts.node_id or nil
+    local target_zone_id = opts and opts.target_zone_id or nil
+    local target_smart   = opts and opts.target_smart or nil
+    local target_pos     = opts and to_plain_pos(opts.target_pos) or nil
+    local target_lvid    = opts and tonumber(opts.target_lvid) or nil
+    local is_surge_wave  = opts and (opts.is_surge_wave == true) or false
+    local is_raid        = (role == "raid")
+
+    pcall(function()
+        se_squad.always_arrived = true
+        if target_smart and SIMBOARD and SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[target_smart] then
+            se_squad.scripted_target = target_smart
+            if is_raid then
+                se_squad.rush_to_target = true
+            end
+        end
+    end)
+
+    se_squad:create_npc(nil, vec_pos, lvid, gvid)
+
+    local member_ids = {}
+    local member_secs = {}
+    local registered_bounty = false
+
+    for k in se_squad:squad_members() do
+        local se_npc = k.object or (k.id and sim:object(k.id))
+        if se_npc then
+            SIMBOARD:setup_squad_and_group(se_npc)
+            SendScriptCallback("squad_on_npc_creation", se_squad, se_npc, nil)
+
+            local nid = se_npc.id
+            local nsec = (se_npc.section_name and se_npc:section_name()) or sec
+            member_ids[#member_ids + 1] = nid
+            member_secs[nid] = nsec
+
+            tracked_mutants[nid] = {
+                npc_id     = nid,
+                squad_id   = se_squad.id,
+                section    = tostring(nsec),
+                role       = role,
+                level_name = tostring(current_level or ""),
+            }
+
+            if is_elite_section(nsec) then
+                register_bounty(nid, nsec, true)
+                registered_bounty = true
+            end
+        end
+    end
+
+    if #member_ids == 0 then
+        pcall(alife_release, se_squad)
+        return nil
+    end
+
+    -- For raid waves without an intrinsically elite mutant, mark the strongest member as a bounty
+    if is_raid and not registered_bounty then
+        local best_id = member_ids[1]
+        local best_score = -1
+        for i = 1, #member_ids do
+            local nid = member_ids[i]
+            local sc = get_section_power(member_secs[nid])
+            if sc > best_score then
+                best_score = sc
+                best_id = nid
+            end
+        end
+        if best_id then
+            register_bounty(best_id, member_secs[best_id], is_elite_section(member_secs[best_id]))
+        end
+    end
+
+    local rec = {
+        squad_id       = se_squad.id,
+        section        = sec,
+        role           = role,
+        node_id        = node_id,
+        target_zone_id = target_zone_id,
+        target_smart   = target_smart,
+        target_pos     = target_pos,
+        target_lvid    = is_valid_lvid(target_lvid) and target_lvid or nil,
+        is_surge_wave  = is_surge_wave,
+        member_ids     = member_ids,
+        spawned_sec    = elapsed_sec,
+    }
+    mutant_squads[se_squad.id] = rec
+
+    return rec
+end
+
+-- ---------------------------------------------------------------------------
+-- Node & Zone Resolution Helpers
+-- ---------------------------------------------------------------------------
+local function collect_guardian_nodes()
+    local result = {}
+    local raw_nodes = (zftl_workers and zftl_workers.get_nodes) and zftl_workers.get_nodes() or nil
+
+    if type(raw_nodes) == "table" and next(raw_nodes) ~= nil then
+        for nid, n in pairs(raw_nodes) do
+            if type(n) == "table" and (n.node_type == "anomaly_field" or n.node_type == "hunting_ground") and n.pos then
+                result[#result + 1] = {
+                    id            = tostring(n.id or nid),
+                    node_type     = n.node_type,
+                    smart_terrain = n.smart_terrain,
+                    pos           = to_plain_pos(n.pos),
+                }
+            end
+        end
+        return result
+    end
+
+    local map_cfg = (zftl_registry and zftl_registry.get_map_config and current_level)
+        and zftl_registry.get_map_config(current_level) or nil
+    if map_cfg and type(map_cfg.nodes) == "table" then
+        for nid, ndef in pairs(map_cfg.nodes) do
+            if ndef.node_type == "anomaly_field" or ndef.node_type == "hunting_ground" then
+                local raw_pos = nil
+                if ndef.smart_terrain and SIMBOARD and SIMBOARD.smarts_by_names then
+                    local sm = SIMBOARD.smarts_by_names[ndef.smart_terrain]
+                    if sm and sm.position then
+                        raw_pos = to_plain_pos(sm.position)
+                    end
+                end
+                raw_pos = raw_pos or to_plain_pos(ndef.center)
+                if raw_pos then
+                    result[#result + 1] = {
+                        id            = tostring(nid),
+                        node_type     = ndef.node_type,
+                        smart_terrain = ndef.smart_terrain,
+                        pos           = raw_pos,
+                    }
+                end
+            end
+        end
+    end
+
+    return result
+end
+
+local function node_has_active_guardian(node)
+    for _, sq in pairs(mutant_squads) do
+        if sq.role == "guardian" and sq.node_id == node.id and type(sq.member_ids) == "table" and #sq.member_ids > 0 then
+            return true
+        end
+    end
+
+    if node.pos and level and level.object_by_id then
+        for npc_id, m in pairs(tracked_mutants) do
+            if m.role == "guardian" then
+                local obj = level.object_by_id(npc_id)
+                if obj and obj:alive() then
+                    local p = obj:position()
+                    if p and dist_sqr_pos(node.pos, p) <= GUARDIAN_NEAR_DIST_SQR then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+local function maintain_node_guardians()
+    local cap = get_max_squad_cap()
+    if get_active_squad_count() >= cap then
+        return
+    end
+
+    local gnodes = collect_guardian_nodes()
+    if #gnodes == 0 then return end
+
+    local tier = get_current_tier(0)
+    local start_idx = math_random(1, #gnodes)
+
+    for offset = 0, #gnodes - 1 do
+        if get_active_squad_count() >= cap then
+            break
+        end
+        local node = gnodes[((start_idx + offset - 1) % #gnodes) + 1]
+        local cd = node_cooldowns[node.id] or 0
+        if cd <= 0 and not node_has_active_guardian(node) then
+            local prefs = (GUARDIAN_PREFS[node.node_type] and GUARDIAN_PREFS[node.node_type][tier])
+                or TIER_POOLS[tier] or TIER_POOLS[1]
+
+            -- Offset slightly from node center so mutants don't spawn inside an anomaly core
+            local angle = math_random() * math_pi * 2.0
+            local offset_dist = (node.node_type == "anomaly_field") and 14.0 or 8.0
+            local probe = {
+                x = node.pos.x + math_cos(angle) * offset_dist,
+                y = node.pos.y,
+                z = node.pos.z + math_sin(angle) * offset_dist,
+            }
+
+            local rec = spawn_mutant_squad_at(prefs, probe, {
+                role         = "guardian",
+                node_id      = node.id,
+                target_smart = node.smart_terrain,
+                target_pos   = node.pos,
+            })
+            if rec then
+                node_cooldowns[node.id] = GUARDIAN_NODE_COOLDOWN
+                zftl_events.debug_log("mutants", "Spawned guardian '%s' (sq=%d) at node '%s'.",
+                    rec.section, rec.squad_id, node.id)
+                -- Spawn at most one guardian pack per slow tick check to avoid frame spikes
+                break
+            else
+                node_cooldowns[node.id] = 15.0
+            end
+        end
+    end
+end
+
+local function pick_raid_target_zone(explicit_zone_id)
+    if explicit_zone_id and zftl_territory and zftl_territory.get_zone then
+        local z = zftl_territory.get_zone(explicit_zone_id)
+        if z and z.pos then return z end
+    end
+
+    local zones = {}
+    if zftl_territory and zftl_territory.get_zone_list then
+        zones = zftl_territory.get_zone_list() or {}
+    elseif zftl_registry and zftl_registry.get_map_config and current_level then
+        local map_cfg = zftl_registry.get_map_config(current_level)
+        if map_cfg and type(map_cfg.zones) == "table" then
+            for zid, zd in pairs(map_cfg.zones) do
+                zones[#zones + 1] = {
+                    id            = tostring(zd.id or zid),
+                    smart_terrain = zd.smart_terrain,
+                    pos           = to_plain_pos(zd.center),
+                }
+            end
+        end
+    end
+
+    if #zones == 0 then return nil end
+
+    local active_zones = {}
+    local fallback_zones = {}
+    for i = 1, #zones do
+        local z = zones[i]
+        if z and z.pos then
+            fallback_zones[#fallback_zones + 1] = z
+            if (z.owner and z.owner ~= "") or (z.capturing_faction and z.capturing_faction ~= "") then
+                active_zones[#active_zones + 1] = z
+            end
+        end
+    end
+
+    local pool = (#active_zones > 0) and active_zones or fallback_zones
+    if #pool == 0 then return nil end
+    return pool[math_random(1, #pool)]
+end
+
+local function pick_raid_spawn_point(target_zone)
+    local tpos = target_zone and target_zone.pos
+    if not tpos then return nil end
+
+    local candidates = {}
+
+    -- 1. Prefer perimeter resource nodes far enough from target zone
+    local all_nodes = (zftl_workers and zftl_workers.get_nodes) and zftl_workers.get_nodes() or nil
+    if type(all_nodes) == "table" then
+        for _, n in pairs(all_nodes) do
+            if n and n.pos and dist_sqr_pos(n.pos, tpos) >= RAID_MIN_SPAWN_DIST_SQR then
+                candidates[#candidates + 1] = to_plain_pos(n.pos)
+            end
+        end
+    end
+
+    -- 2. Or distant map zones
+    if #candidates == 0 and zftl_territory and zftl_territory.get_zone_list then
+        local zlist = zftl_territory.get_zone_list() or {}
+        for i = 1, #zlist do
+            local z = zlist[i]
+            if z and z.pos and z.id ~= target_zone.id and dist_sqr_pos(z.pos, tpos) >= RAID_MIN_SPAWN_DIST_SQR then
+                candidates[#candidates + 1] = to_plain_pos(z.pos)
+            end
+        end
+    end
+
+    -- 3. Fallback: radial perimeter ring around target zone clamped inside map bounds
+    if #candidates == 0 then
+        local map_cfg = (zftl_registry and zftl_registry.get_map_config and current_level)
+            and zftl_registry.get_map_config(current_level) or nil
+        local bmin = map_cfg and map_cfg.bounds_min
+        local bmax = map_cfg and map_cfg.bounds_max
+
+        for _ = 1, 6 do
+            local ang = math_random() * math_pi * 2.0
+            local dist = 95.0 + math_random() * 35.0
+            local px = tpos.x + math_cos(ang) * dist
+            local pz = tpos.z + math_sin(ang) * dist
+            if bmin and bmax then
+                px = math_max(bmin.x + 25.0, math_min(bmax.x - 25.0, px))
+                pz = math_max(bmin.z + 25.0, math_min(bmax.z - 25.0, pz))
+            end
+            candidates[#candidates + 1] = { x = px, y = tpos.y, z = pz }
+        end
+    end
+
+    if #candidates == 0 then return nil end
+
+    local start_idx = math_random(1, #candidates)
+    for offset = 0, #candidates - 1 do
+        local probe = candidates[((start_idx + offset - 1) % #candidates) + 1]
+        local lvid, vpos = resolve_valid_lvid(probe, 30.0)
+        if is_valid_lvid(lvid) and vpos then
+            return vpos
+        end
+    end
+
+    return nil
+end
+
+local function nudge_raid_squads()
+    for sq_id, sq in pairs(mutant_squads) do
+        if sq.role == "raid" then
+            local se_sq = alife_object and alife_object(sq_id) or nil
+            if se_sq and sq.target_smart and SIMBOARD and SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[sq.target_smart] then
+                if se_sq.scripted_target ~= sq.target_smart then
+                    pcall(function()
+                        se_sq.scripted_target = sq.target_smart
+                        se_sq.rush_to_target = true
+                    end)
+                end
+            end
+
+            local tlvid = sq.target_lvid
+            local tpos = sq.target_pos
+            if not is_valid_lvid(tlvid) and tpos then
+                tlvid = resolve_valid_lvid(tpos, 24.0)
+                sq.target_lvid = tlvid
+            end
+
+            if is_valid_lvid(tlvid) and tpos and type(sq.member_ids) == "table" and level and level.object_by_id then
+                for i = 1, #sq.member_ids do
+                    local obj = level.object_by_id(sq.member_ids[i])
+                    if obj and obj:alive() then
+                        local has_enemy = false
+                        local ok_e, enemy = pcall(function() return obj:best_enemy() end)
+                        if ok_e and enemy then
+                            has_enemy = true
+                        end
+                        if not has_enemy then
+                            local opos = obj:position()
+                            if opos and dist_sqr_pos(opos, tpos) > RAID_NUDGE_DIST_SQR then
+                                pcall(function()
+                                    obj:set_dest_level_vertex_id(tlvid)
+                                end)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Public API
+-- ---------------------------------------------------------------------------
+function init_level(level_name)
+    local lvl = level_name or (level and level.present and level.present() and level.name and level.name()) or nil
+    clear_all()
+    current_level  = lvl
+    wave_timer     = next_wave_cooldown()
+    guardian_timer = 2.0
+
+    zftl_events.debug_log("mutants", "Initialized mutant director for level '%s' (cap=%d).",
+        tostring(lvl), get_max_squad_cap())
+    return true
+end
+
+function spawn_mutant_wave(target_zone_id, is_surge_wave)
+    prune_all()
+
+    local cap = get_max_squad_cap()
+    if get_active_squad_count() >= cap then
+        zftl_events.debug_log("mutants", "Wave skipped: active mutant squads at cap (%d).", cap)
+        return nil
+    end
+
+    local target_zone = pick_raid_target_zone(target_zone_id)
+    if not target_zone then
+        zftl_events.debug_log("mutants", "Wave skipped: no valid target zone.")
+        return nil
+    end
+
+    local spawn_pos = pick_raid_spawn_point(target_zone)
+    if not spawn_pos then
+        zftl_events.debug_log("mutants", "Wave skipped: no valid perimeter AI-Mesh spawn point.")
+        return nil
+    end
+
+    local surge_active = (is_surge_wave == true) or is_emission_or_psystorm_active()
+    local tier = get_current_tier(surge_active and 1 or 0)
+    local pool = TIER_POOLS[tier] or TIER_POOLS[1]
+
+    local target_lvid = tonumber(target_zone.lvid)
+    if not is_valid_lvid(target_lvid) and target_zone.pos then
+        target_lvid = resolve_valid_lvid(target_zone.pos, 24.0)
+    end
+
+    local rec = spawn_mutant_squad_at(pool, spawn_pos, {
+        role           = "raid",
+        target_zone_id = target_zone.id,
+        target_smart   = target_zone.smart_terrain,
+        target_pos     = target_zone.pos,
+        target_lvid    = target_lvid,
+        is_surge_wave  = surge_active,
+    })
+
+    if not rec then
+        return nil
+    end
+
+    local wave_ctx = {
+        level_name     = current_level or (level and level.present() and level.name()) or "",
+        section        = rec.section,
+        target_zone_id = target_zone.id,
+        is_surge_wave  = surge_active,
+        squad_id       = rec.squad_id,
+        member_ids     = rec.member_ids,
+    }
+    zftl_events.emit("zftl_on_mutant_wave_spawned", wave_ctx)
+    zftl_events.log("mutants", "Spawned %s mutant wave '%s' (sq=%d, members=%d) -> zone '%s'.",
+        surge_active and "SURGE" or ("T" .. tostring(tier)),
+        rec.section, rec.squad_id, #rec.member_ids, tostring(target_zone.id))
+
+    return wave_ctx
+end
+
+function on_slow_tick(dt)
+    dt = tonumber(dt) or 0
+    if dt <= 0 then return end
+    if not (level and level.present and level.present()) then return end
+
+    local active_lvl = level.name and level.name() or nil
+    if active_lvl and active_lvl ~= "" and current_level ~= active_lvl then
+        init_level(active_lvl)
+    end
+
+    elapsed_sec = elapsed_sec + dt
+
+    for nid, cd in pairs(node_cooldowns) do
+        local nxt = cd - dt
+        if nxt <= 0 then
+            node_cooldowns[nid] = nil
+        else
+            node_cooldowns[nid] = nxt
+        end
+    end
+
+    prune_all()
+    nudge_raid_squads()
+
+    -- Anomaly Field & Hunting Ground guardian maintenance
+    guardian_timer = guardian_timer - dt
+    if guardian_timer <= 0 then
+        guardian_timer = GUARDIAN_CHECK_INTERVAL
+        maintain_node_guardians()
+    end
+
+    -- Periodic raid waves (accelerated during Emission / Psy-Storm)
+    local surge_active = is_emission_or_psystorm_active()
+    local rate = surge_active and SURGE_WAVE_RATE_MULT or 1.0
+    wave_timer = wave_timer - dt * rate
+    if wave_timer <= 0 then
+        wave_timer = next_wave_cooldown()
+        spawn_mutant_wave(nil, surge_active)
+    end
+end
+
+function get_active_bounties()
+    prune_bounties()
+    return bounties
+end
+
+function is_elite(npc_id)
+    if not npc_id then return false end
+    local b = bounties[npc_id]
+    if b then
+        return b.is_elite == true
+    end
+    if recent_elite_cache[npc_id] then
+        return true
+    end
+    local m = tracked_mutants[npc_id]
+    if m and is_elite_section(m.section) then
+        return true
+    end
+    local obj = level and level.object_by_id and level.object_by_id(npc_id) or nil
+    if obj and is_elite_section(obj:section()) then
+        return true
+    end
+    local se_obj = alife_object and alife_object(npc_id) or nil
+    if se_obj and se_obj.section_name and is_elite_section(se_obj:section_name()) then
+        return true
+    end
+    return false
+end
+
+function get_mutant_count()
+    prune_all()
+    local cnt = 0
+    for _ in pairs(tracked_mutants) do
+        cnt = cnt + 1
+    end
+    return cnt
+end
+
+function get_mutant_squads()
+    prune_all()
+    return mutant_squads
+end
+
+function clear_all()
+    current_level      = nil
+    mutant_squads      = {}
+    tracked_mutants    = {}
+    bounties           = {}
+    recent_elite_cache = {}
+    node_cooldowns     = {}
+    elapsed_sec        = 0.0
+    wave_timer         = next_wave_cooldown()
+    guardian_timer     = 2.0
+end
+
+-- ---------------------------------------------------------------------------
+-- Engine & Lifecycle Callbacks
+-- ---------------------------------------------------------------------------
+local function on_monster_death(victim, killer)
+    if not victim then return end
+    local vid = victim:id()
+    if not vid then return end
+
+    local b = bounties[vid]
+    if b and b.is_elite then
+        recent_elite_cache[vid] = true
+    end
+
+    local m = tracked_mutants[vid]
+    if m and m.squad_id and mutant_squads[m.squad_id] then
+        local mids = mutant_squads[m.squad_id].member_ids
+        if type(mids) == "table" then
+            for i = #mids, 1, -1 do
+                if mids[i] == vid then
+                    table_remove(mids, i)
+                end
+            end
+        end
+        if not mids or #mids == 0 then
+            mutant_squads[m.squad_id] = nil
+        end
+    end
+
+    tracked_mutants[vid] = nil
+    bounties[vid] = nil
+end
+
+function save_state(st)
+    if type(st) ~= "table" then return end
+
+    prune_all()
+
+    local saved_squads = {}
+    for sq_id, sq in pairs(mutant_squads) do
+        local mids = {}
+        if type(sq.member_ids) == "table" then
+            for i = 1, #sq.member_ids do
+                local nid = tonumber(sq.member_ids[i])
+                if nid then
+                    mids[#mids + 1] = nid
+                end
+            end
+        end
+        saved_squads[tonumber(sq_id)] = {
+            squad_id       = tonumber(sq.squad_id),
+            section        = tostring(sq.section or ""),
+            role           = tostring(sq.role or "guardian"),
+            node_id        = sq.node_id and tostring(sq.node_id) or nil,
+            target_zone_id = sq.target_zone_id and tostring(sq.target_zone_id) or nil,
+            target_smart   = sq.target_smart and tostring(sq.target_smart) or nil,
+            target_pos     = to_plain_pos(sq.target_pos),
+            target_lvid    = is_valid_lvid(tonumber(sq.target_lvid)) and tonumber(sq.target_lvid) or nil,
+            is_surge_wave  = (sq.is_surge_wave == true),
+            member_ids     = mids,
+            spawned_sec    = tonumber(sq.spawned_sec) or 0,
+        }
+    end
+
+    local saved_mutants = {}
+    for npc_id, m in pairs(tracked_mutants) do
+        saved_mutants[tonumber(npc_id)] = {
+            npc_id     = tonumber(m.npc_id),
+            squad_id   = tonumber(m.squad_id),
+            section    = tostring(m.section or ""),
+            role       = tostring(m.role or "guardian"),
+            level_name = tostring(m.level_name or ""),
+        }
+    end
+
+    local saved_bounties = {}
+    for npc_id, b in pairs(bounties) do
+        saved_bounties[tonumber(npc_id)] = {
+            npc_id      = tonumber(b.npc_id),
+            section     = tostring(b.section or ""),
+            reward      = tonumber(b.reward) or 850,
+            is_elite    = (b.is_elite == true),
+            level_name  = tostring(b.level_name or ""),
+            spawned_sec = tonumber(b.spawned_sec) or 0,
+        }
+    end
+
+    local saved_cds = {}
+    for nid, cd in pairs(node_cooldowns) do
+        local v = tonumber(cd)
+        if v and v > 0 then
+            saved_cds[tostring(nid)] = v
+        end
+    end
+
+    st.mutants = {
+        level_name      = current_level and tostring(current_level) or nil,
+        elapsed_sec     = tonumber(elapsed_sec) or 0,
+        wave_timer      = tonumber(wave_timer) or WAVE_INTERVAL_MIN,
+        guardian_timer  = tonumber(guardian_timer) or 2.0,
+        mutant_squads   = saved_squads,
+        tracked_mutants = saved_mutants,
+        bounties        = saved_bounties,
+        node_cooldowns  = saved_cds,
+    }
+end
+
+function load_state(st)
+    clear_all()
+    if type(st) ~= "table" then return end
+
+    local data = st.mutants
+    if type(data) ~= "table" then return end
+
+    current_level  = data.level_name and tostring(data.level_name) or nil
+    elapsed_sec    = tonumber(data.elapsed_sec) or 0.0
+    wave_timer     = tonumber(data.wave_timer) or next_wave_cooldown()
+    guardian_timer = tonumber(data.guardian_timer) or 2.0
+
+    if type(data.node_cooldowns) == "table" then
+        for nid, cd in pairs(data.node_cooldowns) do
+            local v = tonumber(cd)
+            if v and v > 0 then
+                node_cooldowns[tostring(nid)] = v
+            end
+        end
+    end
+
+    if type(data.tracked_mutants) == "table" then
+        for npc_id, m in pairs(data.tracked_mutants) do
+            local nid = tonumber(m and m.npc_id or npc_id)
+            if nid then
+                tracked_mutants[nid] = {
+                    npc_id     = nid,
+                    squad_id   = tonumber(m.squad_id),
+                    section    = tostring(m.section or ""),
+                    role       = tostring(m.role or "guardian"),
+                    level_name = tostring(m.level_name or ""),
+                }
+            end
+        end
+    end
+
+    if type(data.mutant_squads) == "table" then
+        for sq_id, sq in pairs(data.mutant_squads) do
+            local sid = tonumber(sq and sq.squad_id or sq_id)
+            if sid and type(sq) == "table" then
+                local mids = {}
+                if type(sq.member_ids) == "table" then
+                    for i = 1, #sq.member_ids do
+                        local nid = tonumber(sq.member_ids[i])
+                        if nid then
+                            mids[#mids + 1] = nid
+                        end
+                    end
+                end
+                local tlvid = tonumber(sq.target_lvid)
+                mutant_squads[sid] = {
+                    squad_id       = sid,
+                    section        = tostring(sq.section or ""),
+                    role           = tostring(sq.role or "guardian"),
+                    node_id        = sq.node_id and tostring(sq.node_id) or nil,
+                    target_zone_id = sq.target_zone_id and tostring(sq.target_zone_id) or nil,
+                    target_smart   = sq.target_smart and tostring(sq.target_smart) or nil,
+                    target_pos     = to_plain_pos(sq.target_pos),
+                    target_lvid    = is_valid_lvid(tlvid) and tlvid or nil,
+                    is_surge_wave  = (sq.is_surge_wave == true),
+                    member_ids     = mids,
+                    spawned_sec    = tonumber(sq.spawned_sec) or elapsed_sec,
+                }
+            end
+        end
+    end
+
+    if type(data.bounties) == "table" then
+        for npc_id, b in pairs(data.bounties) do
+            local nid = tonumber(b and b.npc_id or npc_id)
+            if nid and type(b) == "table" then
+                local sec = tostring(b.section or "mutant")
+                bounties[nid] = {
+                    npc_id      = nid,
+                    id          = nid,
+                    target_id   = nid,
+                    section     = sec,
+                    reward      = tonumber(b.reward) or 850,
+                    is_elite    = (b.is_elite == true) or is_elite_section(sec),
+                    level_name  = tostring(b.level_name or ""),
+                    spawned_sec = tonumber(b.spawned_sec) or elapsed_sec,
+                }
+            end
+        end
+    end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_save_state", save_state)
+    zftl_events.register("zftl_on_load_state", load_state)
+    RegisterScriptCallback("monster_on_death_callback", on_monster_death)
+end

@@ -36,6 +36,7 @@ local MAX_RECRUIT_BTNS = 8
 local MAX_MARKET_BTNS  = 5
 local MAX_BUILD_BTNS   = 9
 local MAX_TECH_BTNS    = 6
+local MAX_DIPLO_ROWS   = 6
 local MAX_ZONE_BANNERS = 8
 local MAX_BLDG_MARKERS = 12
 
@@ -260,6 +261,8 @@ function ZFTL_HudWnd:InitControls()
     self:Register(self.btn_tech, "zftl_btn_tech")
     self.btn_market  = xml:Init3tButton("res_bar:btn_market", self.res_bar)
     self:Register(self.btn_market, "zftl_btn_market")
+    self.btn_diplo   = xml:Init3tButton("res_bar:btn_diplo", self.res_bar)
+    self:Register(self.btn_diplo, "zftl_btn_diplo")
 
     -- Recruitment & Production Drawer
     self.recruit_panel = xml:InitStatic("recruit_panel", self)
@@ -328,6 +331,51 @@ function ZFTL_HudWnd:InitControls()
         self.tech_items[i] = { btn = btn, tech_id = nil }
     end
     self.tech_panel:Show(false)
+
+    -- Faction Diplomacy Drawer
+    self.diplo_panel = xml:InitStatic("diplo_panel", self)
+    xml:InitStatic("diplo_panel:bg", self.diplo_panel)
+    xml:InitTextWnd("diplo_panel:header", self.diplo_panel)
+    self.txt_diplo_status = xml:InitTextWnd("diplo_panel:status", self.diplo_panel)
+    self.btn_diplo_close = xml:Init3tButton("diplo_panel:btn_close", self.diplo_panel)
+    self:Register(self.btn_diplo_close, "zftl_btn_diplo_close")
+    self.diplo_rows = {}
+    for i = 1, MAX_DIPLO_ROWS do
+        local ry = 32 + (i - 1) * 30
+        local lbl  = xml:InitTextWnd("diplo_panel:row_label", self.diplo_panel)
+        lbl:SetWndPos(vector2():set(10, ry))
+        lbl:Show(false)
+
+        local b_ally = xml:Init3tButton("diplo_panel:btn_ally", self.diplo_panel)
+        b_ally:SetWndPos(vector2():set(194, ry))
+        self:Register(b_ally, "zftl_diplo_ally_" .. i)
+        b_ally:Show(false)
+
+        local b_truce = xml:Init3tButton("diplo_panel:btn_truce", self.diplo_panel)
+        b_truce:SetWndPos(vector2():set(256, ry))
+        self:Register(b_truce, "zftl_diplo_truce_" .. i)
+        b_truce:Show(false)
+
+        local b_war = xml:Init3tButton("diplo_panel:btn_war", self.diplo_panel)
+        b_war:SetWndPos(vector2():set(318, ry))
+        self:Register(b_war, "zftl_diplo_war_" .. i)
+        b_war:Show(false)
+
+        local b_vis = xml:Init3tButton("diplo_panel:btn_vis", self.diplo_panel)
+        b_vis:SetWndPos(vector2():set(374, ry))
+        self:Register(b_vis, "zftl_diplo_vis_" .. i)
+        b_vis:Show(false)
+
+        self.diplo_rows[i] = {
+            lbl        = lbl,
+            btn_ally   = b_ally,
+            btn_truce  = b_truce,
+            btn_war    = b_war,
+            btn_vis    = b_vis,
+            faction_id = nil,
+        }
+    end
+    self.diplo_panel:Show(false)
 
     -- AoE2-Style Bottom Selection Panel
     self.sel_panel = xml:InitStatic("sel_panel", self)
@@ -419,6 +467,8 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_build_close",   ui_events.BUTTON_CLICKED, self.OnBtnBuildClose,   self)
     self:AddCallback("zftl_btn_tech",          ui_events.BUTTON_CLICKED, self.OnBtnTech,         self)
     self:AddCallback("zftl_btn_tech_close",    ui_events.BUTTON_CLICKED, self.OnBtnTechClose,    self)
+    self:AddCallback("zftl_btn_diplo",         ui_events.BUTTON_CLICKED, self.OnBtnDiplo,        self)
+    self:AddCallback("zftl_btn_diplo_close",   ui_events.BUTTON_CLICKED, self.OnBtnDiploClose,   self)
 
     for i = 1, MAX_RECRUIT_BTNS do
         local idx = i
@@ -445,6 +495,22 @@ function ZFTL_HudWnd:InitCallbacks()
         local idx = i
         self:AddCallback("zftl_tech_item_" .. idx, ui_events.BUTTON_CLICKED, function()
             self:OnTechItemClicked(idx)
+        end, self)
+    end
+
+    for i = 1, MAX_DIPLO_ROWS do
+        local idx = i
+        self:AddCallback("zftl_diplo_ally_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnDiploAction(idx, "allied")
+        end, self)
+        self:AddCallback("zftl_diplo_truce_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnDiploAction(idx, "neutral")
+        end, self)
+        self:AddCallback("zftl_diplo_war_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnDiploAction(idx, "hostile")
+        end, self)
+        self:AddCallback("zftl_diplo_vis_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnDiploAction(idx, "vision")
         end, self)
     end
 
@@ -516,6 +582,7 @@ function ZFTL_HudWnd:CloseAllDrawers()
     if self.market_panel  then self.market_panel:Show(false)  end
     if self.build_panel   then self.build_panel:Show(false)   end
     if self.tech_panel    then self.tech_panel:Show(false)    end
+    if self.diplo_panel   then self.diplo_panel:Show(false)   end
 end
 
 function ZFTL_HudWnd:RefreshCmdHeader()
@@ -537,6 +604,7 @@ function ZFTL_HudWnd:IsCursorOverHud()
     if self.market_panel  and self.market_panel:IsShown()  and self.market_panel:IsCursorOverWindow()  then return true end
     if self.build_panel   and self.build_panel:IsShown()   and self.build_panel:IsCursorOverWindow()   then return true end
     if self.tech_panel    and self.tech_panel:IsShown()    and self.tech_panel:IsCursorOverWindow()    then return true end
+    if self.diplo_panel   and self.diplo_panel:IsShown()   and self.diplo_panel:IsCursorOverWindow()   then return true end
     if self.match_panel   and self.match_panel:IsShown()   and self.match_panel:IsCursorOverWindow()   then return true end
     return false
 end
@@ -602,6 +670,40 @@ end
 
 function ZFTL_HudWnd:OnBtnTechClose()
     if self.tech_panel then self.tech_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnBtnDiplo()
+    if not self.diplo_panel then return end
+    local show = not self.diplo_panel:IsShown()
+    self:CloseAllDrawers()
+    self.diplo_panel:Show(show)
+    if show then
+        self:RefreshDiploPanel()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnDiploClose()
+    if self.diplo_panel then self.diplo_panel:Show(false) end
+end
+
+function ZFTL_HudWnd:OnDiploAction(idx, action)
+    local row = self.diplo_rows and self.diplo_rows[idx]
+    if not (row and row.faction_id and zftl_factions) then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local target = row.faction_id
+    if action == "vision" then
+        local cur_v = zftl_factions.has_shared_vision and zftl_factions.has_shared_vision(p_fac, target)
+        if zftl_factions.set_shared_vision then
+            zftl_factions.set_shared_vision(p_fac, target, not cur_v)
+        end
+    elseif zftl_factions.propose_diplomacy then
+        local ok, reason = zftl_factions.propose_diplomacy(p_fac, target, action)
+        if self.txt_diplo_status then
+            self.txt_diplo_status:SetText(tostring(reason or (ok and "Updated" or "Rejected")))
+        end
+    end
+    self:RefreshDiploPanel()
+    self:UpdateEconomyBar()
 end
 
 function ZFTL_HudWnd:OnBuildItemClicked(idx)
@@ -1385,6 +1487,51 @@ function ZFTL_HudWnd:RefreshTechPanel()
     end
 end
 
+function ZFTL_HudWnd:RefreshDiploPanel()
+    if not (self.diplo_panel and self.diplo_panel:IsShown()) then return end
+    if not (zftl_factions and zftl_factions.get_active_factions) then return end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local facs = zftl_factions.get_active_factions() or {}
+    local others = {}
+    for i = 1, #facs do
+        if facs[i] ~= p_fac then
+            others[#others + 1] = facs[i]
+        end
+    end
+
+    for i = 1, MAX_DIPLO_ROWS do
+        local row = self.diplo_rows[i]
+        local fid = others[i]
+        if row and fid then
+            row.faction_id = fid
+            local rel = zftl_factions.get_relation and zftl_factions.get_relation(p_fac, fid) or "neutral"
+            local vis = zftl_factions.has_shared_vision and zftl_factions.has_shared_vision(p_fac, fid)
+            row.lbl:SetText(string_format("%s [%s]", string.upper(fid), string.upper(string.sub(rel, 1, 4))))
+            if rel == "allied" then
+                row.lbl:SetTextColor(CLR_FRIEND_SEL)
+            elseif rel == "hostile" then
+                row.lbl:SetTextColor(CLR_HOSTILE)
+            else
+                row.lbl:SetTextColor(CLR_PING_MOVE)
+            end
+            row.lbl:Show(true)
+            row.btn_ally:Show(true)
+            row.btn_truce:Show(true)
+            row.btn_war:Show(true)
+            row.btn_vis:TextControl():SetText(vis and "Vis:ON" or "Vis:OFF")
+            row.btn_vis:Show(true)
+        elseif row then
+            row.faction_id = nil
+            row.lbl:Show(false)
+            row.btn_ally:Show(false)
+            row.btn_truce:Show(false)
+            row.btn_war:Show(false)
+            row.btn_vis:Show(false)
+        end
+    end
+end
+
 function ZFTL_HudWnd:UpdateTelemetry()
     if self.txt_cam and zftl_camera and zftl_camera.get_telemetry then
         local fx, fy, fz, dist, ydeg = zftl_camera.get_telemetry()
@@ -1409,6 +1556,7 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:RefreshMarketPanel()
     self:RefreshBuildPanel()
     self:RefreshTechPanel()
+    self:RefreshDiploPanel()
     self:UpdateSelectionPanel()
 end
 

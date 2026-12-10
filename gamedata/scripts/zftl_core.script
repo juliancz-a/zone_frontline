@@ -152,6 +152,9 @@ function enter_rts(target_mode)
     if zftl_workers and zftl_workers.get_nodes and next(zftl_workers.get_nodes()) == nil and zftl_workers.init_level then
         zftl_workers.init_level(cur_lvl)
     end
+    if zftl_factions and zftl_factions.is_initialized and (not zftl_factions.is_initialized()) and zftl_factions.init_relations then
+        zftl_factions.init_relations()
+    end
 
     if zftl_units  and zftl_units.refresh_tracked_units then zftl_units.refresh_tracked_units() end
     if zftl_ui     and zftl_ui.open      then zftl_ui.open()      end

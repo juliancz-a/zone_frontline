@@ -98,6 +98,9 @@ function is_hostile_entity(obj)
         local p_fac = get_player_faction()
         local n_fac = character_community(obj)
         if n_fac == p_fac then return false end
+        if zftl_factions and zftl_factions.is_initialized and zftl_factions.is_initialized() then
+            return zftl_factions.is_hostile(p_fac, n_fac)
+        end
         if game_relations and game_relations.is_factions_enemies then
             if game_relations.is_factions_enemies(p_fac, n_fac) then
                 return true

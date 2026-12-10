@@ -126,7 +126,47 @@
 			<text r="145" g="205" b="235" font="letterica16" align="c" vert_align="c">Market</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_market>
+		<btn_diplo x="860" y="2" width="64" height="22" stretch="1">
+			<text r="235" g="170" b="155" font="letterica16" align="c" vert_align="c">Diplo</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_diplo>
 	</res_bar>
+
+	<!-- Faction Diplomacy Drawer -->
+	<diplo_panel x="562" y="76" width="450" height="252" stretch="1">
+		<bg x="0" y="0" width="450" height="252" stretch="1">
+			<texture r="18" g="22" b="20" a="225">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="10" y="6" width="320" height="20" stretch="1">
+			<text r="235" g="170" b="155" font="letterica16" align="l" vert_align="c">FACTION DIPLOMACY</text>
+		</header>
+		<btn_close x="406" y="4" width="36" height="22" stretch="1">
+			<text r="230" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+		<status x="10" y="224" width="430" height="22" stretch="1">
+			<text r="195" g="205" b="195" font="letterica16" align="l" vert_align="c">Truce: 800 R | Alliance: 1800 R</text>
+		</status>
+		<row_label x="0" y="0" width="180" height="24" stretch="1">
+			<text r="220" g="225" b="220" font="letterica16" align="l" vert_align="c">FACTION</text>
+		</row_label>
+		<btn_ally x="0" y="0" width="58" height="24" stretch="1">
+			<text r="135" g="235" b="155" font="letterica16" align="c" vert_align="c">Ally</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_ally>
+		<btn_truce x="0" y="0" width="58" height="24" stretch="1">
+			<text r="235" g="215" b="130" font="letterica16" align="c" vert_align="c">Truce</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_truce>
+		<btn_war x="0" y="0" width="52" height="24" stretch="1">
+			<text r="240" g="115" b="110" font="letterica16" align="c" vert_align="c">War</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_war>
+		<btn_vis x="0" y="0" width="60" height="24" stretch="1">
+			<text r="150" g="205" b="240" font="letterica16" align="c" vert_align="c">Vis</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_vis>
+	</diplo_panel>
 
 	<!-- Construction & Defenses Drawer -->
 	<build_panel x="12" y="76" width="420" height="316" stretch="1">

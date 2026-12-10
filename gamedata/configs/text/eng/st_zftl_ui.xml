@@ -219,5 +219,11 @@
 	<string id="st_zftl_panel_tech">
 		<text>TECH &amp; UNIT RANKS</text>
 	</string>
+	<string id="st_zftl_btn_diplo">
+		<text>Diplo</text>
+	</string>
+	<string id="st_zftl_panel_diplo">
+		<text>FACTION DIPLOMACY</text>
+	</string>
 </string_table>
 
