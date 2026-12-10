@@ -1,0 +1,762 @@
+--[[
+    Zone Frontline — 4-Tab In-Game ImGui SDK Workbench (zftl_sdk.script)
+
+    Accessible inside F8 Debug Mode (`zftl_debug_ui.script`). Provides:
+      Tab 1: Map, Socket & Resource Node Editor (live placement + validation)
+      Tab 2: Structure / Prefab Composer (live 3D prop preview & offset tuning)
+      Tab 3: Unit & NPC Attribute Editor (live template tuning & inspection)
+      Tab 4: Economy & Sandbox Controls (ledgers, instant build, diplomacy)
+
+    All exports write ready-to-use `.ltx` files directly into:
+      `gamedata/configs/zftl/_sdk_exports/`
+--]]
+
+local pairs         = pairs
+local ipairs        = ipairs
+local tostring      = tostring
+local tonumber      = tonumber
+local type          = type
+local pcall         = pcall
+local table_sort    = table.sort
+local table_concat  = table.concat
+local string_format = string.format
+local math_floor    = math.floor
+local math_max      = math.max
+local math_min      = math.min
+local vector        = vector
+
+local INVALID_LVID  = 4294967295
+
+-- Crash-safe prop catalog (verified vanilla / ZFTL sections; zero invalid fixed_bones)
+local SAFE_PROP_CATALOG = {
+    "zftl_prop_hq",
+    "zftl_prop_barracks",
+    "zftl_prop_workshop",
+    "zftl_prop_trader",
+    "zftl_prop_watchtower",
+    "zftl_prop_sandbag",
+    "zftl_prop_turret",
+    "zftl_prop_crate",
+    "zftl_prop_wire",
+    "zftl_sub_generator",
+    "zftl_sub_radio",
+    "zftl_sub_speaker",
+    "zftl_sub_barrel",
+    "zftl_sub_crate_metal",
+    "zftl_sub_crate_wood",
+    "zftl_sub_crate_large",
+    "zftl_sub_fence",
+    "zftl_sub_table",
+    "zftl_sub_scanner",
+    "zftl_sub_lamp",
+    "zftl_sub_target",
+    "ph_tent",
+    "awr_tiski",
+    "med_stolik_01",
+    "wood_fence_1",
+    "wood_fence_2",
+    "debris_01",
+    "box_metall_01",
+    "box_wood_01",
+    "box_wood_02",
+    "bochka_close_1",
+    "disel_generator",
+    "transiver",
+    "rupor",
+    "table_lamp_01",
+    "shooting_target_1",
+    "jup_b209_ph_scanner",
+    "jup_b32_ph_scanner",
+}
+
+local ALL_BLDG_TYPES = { "hq", "barracks", "workshop", "trader_post", "watchtower" }
+local ALL_NODE_TYPES = { "salvage", "anomaly_field", "hunting_ground" }
+local ALL_FACTIONS   = { "stalker", "bandit", "army", "dolg", "freedom", "killer", "ecolog", "csky" }
+
+-- SDK UI State (never persisted across saves)
+local active_tab         = 1 -- 1=Map/Sockets, 2=Prefab, 3=Units, 4=Sandbox
+local last_export_msg    = ""
+
+-- Tab 1 state
+local sel_socket_idx     = 1
+local sel_node_idx       = 1
+local new_item_counter   = 1
+
+-- Tab 2 (Prefab Composer) state
+local sel_bldg_idx       = 1
+local prefab_bldg_id     = nil
+local prefab_root_sec    = "zftl_prop_hq"
+local prefab_extras      = {} -- { { sec=..., dx=0, dy=0, dz=0 }, ... }
+local prefab_avoid_r     = 3.0
+local prefab_preview_ids = {}
+local prefab_preview_pos = nil
+local add_prop_cat_idx   = 10 -- zftl_sub_generator
+
+-- Tab 3 (Unit Editor) state
+local sel_unit_idx       = 1
+
+-- Tab 4 (Sandbox) state
+local sel_fac_idx        = 1
+
+-- ---------------------------------------------------------------------------
+-- Export Directory Writer (`gamedata/configs/zftl/_sdk_exports/`)
+-- ---------------------------------------------------------------------------
+local function get_export_path(filename)
+    if getFS then
+        local ok, base = pcall(function()
+            return getFS():update_path("$game_config$", "zftl\\_sdk_exports\\")
+        end)
+        if ok and type(base) == "string" and base ~= "" then
+            return base .. filename
+        end
+    end
+    return "gamedata\\configs\\zftl\\_sdk_exports\\" .. filename
+end
+
+local function write_export_file(filename, content)
+    local path = get_export_path(filename)
+    if io and io.open then
+        local f, err = io.open(path, "w")
+        if f then
+            f:write(content)
+            f:close()
+            last_export_msg = "Exported: " .. filename
+            zftl_events.log("sdk", "Wrote SDK export to '%s' (%d bytes).", path, #content)
+            return true, path
+        end
+        zftl_events.log("sdk", "io.open failed for '%s' (%s); dumping to log.", path, tostring(err))
+    end
+    zftl_events.log("sdk", "=== SDK Export (%s) ===\n%s", filename, content)
+    last_export_msg = "Logged: " .. filename
+    return false, path
+end
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+local function get_cam_focus_plain()
+    local p = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
+        or (db and db.actor and db.actor:position())
+    if not p then return { x = 0, y = 0, z = 0 } end
+    return { x = tonumber(p.x) or 0, y = tonumber(p.y) or 0, z = tonumber(p.z) or 0 }
+end
+
+local function get_hovered_plain()
+    local h = zftl_input and zftl_input.get_hovered_hit and zftl_input.get_hovered_hit() or nil
+    if h and h.hit then
+        local p = h.snapped_pos or h.pos
+        if p then
+            return { x = tonumber(p.x) or 0, y = tonumber(p.y) or 0, z = tonumber(p.z) or 0 }, h.lvid
+        end
+    end
+    return nil, nil
+end
+
+local function snap_to_ground_and_lvid(pos)
+    if not pos then return nil, pos end
+    local v = vector():set(pos.x, pos.y, pos.z)
+    local lvid = nil
+    if zftl_raycast and zftl_raycast.find_nearest_lvid then
+        lvid = zftl_raycast.find_nearest_lvid(v, 16.0)
+    elseif level and level.vertex_id then
+        lvid = level.vertex_id(v)
+    end
+    local gy = pos.y
+    if zftl_raycast and zftl_raycast.get_ground_y then
+        local y_hit, ok = zftl_raycast.get_ground_y(pos.x, pos.z, pos.y)
+        if ok and y_hit then gy = y_hit end
+    end
+    return (lvid and lvid < INVALID_LVID) and lvid or nil, { x = pos.x, y = gy, z = pos.z }
+end
+
+local function check_clear_sky(pos)
+    if not (pos and ray_pick and db and db.actor) then return true end
+    local flags = (rq_target and rq_target.rqtStatic) or 2
+    local rp = ray_pick(vector():set(pos.x, pos.y + 0.8, pos.z), vector():set(0, 1, 0), 12.0, flags, db.actor)
+    return not (rp and rp:query())
+end
+
+local function sorted_keys(tbl)
+    local keys = {}
+    if type(tbl) == "table" then
+        for k, _ in pairs(tbl) do
+            keys[#keys + 1] = tostring(k)
+        end
+        table_sort(keys)
+    end
+    return keys
+end
+
+local function parse_extra_props_list(tpl)
+    local list = {}
+    if not tpl then return list end
+    local raw = tpl.extra_props
+    if type(raw) == "table" then
+        for i = 1, #raw do
+            local e = raw[i]
+            if type(e) == "table" and e.section then
+                list[#list + 1] = {
+                    sec = tostring(e.section),
+                    dx  = tonumber(e.dx) or 0,
+                    dy  = tonumber(e.dy) or 0,
+                    dz  = tonumber(e.dz) or 0,
+                }
+            end
+        end
+    elseif type(raw) == "string" and raw ~= "" then
+        for entry in string.gmatch(raw, "[^,]+") do
+            local parts = {}
+            for p in string.gmatch(entry, "[^:%s]+") do
+                parts[#parts + 1] = p
+            end
+            if parts[1] then
+                list[#list + 1] = {
+                    sec = parts[1],
+                    dx  = tonumber(parts[2]) or 0,
+                    dy  = tonumber(parts[3]) or 0,
+                    dz  = tonumber(parts[4]) or 0,
+                }
+            end
+        end
+    end
+    return list
+end
+
+-- ---------------------------------------------------------------------------
+-- Live Prefab Preview Management (Tab 2)
+-- ---------------------------------------------------------------------------
+function clear_prefab_preview()
+    if alife_object and alife_release then
+        for i = 1, #prefab_preview_ids do
+            local se = alife_object(prefab_preview_ids[i])
+            if se then pcall(alife_release, se) end
+        end
+    end
+    prefab_preview_ids = {}
+end
+
+local function spawn_prefab_preview(at_pos)
+    clear_prefab_preview()
+    if not (alife_create and db and db.actor and ini_sys) then return end
+
+    local base = at_pos or prefab_preview_pos or get_cam_focus_plain()
+    local lvid, grounded = snap_to_ground_and_lvid(base)
+    prefab_preview_pos = grounded
+    local use_lvid = lvid or db.actor:level_vertex_id()
+    local gvid = db.actor:game_vertex_id()
+
+    local function place_sec(sec, dx, dy, dz)
+        if not (sec and ini_sys:section_exist(sec)) then return end
+        local sx = grounded.x + (dx or 0)
+        local sz = grounded.z + (dz or 0)
+        local sy = grounded.y + (dy or 0)
+        if (dy or 0) == 0 and zftl_raycast and zftl_raycast.get_ground_y then
+            local gy, ok = zftl_raycast.get_ground_y(sx, sz, grounded.y)
+            if ok and gy then sy = gy end
+        end
+        local ok, se = pcall(alife_create, sec, vector():set(sx, sy, sz), use_lvid, gvid)
+        if ok and se then
+            prefab_preview_ids[#prefab_preview_ids + 1] = se.id
+        end
+    end
+
+    place_sec(prefab_root_sec, 0, 0, 0)
+    for i = 1, #prefab_extras do
+        local e = prefab_extras[i]
+        place_sec(e.sec, e.dx, e.dy, e.dz)
+    end
+end
+
+local function load_prefab_from_template(bldg_id)
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bldg_id) or nil
+    prefab_bldg_id  = bldg_id
+    prefab_root_sec = (tpl and (tpl.prop_section or tpl.fallback_prop)) or "zftl_prop_hq"
+    prefab_avoid_r  = (tpl and tonumber(tpl.avoidance_radius)) or 3.0
+    prefab_extras   = parse_extra_props_list(tpl)
+end
+
+-- ---------------------------------------------------------------------------
+-- Exporters
+-- ---------------------------------------------------------------------------
+local function export_current_map_ltx()
+    local lvl = (level and level.present() and level.name()) or "l01_escape"
+    local sockets = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
+    local nodes   = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+    local zones   = (zftl_territory and zftl_territory.get_zones and zftl_territory.get_zones()) or {}
+
+    local lines = {}
+    lines[#lines + 1] = string_format("; Zone Frontline SDK Export — Map '%s'", tostring(lvl))
+    lines[#lines + 1] = "; Generated in-game via F8 Debug Mode -> SDK Map Editor"
+    lines[#lines + 1] = ""
+
+    local sock_keys = sorted_keys(sockets)
+    lines[#lines + 1] = "; --- Building Sockets ---"
+    for i = 1, #sock_keys do
+        local sid = sock_keys[i]
+        local s = sockets[sid]
+        if s and s.pos then
+            local z = s.zone_id and zones[s.zone_id] or nil
+            local zc = z and (z.center or z.pos) or nil
+            local types_list = {}
+            if type(s.allowed_types) == "table" then
+                for k, v in pairs(s.allowed_types) do
+                    if type(k) == "number" and type(v) == "string" then
+                        types_list[#types_list + 1] = v
+                    elseif v == true then
+                        types_list[#types_list + 1] = tostring(k)
+                    end
+                end
+                table_sort(types_list)
+            end
+            lines[#lines + 1] = string_format("[%s]", sid)
+            if zc then
+                lines[#lines + 1] = string_format("offset              = %.2f, %.2f, %.2f",
+                    s.pos.x - zc.x, s.pos.y - zc.y, s.pos.z - zc.z)
+            end
+            lines[#lines + 1] = string_format("pos                 = %.2f, %.2f, %.2f", s.pos.x, s.pos.y, s.pos.z)
+            lines[#lines + 1] = string_format("rally_lvid          = %d", tonumber(s.rally_lvid or s.lvid) or 0)
+            lines[#lines + 1] = "allowed_types       = " .. (#types_list > 0 and table_concat(types_list, ", ") or "hq, barracks, workshop, trader_post, watchtower")
+            lines[#lines + 1] = ""
+        end
+    end
+
+    local node_keys = sorted_keys(nodes)
+    lines[#lines + 1] = "; --- Resource Nodes ---"
+    for i = 1, #node_keys do
+        local nid = node_keys[i]
+        local n = nodes[nid]
+        if n and n.pos and n.node_type ~= "carcass" then
+            lines[#lines + 1] = string_format("[%s]", nid)
+            lines[#lines + 1] = string_format("display_name        = %s", tostring(n.display_name or nid))
+            lines[#lines + 1] = string_format("node_type           = %s", tostring(n.node_type or "salvage"))
+            lines[#lines + 1] = string_format("center              = %.2f, %.2f, %.2f", n.pos.x, n.pos.y, n.pos.z)
+            lines[#lines + 1] = ""
+        end
+    end
+
+    write_export_file(string_format("zftl_map_%s_export.ltx", tostring(lvl)), table_concat(lines, "\n"))
+end
+
+local function export_prefab_ltx()
+    if not prefab_bldg_id then return end
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(prefab_bldg_id) or {}
+    local ep_parts = {}
+    for i = 1, #prefab_extras do
+        local e = prefab_extras[i]
+        ep_parts[#ep_parts + 1] = string_format("%s:%.2f:%.2f:%.2f", e.sec, e.dx, e.dy, e.dz)
+    end
+    local lines = {
+        "; Zone Frontline SDK Export — Structure Prefab",
+        string_format("[zftl_bldg_%s]", tostring(prefab_bldg_id)),
+        string_format("tier                = %s", tostring(tpl.tier or "socket")),
+        string_format("display_name        = %s", tostring(tpl.display_name or ("st_zftl_bldg_" .. prefab_bldg_id))),
+        string_format("prop_section        = %s", tostring(prefab_root_sec)),
+        string_format("extra_props         = %s", table_concat(ep_parts, ", ")),
+        string_format("avoidance_radius    = %.2f", prefab_avoid_r),
+        string_format("cost_rubles         = %d", tonumber(tpl.cost_rubles) or 1000),
+        string_format("cost_supplies       = %d", tonumber(tpl.cost_supplies) or 50),
+        string_format("max_hp              = %d", tonumber(tpl.max_hp) or 1500),
+        string_format("sight_radius        = %d", tonumber(tpl.sight_radius) or 70),
+        "",
+    }
+    write_export_file("zftl_buildings_export.ltx", table_concat(lines, "\n"))
+end
+
+local function export_unit_template_ltx(uid_key, tpl)
+    if not (uid_key and tpl) then return end
+    local lines = {
+        "; Zone Frontline SDK Export — Unit Template",
+        string_format("[zftl_unit_%s]", tostring(uid_key)),
+        string_format("faction             = %s", tostring(tpl.faction or "stalker")),
+        string_format("kind                = %s", tostring(tpl.kind or "squad")),
+        string_format("role                = %s", tostring(tpl.role or "combat")),
+        string_format("squad_section       = %s", tostring(tpl.squad_section or "")),
+        string_format("rank_tier           = %d", tonumber(tpl.rank_tier) or 1),
+        string_format("cost_rubles         = %d", tonumber(tpl.cost_rubles) or 650),
+        string_format("cost_supplies       = %d", tonumber(tpl.cost_supplies) or 30),
+        string_format("cost_food           = %d", tonumber(tpl.cost_food) or 2),
+        string_format("cost_artifacts      = %d", tonumber(tpl.cost_artifacts) or 0),
+        string_format("build_time          = %d", tonumber(tpl.build_time) or 10),
+        string_format("sight_radius        = %d", tonumber(tpl.sight_radius) or 65),
+        string_format("upkeep_food         = %d", tonumber(tpl.upkeep_food) or 1),
+        string_format("upkeep_supplies     = %d", tonumber(tpl.upkeep_supplies) or 2),
+        "",
+    }
+    write_export_file("zftl_units_export.ltx", table_concat(lines, "\n"))
+end
+
+-- ---------------------------------------------------------------------------
+-- Tab 1: Map, Socket & Resource Node Editor
+-- ---------------------------------------------------------------------------
+local function render_tab_map()
+    local sockets = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
+    local sock_keys = sorted_keys(sockets)
+
+    ImGui.Text(string_format("Building Sockets (%d)", #sock_keys))
+    if #sock_keys > 0 then
+        if sel_socket_idx > #sock_keys then sel_socket_idx = 1 end
+        if ImGui.Button("<##sock") then sel_socket_idx = ((sel_socket_idx - 2) % #sock_keys) + 1 end
+        if ImGui.SameLine then ImGui.SameLine() end
+        ImGui.Text(sock_keys[sel_socket_idx])
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button(">##sock") then sel_socket_idx = (sel_socket_idx % #sock_keys) + 1 end
+
+        local s = sockets[sock_keys[sel_socket_idx]]
+        if s and s.pos then
+            local clear = check_clear_sky(s.pos)
+            ImGui.Text(string_format("Pos: (%.1f, %.1f, %.1f) | LVID: %s | Sky: %s",
+                s.pos.x, s.pos.y, s.pos.z, tostring(s.lvid or "nil"), clear and "CLEAR" or "BLOCKED"))
+
+            if ImGui.Button("Jump Cam##sock") and zftl_camera and zftl_camera.focus_on then
+                zftl_camera.focus_on(vector():set(s.pos.x, s.pos.y, s.pos.z))
+            end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Move to Cam Focus##sock") then
+                local fp = get_cam_focus_plain()
+                local lvid, gp = snap_to_ground_and_lvid(fp)
+                s.pos = gp
+                if lvid then s.lvid = lvid end
+            end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Set Rally at Cam") then
+                local fp = get_cam_focus_plain()
+                local lvid, gp = snap_to_ground_and_lvid(fp)
+                if lvid then
+                    s.rally_lvid = lvid
+                    s.rally_pos  = gp
+                end
+            end
+
+            -- Quick nudge buttons
+            local nudged = false
+            if ImGui.Button("X-1##s") then s.pos.x = s.pos.x - 1; nudged = true end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("X+1##s") then s.pos.x = s.pos.x + 1; nudged = true end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Z-1##s") then s.pos.z = s.pos.z - 1; nudged = true end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Z+1##s") then s.pos.z = s.pos.z + 1; nudged = true end
+            if nudged then
+                local lvid, gp = snap_to_ground_and_lvid(s.pos)
+                s.pos = gp
+                if lvid then s.lvid = lvid end
+            end
+        end
+    end
+
+    if ImGui.Button("+ New Socket at Cam Focus") then
+        new_item_counter = new_item_counter + 1
+        local sid = "sock_sdk_" .. tostring(new_item_counter)
+        local lvid, gp = snap_to_ground_and_lvid(get_cam_focus_plain())
+        sockets[sid] = {
+            id            = sid,
+            zone_id       = nil,
+            pos           = gp,
+            lvid          = lvid,
+            rally_lvid    = lvid,
+            rally_pos     = gp,
+            allowed_types = { hq = true, barracks = true, workshop = true, trader_post = true, watchtower = true },
+            occupied_uid  = nil,
+        }
+        last_export_msg = "Added " .. sid
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+
+    -- Resource Nodes
+    local nodes = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+    local node_keys = sorted_keys(nodes)
+    ImGui.Text(string_format("Resource Nodes (%d)", #node_keys))
+    if #node_keys > 0 then
+        if sel_node_idx > #node_keys then sel_node_idx = 1 end
+        if ImGui.Button("<##node") then sel_node_idx = ((sel_node_idx - 2) % #node_keys) + 1 end
+        if ImGui.SameLine then ImGui.SameLine() end
+        ImGui.Text(node_keys[sel_node_idx])
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button(">##node") then sel_node_idx = (sel_node_idx % #node_keys) + 1 end
+
+        local n = nodes[node_keys[sel_node_idx]]
+        if n and n.pos then
+            local slot_cnt = (type(n.gather_slots) == "table") and #n.gather_slots or 0
+            ImGui.Text(string_format("Type: %s | Stock: %d | Slots: %d",
+                tostring(n.node_type), math_floor(n.stock or 0), slot_cnt))
+            if ImGui.Button("Jump Cam##node") and zftl_camera and zftl_camera.focus_on then
+                zftl_camera.focus_on(vector():set(n.pos.x, n.pos.y, n.pos.z))
+            end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Move to Cam Focus##node") then
+                local lvid, gp = snap_to_ground_and_lvid(get_cam_focus_plain())
+                n.pos = gp
+                if lvid then n.lvid = lvid end
+                n.gather_slots = nil -- Force perimeter slot recompute!
+            end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Test Worker Round-Trip") then
+                local sel = zftl_selection and zftl_selection.get_selected_ids and zftl_selection.get_selected_ids() or {}
+                local target_worker = sel[1]
+                if not target_worker and zftl_workers and zftl_workers.get_idle_workers then
+                    local idle = zftl_workers.get_idle_workers()
+                    target_worker = idle and idle[1] or nil
+                end
+                if target_worker and zftl_workers and zftl_workers.assign_gather then
+                    zftl_workers.assign_gather(target_worker, n.id)
+                    last_export_msg = "Dispatched #" .. tostring(target_worker) .. " -> " .. tostring(n.id)
+                else
+                    last_export_msg = "Select a worker first!"
+                end
+            end
+        end
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+    if ImGui.Button("Export zftl_map_<level>_export.ltx") then
+        export_current_map_ltx()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Tab 2: Structure / Prefab Composer (Live Models & Props)
+-- ---------------------------------------------------------------------------
+local function render_tab_prefab()
+    local bldgs = (zftl_registry and zftl_registry.get_buildings and zftl_registry.get_buildings()) or {}
+    local bkeys = sorted_keys(bldgs)
+    if #bkeys == 0 then
+        ImGui.Text("No building templates loaded.")
+        return
+    end
+    if sel_bldg_idx > #bkeys then sel_bldg_idx = 1 end
+
+    if ImGui.Button("<##bldg") then
+        sel_bldg_idx = ((sel_bldg_idx - 2) % #bkeys) + 1
+        load_prefab_from_template(bkeys[sel_bldg_idx])
+    end
+    if ImGui.SameLine then ImGui.SameLine() end
+    ImGui.Text("Building: " .. bkeys[sel_bldg_idx])
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(">##bldg") then
+        sel_bldg_idx = (sel_bldg_idx % #bkeys) + 1
+        load_prefab_from_template(bkeys[sel_bldg_idx])
+    end
+
+    if prefab_bldg_id ~= bkeys[sel_bldg_idx] then
+        load_prefab_from_template(bkeys[sel_bldg_idx])
+    end
+
+    -- Root prop selector
+    local root_idx = 1
+    for i = 1, #SAFE_PROP_CATALOG do
+        if SAFE_PROP_CATALOG[i] == prefab_root_sec then root_idx = i; break end
+    end
+    if ImGui.Button("<##root") then
+        root_idx = ((root_idx - 2) % #SAFE_PROP_CATALOG) + 1
+        prefab_root_sec = SAFE_PROP_CATALOG[root_idx]
+        if #prefab_preview_ids > 0 then spawn_prefab_preview(prefab_preview_pos) end
+    end
+    if ImGui.SameLine then ImGui.SameLine() end
+    ImGui.Text("Root: " .. tostring(prefab_root_sec))
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(">##root") then
+        root_idx = (root_idx % #SAFE_PROP_CATALOG) + 1
+        prefab_root_sec = SAFE_PROP_CATALOG[root_idx]
+        if #prefab_preview_ids > 0 then spawn_prefab_preview(prefab_preview_pos) end
+    end
+
+    if ImGui.Button("Spawn Preview at Cam") then
+        spawn_prefab_preview(get_cam_focus_plain())
+    end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("Refresh Preview") then
+        spawn_prefab_preview(prefab_preview_pos)
+    end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("Clear Preview") then
+        clear_prefab_preview()
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+    ImGui.Text(string_format("Extra Sub-Props (%d):", #prefab_extras))
+
+    local remove_idx = nil
+    local changed_any = false
+    for i = 1, #prefab_extras do
+        local e = prefab_extras[i]
+        ImGui.Text(string_format("[%d] %s (%.1f, %.1f, %.1f)", i, e.sec, e.dx, e.dy, e.dz))
+        if ImGui.Button("-X##" .. i) then e.dx = e.dx - 0.5; changed_any = true end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("+X##" .. i) then e.dx = e.dx + 0.5; changed_any = true end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("-Y##" .. i) then e.dy = e.dy - 0.25; changed_any = true end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("+Y##" .. i) then e.dy = e.dy + 0.25; changed_any = true end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("-Z##" .. i) then e.dz = e.dz - 0.5; changed_any = true end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("+Z##" .. i) then e.dz = e.dz + 0.5; changed_any = true end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("Del##" .. i) then remove_idx = i; changed_any = true end
+    end
+    if remove_idx then
+        table.remove(prefab_extras, remove_idx)
+    end
+    if changed_any and #prefab_preview_ids > 0 then
+        spawn_prefab_preview(prefab_preview_pos)
+    end
+
+    -- Add new sub-prop from safe catalog
+    if ImGui.Button("<##addp") then add_prop_cat_idx = ((add_prop_cat_idx - 2) % #SAFE_PROP_CATALOG) + 1 end
+    if ImGui.SameLine then ImGui.SameLine() end
+    ImGui.Text(SAFE_PROP_CATALOG[add_prop_cat_idx])
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(">##addp") then add_prop_cat_idx = (add_prop_cat_idx % #SAFE_PROP_CATALOG) + 1 end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("+ Add Prop") then
+        prefab_extras[#prefab_extras + 1] = {
+            sec = SAFE_PROP_CATALOG[add_prop_cat_idx],
+            dx  = 2.0,
+            dy  = 0.0,
+            dz  = 0.0,
+        }
+        if #prefab_preview_ids > 0 then spawn_prefab_preview(prefab_preview_pos) end
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+    if ImGui.Button("Export zftl_buildings_export.ltx") then
+        export_prefab_ltx()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Tab 3: Unit & NPC Attribute Editor
+-- ---------------------------------------------------------------------------
+local function render_tab_units()
+    local units_cfg = (zftl_registry and zftl_registry.get_units and zftl_registry.get_units()) or {}
+    local ukeys = sorted_keys(units_cfg)
+    if #ukeys > 0 then
+        if sel_unit_idx > #ukeys then sel_unit_idx = 1 end
+        if ImGui.Button("<##utpl") then sel_unit_idx = ((sel_unit_idx - 2) % #ukeys) + 1 end
+        if ImGui.SameLine then ImGui.SameLine() end
+        ImGui.Text("Template: " .. ukeys[sel_unit_idx])
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button(">##utpl") then sel_unit_idx = (sel_unit_idx % #ukeys) + 1 end
+
+        local tpl = units_cfg[ukeys[sel_unit_idx]]
+        if tpl then
+            ImGui.Text(string_format("Faction: %s | Role: %s | Rank: %d",
+                tostring(tpl.faction), tostring(tpl.role), tonumber(tpl.rank_tier) or 1))
+            ImGui.Text(string_format("Rubles: %d | Supplies: %d | Sight: %d | Time: %ds",
+                tonumber(tpl.cost_rubles) or 0, tonumber(tpl.cost_supplies) or 0,
+                tonumber(tpl.sight_radius) or 65, tonumber(tpl.build_time) or 10))
+
+            if ImGui.Button("Rub -100") then tpl.cost_rubles = math_max(0, (tonumber(tpl.cost_rubles) or 0) - 100) end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Rub +100") then tpl.cost_rubles = (tonumber(tpl.cost_rubles) or 0) + 100 end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Sight -5") then tpl.sight_radius = math_max(15, (tonumber(tpl.sight_radius) or 65) - 5) end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Sight +5") then tpl.sight_radius = (tonumber(tpl.sight_radius) or 65) + 5 end
+
+            if ImGui.Button("Spawn Template at Cam") and zftl_units and zftl_units.spawn_unit then
+                local fp = get_cam_focus_plain()
+                local lvid = snap_to_ground_and_lvid(fp)
+                if lvid then
+                    zftl_units.spawn_unit(ukeys[sel_unit_idx], tpl.faction or "stalker", lvid, vector():set(fp.x, fp.y, fp.z))
+                end
+            end
+            if ImGui.SameLine then ImGui.SameLine() end
+            if ImGui.Button("Export zftl_units_export.ltx") then
+                export_unit_template_ltx(ukeys[sel_unit_idx], tpl)
+            end
+        end
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+    local sel = (zftl_selection and zftl_selection.get_selected_ids and zftl_selection.get_selected_ids()) or {}
+    ImGui.Text(string_format("Selected Live Units: %d", #sel))
+    if #sel > 0 then
+        if ImGui.Button("Full Heal Selected") then
+            for i = 1, #sel do
+                local obj = level and level.object_by_id and level.object_by_id(sel[i]) or nil
+                if obj and obj:alive() then obj.health = 1.0 end
+            end
+        end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("Set Aggressive") and zftl_units and zftl_units.set_unit_stance then
+            for i = 1, #sel do zftl_units.set_unit_stance(sel[i], "aggressive") end
+        end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("Set Stand Ground") and zftl_units and zftl_units.set_unit_stance then
+            for i = 1, #sel do zftl_units.set_unit_stance(sel[i], "stand_ground") end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Tab 4: Economy & Sandbox Controls
+-- ---------------------------------------------------------------------------
+local function render_tab_sandbox()
+    if sel_fac_idx > #ALL_FACTIONS then sel_fac_idx = 1 end
+    local fac = ALL_FACTIONS[sel_fac_idx]
+    if ImGui.Button("<##fac") then sel_fac_idx = ((sel_fac_idx - 2) % #ALL_FACTIONS) + 1 end
+    if ImGui.SameLine then ImGui.SameLine() end
+    ImGui.Text("Faction: " .. fac)
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(">##fac") then sel_fac_idx = (sel_fac_idx % #ALL_FACTIONS) + 1 end
+
+    if zftl_economy and zftl_economy.add_resource then
+        if ImGui.Button("+1000 Rubles") then zftl_economy.add_resource(fac, "rubles", 1000, "sdk") end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("+250 Supplies") then zftl_economy.add_resource(fac, "supplies", 250, "sdk") end
+        if ImGui.Button("+100 Food") then zftl_economy.add_resource(fac, "food", 100, "sdk") end
+        if ImGui.SameLine then ImGui.SameLine() end
+        if ImGui.Button("+5 Artifacts") then zftl_economy.add_resource(fac, "artifacts", 5, "sdk") end
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+    if ImGui.Button("Complete All Constructions") and zftl_building and zftl_building.get_buildings then
+        local bldgs = zftl_building.get_buildings()
+        for uid, b in pairs(bldgs) do
+            if b and not b.completed and zftl_building.advance_construction then
+                zftl_building.advance_construction(uid, 9999)
+            end
+        end
+        last_export_msg = "Completed all buildings."
+    end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("Spawn Mutant Wave") and zftl_mutants and zftl_mutants.spawn_raid_wave then
+        pcall(zftl_mutants.spawn_raid_wave)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Main SDK Render Entrypoint (Called by zftl_debug_ui.script)
+-- ---------------------------------------------------------------------------
+function render_sdk_tabs()
+    if ImGui.Button(active_tab == 1 and "[Map/Sockets]" or "Map/Sockets") then active_tab = 1 end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(active_tab == 2 and "[Prefabs]" or "Prefabs") then active_tab = 2 end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(active_tab == 3 and "[Units]" or "Units") then active_tab = 3 end
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button(active_tab == 4 and "[Sandbox]" or "Sandbox") then active_tab = 4 end
+
+    if ImGui.Separator then ImGui.Separator() end
+
+    if active_tab == 1 then
+        render_tab_map()
+    elseif active_tab == 2 then
+        render_tab_prefab()
+    elseif active_tab == 3 then
+        render_tab_units()
+    else
+        render_tab_sandbox()
+    end
+
+    if last_export_msg ~= "" then
+        if ImGui.Separator then ImGui.Separator() end
+        ImGui.Text("SDK: " .. last_export_msg)
+    end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_mode_exit", clear_prefab_preview)
+end

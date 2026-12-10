@@ -347,6 +347,15 @@ local function render_panel_body()
         export_socket_zone_snippet()
     end
 
+    if ImGui.Separator then ImGui.Separator() end
+    if zftl_sdk and zftl_sdk.render_sdk_tabs then
+        ImGui.Text("=== Zone Frontline In-Game SDK ===")
+        local ok_sdk, err_sdk = pcall(zftl_sdk.render_sdk_tabs)
+        if not ok_sdk then
+            ImGui.Text("SDK Error: " .. tostring(err_sdk))
+        end
+    end
+
     if ImGui.Checkbox then
         local changed, val = ImGui.Checkbox("Detached Inspector Window", show_detached_window)
         if changed then
