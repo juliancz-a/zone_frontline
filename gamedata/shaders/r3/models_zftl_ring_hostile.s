@@ -16,3 +16,4 @@ end
 function normal_hq(shader, t_base, t_second, t_detail)
 	build_ring(shader, t_base)
 end
+

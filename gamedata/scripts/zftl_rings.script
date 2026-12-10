@@ -181,3 +181,4 @@ function on_game_start()
     zftl_events.register("zftl_on_mode_exit", clear_all)
     zftl_events.register("zftl_on_match_start", clear_all)
 end
+

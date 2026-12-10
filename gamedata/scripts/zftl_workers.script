@@ -231,6 +231,9 @@ local function resolve_walkable_lvid(pos, radius)
     return nil, to_plain_pos(vec)
 end
 
+-- Forward declaration (defined below)
+local is_npc_alive_or_offline_alive
+
 -- ---------------------------------------------------------------------------
 -- Perimeter Gather & Dropoff Slot Rings (Prevents Crate/HQ Prop Wedging)
 -- ---------------------------------------------------------------------------
@@ -501,7 +504,7 @@ local function make_event_handle(npc_id, handle, role, faction_id)
     }
 end
 
-local function is_npc_alive_or_offline_alive(npc_id)
+is_npc_alive_or_offline_alive = function(npc_id)
     local obj = level.object_by_id(npc_id)
     if obj then
         return obj:alive()

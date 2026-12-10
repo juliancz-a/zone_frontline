@@ -48,3 +48,4 @@ function apply_texture(ctrl, category, key, fallback)
     local tex = get_texture(category, key, fallback)
     return pcall(function() ctrl:InitTexture(tex) end)
 end
+

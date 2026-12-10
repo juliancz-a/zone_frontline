@@ -597,3 +597,4 @@ function on_game_start()
     end)
     zftl_events.register("zftl_on_mode_exit", close)
 end
+
