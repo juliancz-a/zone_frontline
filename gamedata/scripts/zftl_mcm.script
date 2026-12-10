@@ -1,0 +1,46 @@
+--[[
+    Zone Frontline — Mod Configuration Menu Integration (zftl_mcm.script)
+
+    Optional MCM integration. If MCM is installed, exposes a "Zone Frontline"
+    tab for live tuning of camera, edge-panning, A-Life switch_distance, and
+    debug logging. If MCM is absent, zftl_config falls back to zftl_settings.ltx.
+--]]
+
+function on_mcm_load()
+    local op = {
+        id = "zftl",
+        sh = true,
+        gr = {
+            {
+                id      = "title",
+                type    = "slide",
+                link    = "ui_options_slider_player",
+                text    = "ui_mcm_menu_zftl",
+                size    = { 512, 50 },
+                spacing = 20,
+            },
+            { id = "hdr_camera", type = "title", text = "ui_mcm_zftl_hdr_camera", clr = { 255, 225, 185, 95 } },
+            { id = "pan_speed",               type = "track", val = 2, min = 15,   max = 90,   step = 1,      def = 38 },
+            { id = "pan_fast_multiplier",     type = "track", val = 2, min = 1.2,  max = 3.0,  step = 0.05,   def = 1.85 },
+            { id = "zoom_step",               type = "track", val = 2, min = 1.0,  max = 12.0, step = 0.5,    def = 3.5 },
+            { id = "min_distance",            type = "track", val = 2, min = 8.0,  max = 30.0, step = 1.0,    def = 14.0 },
+            { id = "max_distance",            type = "track", val = 2, min = 45.0, max = 140.0, step = 5.0,   def = 85.0 },
+            { id = "min_pitch_deg",           type = "track", val = 2, min = 30.0, max = 65.0, step = 1.0,    def = 46.0 },
+            { id = "max_pitch_deg",           type = "track", val = 2, min = 50.0, max = 82.0, step = 1.0,    def = 70.0 },
+            { id = "orbit_key_speed",         type = "track", val = 2, min = 0.5,  max = 4.0,  step = 0.05,   def = 1.65 },
+            { id = "orbit_mouse_sensitivity", type = "track", val = 2, min = 0.002, max = 0.02, step = 0.0005, def = 0.0065 },
+            { id = "edge_pan_enabled",        type = "check", val = 1, def = false },
+
+            { id = "div_anchor", type = "line" },
+            { id = "hdr_anchor", type = "title", text = "ui_mcm_zftl_hdr_anchor", clr = { 255, 225, 185, 95 } },
+            { id = "rts_switch_distance",     type = "track", val = 2, min = 200,  max = 900,  step = 25,     def = 400 },
+            { id = "follow_deadzone",         type = "track", val = 2, min = 4,    max = 40,   step = 2,      def = 12 },
+
+            { id = "div_general", type = "line" },
+            { id = "hdr_general", type = "title", text = "ui_mcm_zftl_hdr_general", clr = { 255, 225, 185, 95 } },
+            { id = "debug_log",               type = "check", val = 1, def = true },
+        },
+    }
+    return op
+end
+

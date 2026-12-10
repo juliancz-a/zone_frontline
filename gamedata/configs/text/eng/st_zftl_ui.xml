@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+	<!-- MCM Tab & Section Headers -->
+	<string id="ui_mcm_menu_zftl">
+		<text>Zone Frontline (RTS)</text>
+	</string>
+	<string id="ui_mcm_zftl_hdr_camera">
+		<text>RTS Camera</text>
+	</string>
+	<string id="ui_mcm_zftl_hdr_anchor">
+		<text>Commander Anchor &amp; A-Life</text>
+	</string>
+	<string id="ui_mcm_zftl_hdr_general">
+		<text>General &amp; Debug</text>
+	</string>
+
+	<!-- Camera Options -->
+	<string id="ui_mcm_zftl_pan_speed">
+		<text>Pan Speed</text>
+	</string>
+	<string id="ui_mcm_zftl_pan_speed_desc">
+		<text>Horizontal WASD camera pan speed in meters per second (scales automatically with zoom height).</text>
+	</string>
+
+	<string id="ui_mcm_zftl_pan_fast_multiplier">
+		<text>Shift Fast-Pan Multiplier</text>
+	</string>
+	<string id="ui_mcm_zftl_pan_fast_multiplier_desc">
+		<text>Speed multiplier while holding Shift during camera panning.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_zoom_step">
+		<text>Zoom Step Sensitivity</text>
+	</string>
+	<string id="ui_mcm_zftl_zoom_step_desc">
+		<text>Camera distance change in meters per mouse wheel notch.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_min_distance">
+		<text>Minimum Zoom Distance (m)</text>
+	</string>
+	<string id="ui_mcm_zftl_min_distance_desc">
+		<text>Closest allowed RTS camera distance from the ground focal point.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_max_distance">
+		<text>Maximum Zoom Distance (m)</text>
+	</string>
+	<string id="ui_mcm_zftl_max_distance_desc">
+		<text>Highest allowed RTS camera altitude/distance from the ground focal point.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_min_pitch_deg">
+		<text>Close-Up Pitch Angle (deg)</text>
+	</string>
+	<string id="ui_mcm_zftl_min_pitch_deg_desc">
+		<text>Downward camera tilt angle when zoomed all the way in.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_max_pitch_deg">
+		<text>Zoomed-Out Pitch Angle (deg)</text>
+	</string>
+	<string id="ui_mcm_zftl_max_pitch_deg_desc">
+		<text>Downward camera tilt angle when zoomed all the way out.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_orbit_key_speed">
+		<text>Q/E Orbit Speed</text>
+	</string>
+	<string id="ui_mcm_zftl_orbit_key_speed_desc">
+		<text>Camera rotation speed in radians per second when holding Q or E.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_orbit_mouse_sensitivity">
+		<text>Middle-Mouse Orbit Sensitivity</text>
+	</string>
+	<string id="ui_mcm_zftl_orbit_mouse_sensitivity_desc">
+		<text>Camera rotation sensitivity when dragging horizontally with the middle mouse button.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_edge_pan_enabled">
+		<text>Enable Screen-Edge Panning</text>
+	</string>
+	<string id="ui_mcm_zftl_edge_pan_enabled_desc">
+		<text>Pan the RTS camera automatically when the cursor approaches the screen edges.</text>
+	</string>
+
+	<!-- Anchor Options -->
+	<string id="ui_mcm_zftl_rts_switch_distance">
+		<text>RTS Online Radius (switch_distance)</text>
+	</string>
+	<string id="ui_mcm_zftl_rts_switch_distance_desc">
+		<text>Minimum A-Life online simulation radius around the RTS camera focus while in RTS mode.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_follow_deadzone">
+		<text>Anchor Follow Deadzone (m)</text>
+	</string>
+	<string id="ui_mcm_zftl_follow_deadzone_desc">
+		<text>How far the camera focus moves before the invisible commander anchor relocates to keep the area online.</text>
+	</string>
+
+	<!-- General Options -->
+	<string id="ui_mcm_zftl_debug_log">
+		<text>Verbose Debug Logging</text>
+	</string>
+	<string id="ui_mcm_zftl_debug_log_desc">
+		<text>Write detailed [ZFTL] diagnostics to the Anomaly xray log file.</text>
+	</string>
+</string_table>
+

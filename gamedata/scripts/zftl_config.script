@@ -1,0 +1,120 @@
+--[[
+    Zone Frontline — Unified Configuration Reader (zftl_config.script)
+
+    Reads defaults from `gamedata/configs/zftl/zftl_settings.ltx` and checks
+    optional MCM (`ui_mcm.get("zftl/<section>/<key>")`) when installed.
+--]]
+
+local SETTINGS_PATH = "zftl\\zftl_settings.ltx"
+
+local ini = nil
+local cache = {}
+
+local function ensure_ini()
+    if not ini then
+        ini = ini_file(SETTINGS_PATH)
+    end
+    return ini
+end
+
+local function mcm_get(section, key)
+    if ui_mcm and ui_mcm.get then
+        -- Support flat MCM tab ("zftl/<key>") and nested ("zftl/<section>/<key>")
+        local ok1, val1 = pcall(ui_mcm.get, "zftl/" .. key)
+        if ok1 and val1 ~= nil then
+            return val1
+        end
+        local ok2, val2 = pcall(ui_mcm.get, "zftl/" .. section .. "/" .. key)
+        if ok2 and val2 ~= nil then
+            return val2
+        end
+    end
+    return nil
+end
+
+function reload()
+    ini = ini_file(SETTINGS_PATH)
+    cache = {}
+    if zftl_camera and zftl_camera.reload_settings then
+        zftl_camera.reload_settings()
+    end
+end
+
+function get_number(section, key, default_val)
+    local mval = mcm_get(section, key)
+    if mval ~= nil then
+        return tonumber(mval) or default_val
+    end
+
+    local ck = section .. ":" .. key
+    if cache[ck] ~= nil then
+        return cache[ck]
+    end
+
+    local cfg = ensure_ini()
+    local val = default_val
+    if cfg and cfg:section_exist(section) and cfg:line_exist(section, key) then
+        val = cfg:r_float_ex(section, key)
+        if val == nil then
+            val = tonumber(cfg:r_string_ex(section, key)) or default_val
+        end
+    end
+    cache[ck] = val
+    return val
+end
+
+function get_bool(section, key, default_val)
+    local mval = mcm_get(section, key)
+    if mval ~= nil then
+        return (mval == true or mval == 1 or mval == "true")
+    end
+
+    local ck = section .. ":" .. key
+    if cache[ck] ~= nil then
+        return cache[ck]
+    end
+
+    local cfg = ensure_ini()
+    local val = default_val
+    if cfg and cfg:section_exist(section) and cfg:line_exist(section, key) then
+        val = cfg:r_bool_ex(section, key, default_val)
+    end
+    cache[ck] = val
+    return val
+end
+
+function get_string(section, key, default_val)
+    local mval = mcm_get(section, key)
+    if mval ~= nil then
+        return tostring(mval)
+    end
+
+    local ck = section .. ":" .. key
+    if cache[ck] ~= nil then
+        return cache[ck]
+    end
+
+    local cfg = ensure_ini()
+    local val = default_val
+    if cfg and cfg:section_exist(section) and cfg:line_exist(section, key) then
+        val = cfg:r_string_ex(section, key) or default_val
+    end
+    cache[ck] = val
+    return val
+end
+
+function get_dik(section, key, fallback_dik)
+    local name = get_string(section, key, nil)
+    if name and DIK_keys and DIK_keys[name] then
+        return DIK_keys[name]
+    end
+    return fallback_dik
+end
+
+function on_game_start()
+    RegisterScriptCallback("on_option_change", reload)
+    if ui_mcm then
+        RegisterScriptCallback("mcm_option_change", reload)
+    end
+end
+

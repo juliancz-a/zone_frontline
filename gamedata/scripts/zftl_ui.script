@@ -1,0 +1,548 @@
+--[[
+    Zone Frontline — Player RTS HUD & World Overlay (zftl_ui.script)
+
+    Built on X-Ray's native CUIScriptWnd + ui_zftl_hud[_16].xml:
+      - Native unlocked cursor in 1024x768 UI space (1:1 with `game.ui2world`
+        and `game.world2ui_many`) while keeping the 3D world running live.
+      - Offscreen-scrollbar CUIScrollView (`wheel_catcher`) for smooth,
+        click-safe mouse-wheel zooming (1 normalized step per wheel notch).
+      - Pooled 2D world-projected unit health bars & selection brackets
+        (visible through roofs/trees; zero per-frame widget allocations).
+      - Crisp 4-edge solid marquee box (`ui_inGame2_white_rect`) and
+        color-coded RMB ground ping crosshair (amber = Move, red = Attack).
+--]]
+
+local string_format = string.format
+local math_max      = math.max
+local math_min      = math.min
+local math_abs      = math.abs
+local vector2       = vector2
+local Frect         = Frect
+local GetARGB       = GetARGB
+
+GUI = nil
+local opened_tg = 0
+local WHEEL_MID = 400
+local MAX_UNIT_MARKERS = 48
+local MAX_MARKER_DEPTH = 180.0
+
+-- Pre-computed ARGB colors
+local CLR_FRIEND_SEL   = GetARGB(245,  95, 255, 130)
+local CLR_FRIEND_IDLE  = GetARGB(190, 105, 195, 115)
+local CLR_HOSTILE      = GetARGB(225, 235,  70,  65)
+local CLR_PING_MOVE    = GetARGB(235, 245, 195,  65)
+local CLR_PING_ATTACK  = GetARGB(245, 245,  80,  65)
+
+-- Reusable scratch objects (zero per-frame allocations)
+local scratch_pos  = vector2()
+local scratch_size = vector2()
+local scratch_positions = {}
+
+-- Cached UI header state
+local cur_selected_count = 0
+local cur_armed_cmd      = nil
+
+-- ---------------------------------------------------------------------------
+-- CUIScriptWnd Implementation
+-- ---------------------------------------------------------------------------
+class "ZFTL_HudWnd" (CUIScriptWnd)
+
+function ZFTL_HudWnd:__init() super()
+    self:InitControls()
+    self:InitCallbacks()
+end
+
+function ZFTL_HudWnd:__finalize()
+end
+
+function ZFTL_HudWnd:InitControls()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(true)
+
+    if self.AllowCursor then
+        pcall(function() self:AllowCursor(true) end)
+    end
+    if self.AllowCenterCursor then
+        pcall(function() self:AllowCenterCursor(false) end)
+    end
+
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_zftl_hud.xml")
+    self.xml = xml
+
+    -- Full-screen transparent ScrollView captures native mouse wheel events
+    self.wheel_catcher = xml:InitScrollView("wheel_catcher", self)
+    if self.wheel_catcher then
+        self.wheel_catcher:Clear()
+        local spacer = xml:InitStatic("wheel_spacer", nil)
+        spacer:SetAutoDelete(true)
+        self.wheel_catcher:AddWindow(spacer, true)
+        self.wheel_catcher:SetScrollPos(WHEEL_MID)
+    end
+
+    -- Pre-allocated 2D Unit Marker Pool (drawn behind HUD panels, above 3D world)
+    self.markers = {}
+    for i = 1, MAX_UNIT_MARKERS do
+        local bg   = xml:InitStatic("unit_hp_bg", self)
+        local fill = xml:InitStatic("unit_hp_fill", self)
+        local sel  = xml:InitStatic("unit_sel_bar", self)
+        bg:Show(false)
+        fill:Show(false)
+        sel:Show(false)
+        self.markers[i] = { bg = bg, fill = fill, sel = sel }
+    end
+
+    -- Crisp solid marquee selection box (translucent fill + 4 border edges)
+    self.marquee_fill   = xml:InitStatic("marquee_fill", self)
+    self.marquee_top    = xml:InitStatic("marquee_top", self)
+    self.marquee_bottom = xml:InitStatic("marquee_bottom", self)
+    self.marquee_left   = xml:InitStatic("marquee_left", self)
+    self.marquee_right  = xml:InitStatic("marquee_right", self)
+    self:HideMarquee()
+
+    -- Crisp crosshair ping marker
+    self.ping_h = xml:InitStatic("ping_h", self)
+    self.ping_v = xml:InitStatic("ping_v", self)
+    self:HidePing()
+
+    -- Top Status Bar
+    self.top_bar = xml:InitStatic("top_bar", self)
+    xml:InitStatic("top_bar:bg", self.top_bar)
+    self.txt_title = xml:InitTextWnd("top_bar:title", self.top_bar)
+    self.txt_cam   = xml:InitTextWnd("top_bar:cam_info", self.top_bar)
+    self.txt_hover = xml:InitTextWnd("top_bar:hover_info", self.top_bar)
+
+    self.btn_reset = xml:Init3tButton("top_bar:btn_reset", self.top_bar)
+    self:Register(self.btn_reset, "zftl_btn_reset")
+
+    self.btn_exit = xml:Init3tButton("top_bar:btn_exit", self.top_bar)
+    self:Register(self.btn_exit, "zftl_btn_exit")
+
+    -- Bottom-Left Controls Hint
+    self.bottom_hint = xml:InitStatic("bottom_hint", self)
+    xml:InitStatic("bottom_hint:bg", self.bottom_hint)
+    xml:InitTextWnd("bottom_hint:txt", self.bottom_hint)
+
+    -- Bottom-Right Command Card
+    self.cmd_card = xml:InitStatic("cmd_card", self)
+    xml:InitStatic("cmd_card:bg", self.cmd_card)
+    self.txt_cmd_header = xml:InitTextWnd("cmd_card:header", self.cmd_card)
+
+    self.btn_move = xml:Init3tButton("cmd_card:btn_move", self.cmd_card)
+    self:Register(self.btn_move, "zftl_btn_move")
+
+    self.btn_attack = xml:Init3tButton("cmd_card:btn_attack", self.cmd_card)
+    self:Register(self.btn_attack, "zftl_btn_attack")
+
+    self.btn_hold = xml:Init3tButton("cmd_card:btn_hold", self.cmd_card)
+    self:Register(self.btn_hold, "zftl_btn_hold")
+
+    self.btn_stop = xml:Init3tButton("cmd_card:btn_stop", self.cmd_card)
+    self:Register(self.btn_stop, "zftl_btn_stop")
+
+    self.btn_spawn_ally = xml:Init3tButton("cmd_card:btn_spawn_ally", self.cmd_card)
+    self:Register(self.btn_spawn_ally, "zftl_btn_spawn_ally")
+
+    self.btn_spawn_enemy = xml:Init3tButton("cmd_card:btn_spawn_enemy", self.cmd_card)
+    self:Register(self.btn_spawn_enemy, "zftl_btn_spawn_enemy")
+end
+
+function ZFTL_HudWnd:InitCallbacks()
+    self:AddCallback("zftl_btn_reset",       ui_events.BUTTON_CLICKED, self.OnBtnReset,      self)
+    self:AddCallback("zftl_btn_exit",        ui_events.BUTTON_CLICKED, self.OnBtnExit,       self)
+    self:AddCallback("zftl_btn_move",        ui_events.BUTTON_CLICKED, self.OnBtnMove,       self)
+    self:AddCallback("zftl_btn_attack",      ui_events.BUTTON_CLICKED, self.OnBtnAttack,     self)
+    self:AddCallback("zftl_btn_hold",        ui_events.BUTTON_CLICKED, self.OnBtnHold,       self)
+    self:AddCallback("zftl_btn_stop",        ui_events.BUTTON_CLICKED, self.OnBtnStop,       self)
+    self:AddCallback("zftl_btn_spawn_ally",  ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly,  self)
+    self:AddCallback("zftl_btn_spawn_enemy", ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy, self)
+end
+
+function ZFTL_HudWnd:HideMarquee()
+    if self.marquee_fill   then self.marquee_fill:Show(false)   end
+    if self.marquee_top    then self.marquee_top:Show(false)    end
+    if self.marquee_bottom then self.marquee_bottom:Show(false) end
+    if self.marquee_left   then self.marquee_left:Show(false)   end
+    if self.marquee_right  then self.marquee_right:Show(false)  end
+end
+
+function ZFTL_HudWnd:HidePing()
+    if self.ping_h then self.ping_h:Show(false) end
+    if self.ping_v then self.ping_v:Show(false) end
+end
+
+function ZFTL_HudWnd:HideAllMarkers()
+    if not self.markers then return end
+    for i = 1, #self.markers do
+        local m = self.markers[i]
+        m.bg:Show(false)
+        m.fill:Show(false)
+        m.sel:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:RefreshCmdHeader()
+    if not self.txt_cmd_header then return end
+    if cur_armed_cmd == "attack_move" then
+        self.txt_cmd_header:SetText(string_format("ATTACK-MOVE [LMB]  [Sel: %d]", cur_selected_count))
+    elseif cur_armed_cmd == "move" then
+        self.txt_cmd_header:SetText(string_format("MOVE TARGET [LMB]  [Sel: %d]", cur_selected_count))
+    else
+        self.txt_cmd_header:SetText(string_format("COMMANDS  [Selected: %d]", cur_selected_count))
+    end
+end
+
+function ZFTL_HudWnd:IsCursorOverHud()
+    if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
+    if self.cmd_card and self.cmd_card:IsCursorOverWindow() then return true end
+    if self.bottom_hint and self.bottom_hint:IsCursorOverWindow() then return true end
+    return false
+end
+
+function ZFTL_HudWnd:OnBtnReset()
+    if zftl_camera and zftl_camera.reset_to_origin then
+        zftl_camera.reset_to_origin()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnExit()
+    if zftl_core and zftl_core.exit_rts then
+        zftl_core.exit_rts()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnMove()
+    if zftl_input and zftl_input.set_armed_command then
+        zftl_input.set_armed_command("move")
+    end
+end
+
+function ZFTL_HudWnd:OnBtnAttack()
+    if zftl_input and zftl_input.set_armed_command then
+        zftl_input.set_armed_command("attack_move")
+    end
+end
+
+function ZFTL_HudWnd:OnBtnHold()
+    if zftl_input and zftl_input.set_armed_command then
+        zftl_input.set_armed_command(nil)
+    end
+    if zftl_orders and zftl_orders.issue_hold_selected then
+        zftl_orders.issue_hold_selected()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnStop()
+    if zftl_input and zftl_input.set_armed_command then
+        zftl_input.set_armed_command(nil)
+    end
+    if zftl_orders and zftl_orders.issue_stop_selected then
+        zftl_orders.issue_stop_selected()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnSpawnAlly()
+    if zftl_units and zftl_units.spawn_friendly_test_squad then
+        zftl_units.spawn_friendly_test_squad()
+        zftl_units.refresh_tracked_units()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnSpawnEnemy()
+    if zftl_units and zftl_units.spawn_hostile_test_squad then
+        zftl_units.spawn_hostile_test_squad()
+        zftl_units.refresh_tracked_units()
+    end
+end
+
+function ZFTL_HudWnd:PollMouseWheel()
+    if not self.wheel_catcher then return end
+    local cur = self.wheel_catcher:GetCurrentScrollPos()
+    if not cur then return end
+    local diff = WHEEL_MID - cur
+    if math_abs(diff) > 0.5 then
+        self.wheel_catcher:SetScrollPos(WHEEL_MID)
+
+        -- Guard 1: Clicking/dragging LMB on CUIScrollView triggers ScrollToBegin (jump to 0).
+        -- Ignore scroll deltas while LMB is active or immediately after an LMB click.
+        if zftl_input and zftl_input.is_lmb_or_recent and zftl_input.is_lmb_or_recent() then
+            return
+        end
+
+        -- Guard 2: Reject sudden full-range jumps (> 200 scroll units)
+        if math_abs(diff) > 200 then
+            return
+        end
+
+        -- Normalize every wheel notch strictly to +/-1 step (scaled cleanly by MCM zoom_step)
+        if not self:IsCursorOverHud() and zftl_input and zftl_input.on_mouse_wheel then
+            zftl_input.on_mouse_wheel(diff > 0 and 1 or -1)
+        end
+    end
+end
+
+function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
+    local res = CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
+
+    local is_pressed  = (keyboard_action == ui_events.WINDOW_KEY_PRESSED)
+    local is_released = (keyboard_action == ui_events.WINDOW_KEY_RELEASED)
+
+    if is_pressed then
+        local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
+        if (dik == toggle_dik or dik == DIK_keys.DIK_ESCAPE) and (time_global() - opened_tg > 200) then
+            -- Escape cancels armed command first before exiting RTS mode
+            if dik == DIK_keys.DIK_ESCAPE and cur_armed_cmd and zftl_input and zftl_input.set_armed_command then
+                zftl_input.set_armed_command(nil)
+                return true
+            end
+            if zftl_core and zftl_core.exit_rts then
+                zftl_core.exit_rts()
+            end
+            return true
+        end
+    end
+
+    if (is_pressed or is_released) and zftl_input and zftl_input.on_key_event then
+        zftl_input.on_key_event(dik, is_pressed, self:IsCursorOverHud())
+    end
+
+    return res
+end
+
+function ZFTL_HudWnd:UpdateUnitMarkers()
+    if not (self.markers and zftl_units and zftl_raycast) then return end
+
+    local units = zftl_units.get_tracked_units()
+    local ucount = #units
+    if ucount == 0 then
+        self:HideAllMarkers()
+        return
+    end
+
+    -- Populate reusable position array for single batch C++ projection
+    for i = 1, ucount do
+        scratch_positions[i] = units[i].pos
+    end
+    for i = ucount + 1, #scratch_positions do
+        scratch_positions[i] = nil
+    end
+
+    local projected = zftl_raycast.world_to_ui_many(scratch_positions, false)
+    local slot = 0
+
+    for i = 1, ucount do
+        if slot >= MAX_UNIT_MARKERS then break end
+        local p = projected[i]
+        if p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
+           and p.x >= 4 and p.x <= 1020 and p.y >= 46 and p.y <= 760 then
+
+            local u = units[i]
+            slot = slot + 1
+            local m = self.markers[slot]
+
+            local is_sel = u.is_friendly and zftl_selection and zftl_selection.is_selected(u.id)
+            local hp = math_max(0.0, math_min(1.0, u.hp or 1.0))
+
+            local bar_w = is_sel and 26 or 20
+            local fill_w = math_max(1, (bar_w - 2) * hp)
+
+            -- HP Bar Background
+            scratch_pos:set(p.x - bar_w * 0.5, p.y - 6)
+            scratch_size:set(bar_w, 5)
+            m.bg:SetWndPos(scratch_pos)
+            m.bg:SetWndSize(scratch_size)
+            m.bg:Show(true)
+
+            -- HP Bar Fill
+            scratch_pos:set(p.x - bar_w * 0.5 + 1, p.y - 5)
+            scratch_size:set(fill_w, 3)
+            m.fill:SetWndPos(scratch_pos)
+            m.fill:SetWndSize(scratch_size)
+            if u.is_hostile then
+                m.fill:SetTextureColor(CLR_HOSTILE)
+            elseif is_sel then
+                m.fill:SetTextureColor(CLR_FRIEND_SEL)
+            else
+                m.fill:SetTextureColor(CLR_FRIEND_IDLE)
+            end
+            m.fill:Show(true)
+
+            -- Bright Selection Underline Bracket
+            if is_sel then
+                scratch_pos:set(p.x - (bar_w + 4) * 0.5, p.y + 1)
+                scratch_size:set(bar_w + 4, 2)
+                m.sel:SetWndPos(scratch_pos)
+                m.sel:SetWndSize(scratch_size)
+                m.sel:Show(true)
+            else
+                m.sel:Show(false)
+            end
+        end
+    end
+
+    -- Hide remaining unused pool slots
+    for i = slot + 1, MAX_UNIT_MARKERS do
+        local m = self.markers[i]
+        m.bg:Show(false)
+        m.fill:Show(false)
+        m.sel:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:UpdateOverlays()
+    -- 1. 2D world-projected unit markers
+    self:UpdateUnitMarkers()
+
+    -- 2. Marquee drag rectangle (translucent fill + 4 crisp edges)
+    if self.marquee_fill and zftl_input and zftl_input.get_marquee_rect then
+        local x1, y1, x2, y2 = zftl_input.get_marquee_rect()
+        if x1 then
+            local w = math_max(2, x2 - x1)
+            local h = math_max(2, y2 - y1)
+            local t = 2.0
+
+            scratch_pos:set(x1, y1)
+            scratch_size:set(w, h)
+            self.marquee_fill:SetWndPos(scratch_pos)
+            self.marquee_fill:SetWndSize(scratch_size)
+            self.marquee_fill:Show(true)
+
+            scratch_pos:set(x1, y1)
+            scratch_size:set(w, t)
+            self.marquee_top:SetWndPos(scratch_pos)
+            self.marquee_top:SetWndSize(scratch_size)
+            self.marquee_top:Show(true)
+
+            scratch_pos:set(x1, y2 - t)
+            scratch_size:set(w, t)
+            self.marquee_bottom:SetWndPos(scratch_pos)
+            self.marquee_bottom:SetWndSize(scratch_size)
+            self.marquee_bottom:Show(true)
+
+            scratch_pos:set(x1, y1)
+            scratch_size:set(t, h)
+            self.marquee_left:SetWndPos(scratch_pos)
+            self.marquee_left:SetWndSize(scratch_size)
+            self.marquee_left:Show(true)
+
+            scratch_pos:set(x2 - t, y1)
+            scratch_size:set(t, h)
+            self.marquee_right:SetWndPos(scratch_pos)
+            self.marquee_right:SetWndSize(scratch_size)
+            self.marquee_right:Show(true)
+        else
+            self:HideMarquee()
+        end
+    end
+
+    -- 3. Ground right-click ping crosshair (color-coded by Move vs Attack)
+    if self.ping_h and self.ping_v and zftl_input and zftl_input.get_ping_pos then
+        local ppos, _, pmode = zftl_input.get_ping_pos()
+        if ppos and zftl_raycast and zftl_raycast.world_to_ui then
+            local ui = zftl_raycast.world_to_ui(ppos, false)
+            if ui then
+                local clr = (pmode == "attack") and CLR_PING_ATTACK or CLR_PING_MOVE
+                self.ping_h:SetTextureColor(clr)
+                self.ping_v:SetTextureColor(clr)
+
+                scratch_pos:set(ui.x - 6, ui.y - 1)
+                self.ping_h:SetWndPos(scratch_pos)
+                self.ping_h:Show(true)
+
+                scratch_pos:set(ui.x - 1, ui.y - 8)
+                self.ping_v:SetWndPos(scratch_pos)
+                self.ping_v:Show(true)
+            else
+                self:HidePing()
+            end
+        else
+            self:HidePing()
+        end
+    end
+end
+
+function ZFTL_HudWnd:UpdateTelemetry()
+    if self.txt_cam and zftl_camera and zftl_camera.get_telemetry then
+        local fx, fy, fz, dist, ydeg = zftl_camera.get_telemetry()
+        self.txt_cam:SetText(string_format("CAM (%.0f, %.0f, %.0f)  D:%.0fm  Y:%.0f",
+            fx, fy, fz, dist, ydeg))
+    end
+
+    if self.txt_hover and zftl_input and zftl_input.get_hovered_hit then
+        local hit = zftl_input.get_hovered_hit()
+        if hit and hit.hit and hit.pos then
+            local lvid_str = hit.lvid and tostring(hit.lvid) or "OFFMESH"
+            local obj_str  = hit.obj and (" [" .. hit.obj:section() .. "]") or ""
+            self.txt_hover:SetText(string_format("POS (%.1f, %.1f, %.1f)  LVID:%s%s",
+                hit.pos.x, hit.pos.y, hit.pos.z, lvid_str, obj_str))
+        else
+            self.txt_hover:SetText("POS: -- (sky)")
+        end
+    end
+end
+
+function ZFTL_HudWnd:Update()
+    CUIScriptWnd.Update(self)
+    self:PollMouseWheel()
+end
+
+-- ---------------------------------------------------------------------------
+-- Module Public Interface
+-- ---------------------------------------------------------------------------
+function open()
+    hide_hud_inventory()
+
+    if not GUI then
+        GUI = ZFTL_HudWnd()
+    end
+
+    if GUI and not GUI:IsShown() then
+        opened_tg = time_global()
+        if GUI.wheel_catcher then
+            GUI.wheel_catcher:SetScrollPos(WHEEL_MID)
+        end
+        GUI:RefreshCmdHeader()
+        GUI:ShowDialog(true)
+        Register_UI("ZFTL_HudWnd", "zftl_ui")
+        zftl_events.debug_log("ui", "RTS HUD opened (CUIScriptWnd).")
+    end
+end
+
+function close()
+    if GUI and GUI:IsShown() then
+        GUI:HideAllMarkers()
+        GUI:HideMarquee()
+        GUI:HidePing()
+        GUI:HideDialog()
+        GUI:Show(false)
+        Unregister_UI("ZFTL_HudWnd")
+        zftl_events.debug_log("ui", "RTS HUD closed.")
+    end
+end
+
+function on_frame(dt)
+    if GUI and GUI:IsShown() then
+        GUI:UpdateOverlays()
+        zftl_events.emit("zftl_on_ui_render", GUI)
+    end
+end
+
+function on_fast_tick()
+    if GUI and GUI:IsShown() then
+        GUI:UpdateTelemetry()
+    end
+end
+
+function set_selected_count(count)
+    cur_selected_count = count or 0
+    if GUI then
+        GUI:RefreshCmdHeader()
+    end
+end
+
+function set_armed_command(cmd)
+    cur_armed_cmd = cmd
+    if GUI then
+        GUI:RefreshCmdHeader()
+    end
+end

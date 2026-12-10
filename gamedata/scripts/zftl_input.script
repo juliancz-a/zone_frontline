@@ -1,0 +1,323 @@
+--[[
+    Zone Frontline — Input Router & Pointer State Machine (zftl_input.script)
+
+    Receives keyboard/mouse events from `zftl_ui.script` (CUIScriptWnd),
+    tracks held movement/orbit keys, classifies LMB click vs. marquee drag,
+    handles MMB orbit drag, and dispatches world clicks via `zftl_on_world_click`.
+--]]
+
+local math_abs = math.abs
+local math_min = math.min
+local math_max = math.max
+
+local keys = {}
+
+-- Pointer / Drag state (in 1024x768 UI coordinates)
+local lmb_down         = false
+local lmb_dragging     = false
+local lmb_last_event_tg = 0
+local drag_start_x     = 0
+local drag_start_y     = 0
+local drag_cur_x       = 0
+local drag_cur_y       = 0
+
+local mmb_down         = false
+local mmb_last_x       = 0
+
+local hovered_hit      = nil
+local ping_world_pos   = nil
+local ping_color_mode  = "move" -- "move" | "attack"
+local ping_timer       = 0
+
+-- Armed command targeting mode (nil | "move" | "attack_move")
+local armed_command    = nil
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+local function get_cursor_xy()
+    if GetCursorPosition then
+        local p = GetCursorPosition()
+        if p then
+            return p.x, p.y
+        end
+    end
+    return 512.0, 384.0
+end
+
+local function get_modifiers()
+    return {
+        shift = (keys[DIK_keys.DIK_LSHIFT] == true) or (keys[DIK_keys.DIK_RSHIFT] == true),
+        ctrl  = (keys[DIK_keys.DIK_LCONTROL] == true) or (keys[DIK_keys.DIK_RCONTROL] == true),
+        alt   = (keys[DIK_keys.DIK_LMENU] == true) or (keys[DIK_keys.DIK_RMENU] == true),
+    }
+end
+
+-- ---------------------------------------------------------------------------
+-- Reset All Input State (Enter / Exit)
+-- ---------------------------------------------------------------------------
+function reset()
+    keys              = {}
+    lmb_down          = false
+    lmb_dragging      = false
+    lmb_last_event_tg = 0
+    mmb_down          = false
+    hovered_hit       = nil
+    ping_world_pos    = nil
+    ping_color_mode   = "move"
+    ping_timer        = 0
+    armed_command     = nil
+end
+
+function set_armed_command(cmd)
+    armed_command = cmd
+    if zftl_ui and zftl_ui.set_armed_command then
+        zftl_ui.set_armed_command(cmd)
+    end
+end
+
+function get_armed_command()
+    return armed_command
+end
+
+function trigger_ping(world_pos, mode)
+    if not world_pos then return end
+    ping_world_pos  = vector():set(world_pos)
+    ping_color_mode = mode or "move"
+    ping_timer      = zftl_config.get_number("zftl_input", "click_marker_duration", 1.25)
+end
+
+function is_lmb_or_recent()
+    if lmb_down then return true end
+    return (time_global() - lmb_last_event_tg) < 160
+end
+
+-- ---------------------------------------------------------------------------
+-- Events From CUIScriptWnd (`zftl_ui.script`)
+-- ---------------------------------------------------------------------------
+function on_key_event(dik, is_pressed, is_over_hud)
+    if not dik then return end
+
+    -- Always clear key state on release even if cursor moved over HUD
+    if not is_pressed then
+        keys[dik] = nil
+    else
+        keys[dik] = true
+    end
+
+    -- Left Mouse Button: armed command target, click select, or marquee drag
+    if dik == DIK_keys.MOUSE_1 then
+        lmb_last_event_tg = time_global()
+        local cx, cy = get_cursor_xy()
+        if is_pressed then
+            if not is_over_hud then
+                -- If a command mode (e.g. Attack-Move) is armed, execute on LMB press
+                if armed_command then
+                    local cmd = armed_command
+                    set_armed_command(nil)
+                    local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
+                    if hit and hit.hit and zftl_orders and zftl_orders.issue_context_order then
+                        zftl_orders.issue_context_order(hit, cmd, get_modifiers(), cx, cy)
+                    end
+                    return
+                end
+
+                lmb_down     = true
+                lmb_dragging = false
+                drag_start_x = cx
+                drag_start_y = cy
+                drag_cur_x   = cx
+                drag_cur_y   = cy
+            end
+        else
+            if lmb_down then
+                local was_dragging = lmb_dragging
+                lmb_down     = false
+                lmb_dragging = false
+                local mods = get_modifiers()
+                if was_dragging then
+                    local rect = {
+                        x1 = math_min(drag_start_x, cx),
+                        y1 = math_min(drag_start_y, cy),
+                        x2 = math_max(drag_start_x, cx),
+                        y2 = math_max(drag_start_y, cy),
+                    }
+                    if zftl_selection and zftl_selection.select_in_marquee then
+                        zftl_selection.select_in_marquee(rect, mods)
+                    end
+                    zftl_events.emit("zftl_on_marquee_select", rect, mods)
+                else
+                    local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
+                    if zftl_selection and zftl_selection.select_at_cursor then
+                        zftl_selection.select_at_cursor(cx, cy, hit, mods)
+                    end
+                    if hit and hit.hit then
+                        zftl_events.emit("zftl_on_world_click", hit, "left", mods)
+                    end
+                end
+            end
+        end
+        return
+    end
+
+    -- Right Mouse Button: cancel armed mode OR issue context Move / Attack order
+    if dik == DIK_keys.MOUSE_2 then
+        if is_pressed and not is_over_hud then
+            if armed_command then
+                set_armed_command(nil)
+                return
+            end
+            local cx, cy = get_cursor_xy()
+            local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
+            if hit and hit.hit then
+                local mods = get_modifiers()
+                if zftl_orders and zftl_orders.issue_context_order then
+                    zftl_orders.issue_context_order(hit, nil, mods, cx, cy)
+                else
+                    trigger_ping(hit.snapped_pos or hit.pos, "move")
+                end
+                zftl_events.emit("zftl_on_world_click", hit, "right", mods)
+            end
+        end
+        return
+    end
+
+    -- Middle Mouse Button: orbit drag
+    if dik == DIK_keys.MOUSE_3 then
+        local cx = select(1, get_cursor_xy())
+        if is_pressed then
+            if not is_over_hud then
+                mmb_down   = true
+                mmb_last_x = cx
+            end
+        else
+            mmb_down = false
+        end
+        return
+    end
+
+    -- Utility & Order single-press hotkeys
+    if is_pressed then
+        local mods = get_modifiers()
+        if dik == DIK_keys.DIK_SPACE or dik == DIK_keys.DIK_HOME then
+            if zftl_camera and zftl_camera.reset_to_origin then
+                zftl_camera.reset_to_origin()
+            end
+        elseif dik == DIK_keys.DIK_H then
+            set_armed_command(nil)
+            if zftl_orders and zftl_orders.issue_hold_selected then
+                zftl_orders.issue_hold_selected()
+            end
+        elseif dik == DIK_keys.DIK_X then
+            set_armed_command(nil)
+            if zftl_orders and zftl_orders.issue_stop_selected then
+                zftl_orders.issue_stop_selected()
+            end
+        elseif dik == DIK_keys.DIK_Z then
+            -- Z arms Attack-Move (keeps A free for WASD panning!)
+            set_armed_command(armed_command == "attack_move" and nil or "attack_move")
+        elseif dik >= DIK_keys.DIK_1 and dik <= DIK_keys.DIK_9 then
+            local slot = (dik - DIK_keys.DIK_1) + 1
+            if zftl_selection then
+                if mods.ctrl then
+                    zftl_selection.save_group(slot)
+                else
+                    zftl_selection.recall_group(slot)
+                end
+            end
+        end
+    end
+end
+
+function on_mouse_wheel(steps)
+    if zftl_camera and zftl_camera.zoom_by then
+        zftl_camera.zoom_by(steps)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Camera Axes Query (Read per-frame by zftl_camera)
+-- ---------------------------------------------------------------------------
+function get_camera_axes()
+    local fwd, right, orbit, zoom = 0, 0, 0, 0
+
+    if keys[DIK_keys.DIK_W] or keys[DIK_keys.DIK_UP]    then fwd   = fwd + 1 end
+    if keys[DIK_keys.DIK_S] or keys[DIK_keys.DIK_DOWN]  then fwd   = fwd - 1 end
+    if keys[DIK_keys.DIK_D] or keys[DIK_keys.DIK_RIGHT] then right = right + 1 end
+    if keys[DIK_keys.DIK_A] or keys[DIK_keys.DIK_LEFT]  then right = right - 1 end
+
+    if keys[DIK_keys.DIK_Q] then orbit = orbit - 1 end
+    if keys[DIK_keys.DIK_E] then orbit = orbit + 1 end
+
+    if keys[DIK_keys.DIK_EQUALS] or keys[DIK_keys.DIK_ADD]      or keys[DIK_keys.DIK_PRIOR] then zoom = zoom + 1 end
+    if keys[DIK_keys.DIK_MINUS]  or keys[DIK_keys.DIK_SUBTRACT] or keys[DIK_keys.DIK_NEXT]  then zoom = zoom - 1 end
+
+    local is_fast = (keys[DIK_keys.DIK_LSHIFT] == true) or (keys[DIK_keys.DIK_RSHIFT] == true)
+    return fwd, right, orbit, zoom, is_fast
+end
+
+-- ---------------------------------------------------------------------------
+-- Per-Frame & Fast-Tick Updates
+-- ---------------------------------------------------------------------------
+function on_frame(dt)
+    local cx, cy = get_cursor_xy()
+
+    -- Middle-mouse horizontal orbit drag
+    if mmb_down then
+        local dx = cx - mmb_last_x
+        mmb_last_x = cx
+        if dx ~= 0 and zftl_camera and zftl_camera.orbit_by_mouse then
+            zftl_camera.orbit_by_mouse(dx)
+        end
+    end
+
+    -- Left-mouse marquee drag tracking
+    if lmb_down then
+        drag_cur_x = cx
+        drag_cur_y = cy
+        if not lmb_dragging then
+            local thresh = zftl_config.get_number("zftl_input", "drag_threshold_ui", 8.0)
+            if math_abs(cx - drag_start_x) >= thresh or math_abs(cy - drag_start_y) >= thresh then
+                lmb_dragging = true
+            end
+        end
+    end
+
+    -- Decay click ping marker
+    if ping_timer > 0 then
+        ping_timer = ping_timer - dt
+        if ping_timer <= 0 then
+            ping_timer     = 0
+            ping_world_pos = nil
+        end
+    end
+end
+
+function on_fast_tick()
+    if not (zftl_raycast and zftl_raycast.screen_to_world) then return end
+    local cx, cy = get_cursor_xy()
+    hovered_hit = zftl_raycast.screen_to_world(cx, cy, 4.0)
+end
+
+-- ---------------------------------------------------------------------------
+-- Read-Only Queries for HUD (`zftl_ui.script`)
+-- ---------------------------------------------------------------------------
+function get_hovered_hit()
+    return hovered_hit
+end
+
+function get_marquee_rect()
+    if not lmb_dragging then return nil end
+    return math_min(drag_start_x, drag_cur_x),
+           math_min(drag_start_y, drag_cur_y),
+           math_max(drag_start_x, drag_cur_x),
+           math_max(drag_start_y, drag_cur_y)
+end
+
+function get_ping_pos()
+    if ping_timer > 0 and ping_world_pos then
+        return ping_world_pos, ping_timer, ping_color_mode
+    end
+    return nil, 0, "move"
+end
+

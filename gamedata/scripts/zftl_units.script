@@ -1,0 +1,197 @@
+--[[
+    Zone Frontline — Hybrid Unit & Squad Registry (zftl_units.script)
+
+    Normalizes online squads (`sim_squad_scripted`) and individual stalkers /
+    hostiles behind a clean query & spawning API. Stores numeric IDs only
+    (never caches C++ game_object userdata across ticks).
+--]]
+
+local level               = level
+local alife               = alife
+local pairs               = pairs
+local character_community = character_community
+local IsStalker           = IsStalker
+local IsMonster           = IsMonster
+
+local tracked_cache = {} -- refreshed on fast tick: array of descriptors
+
+-- ---------------------------------------------------------------------------
+-- Faction & Relation Helpers
+-- ---------------------------------------------------------------------------
+function get_player_faction()
+    if not db.actor then return "stalker" end
+    local comm = character_community(db.actor) or "actor_stalker"
+    return comm:gsub("^actor_", "")
+end
+
+function is_commandable_npc(npc)
+    if not npc then return false end
+    if npc:id() == AC_ID then return false end
+    if not npc:alive() then return false end
+    if not IsStalker(npc) then return false end
+    if clsid and npc:clsid() == clsid.script_trader then return false end
+
+    local p_fac = get_player_faction()
+    local n_fac = character_community(npc)
+    return n_fac == p_fac
+end
+
+function is_hostile_entity(obj)
+    if not obj then return false end
+    if obj:id() == AC_ID then return false end
+    if not obj:alive() then return false end
+
+    if IsMonster(obj) then
+        return true
+    end
+
+    if IsStalker(obj) then
+        local p_fac = get_player_faction()
+        local n_fac = character_community(obj)
+        if n_fac == p_fac then return false end
+        if game_relations and game_relations.is_factions_enemies then
+            if game_relations.is_factions_enemies(p_fac, n_fac) then
+                return true
+            end
+        end
+        if db.actor and obj:relation(db.actor) == game_object.enemy then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- Squad Resolution
+-- ---------------------------------------------------------------------------
+function get_squad_member_ids(npc_id)
+    local npc = level.object_by_id(npc_id)
+    if not (npc and npc:alive()) then return {} end
+
+    local sq = get_object_squad and get_object_squad(npc) or nil
+    if not sq then
+        return { npc_id }
+    end
+
+    local ids = {}
+    for k in sq:squad_members() do
+        local m = level.object_by_id(k.id)
+        if m and m:alive() and is_commandable_npc(m) then
+            ids[#ids + 1] = k.id
+        end
+    end
+
+    if #ids == 0 then
+        return { npc_id }
+    end
+    return ids
+end
+
+-- ---------------------------------------------------------------------------
+-- Live Online Snapshot (Refreshed at 10 Hz for HUD & Selection)
+-- ---------------------------------------------------------------------------
+function refresh_tracked_units()
+    local list = {}
+    local n = 0
+
+    for id, st in pairs(db.storage) do
+        local obj = st and st.object
+        if obj and id ~= AC_ID and obj:alive() then
+            local friendly = is_commandable_npc(obj)
+            local hostile  = (not friendly) and is_hostile_entity(obj)
+            if friendly or hostile then
+                n = n + 1
+                local sq = friendly and get_object_squad and get_object_squad(obj) or nil
+                local p = obj:position()
+                list[n] = {
+                    id          = id,
+                    squad_id    = sq and sq.id or nil,
+                    is_friendly = friendly,
+                    is_hostile  = hostile,
+                    hp          = obj.health or 1.0,
+                    pos         = vector():set(p.x, p.y + 1.95, p.z),
+                    ground_pos  = vector():set(p.x, p.y, p.z),
+                    name        = obj:character_name() or obj:section(),
+                }
+            end
+        end
+    end
+
+    tracked_cache = list
+    return list
+end
+
+function get_tracked_units()
+    return tracked_cache
+end
+
+-- ---------------------------------------------------------------------------
+-- MVP Test Squad Spawner (Weapon/Addon Agnostic via ini_sys check)
+-- ---------------------------------------------------------------------------
+function spawn_squad_near(section, target_pos)
+    if not section then return nil end
+    if not (ini_sys and ini_sys:section_exist(section)) then
+        zftl_events.log("units", "Cannot spawn squad: section '%s' missing in ini_sys.", tostring(section))
+        return nil
+    end
+    if not (db.actor and target_pos) then return nil end
+
+    local lvid, vpos = zftl_raycast.find_nearest_lvid(target_pos, 20.0)
+    if not (lvid and vpos) then
+        zftl_events.log("units", "Cannot spawn squad '%s': no valid AI-Mesh vertex near focus.", section)
+        return nil
+    end
+
+    local gvid = db.actor:game_vertex_id()
+    local se_squad = alife_create(section, vpos, lvid, gvid)
+    if not se_squad then
+        zftl_events.log("units", "alife_create failed for squad '%s'.", section)
+        return nil
+    end
+
+    se_squad:create_npc(nil, vpos, lvid, gvid)
+
+    local sim = alife()
+    local member_ids = {}
+    for k in se_squad:squad_members() do
+        local se_npc = k.object or (k.id and sim:object(k.id))
+        if se_npc then
+            SIMBOARD:setup_squad_and_group(se_npc)
+            SendScriptCallback("squad_on_npc_creation", se_squad, se_npc, nil)
+            member_ids[#member_ids + 1] = se_npc.id
+        end
+    end
+
+    local record = {
+        squad_id   = se_squad.id,
+        section    = section,
+        member_ids = member_ids,
+        pos        = vpos,
+        lvid       = lvid,
+    }
+    zftl_events.emit("zftl_on_unit_spawned", record)
+    zftl_events.log("units", "Spawned squad '%s' (id=%d, members=%d) at lvid=%d.",
+        section, se_squad.id, #member_ids, lvid)
+    return record
+end
+
+function spawn_friendly_test_squad()
+    local focus = zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos()
+    if not focus then return nil end
+    local fac = get_player_faction()
+    local sec = fac .. "_sim_squad_novice"
+    if not (ini_sys and ini_sys:section_exist(sec)) then
+        sec = "stalker_sim_squad_novice"
+    end
+    return spawn_squad_near(sec, focus)
+end
+
+function spawn_hostile_test_squad()
+    local focus = zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos()
+    if not focus then return nil end
+    local fac = get_player_faction()
+    local sec = (fac == "bandit") and "stalker_sim_squad_novice" or "bandit_sim_squad_novice"
+    return spawn_squad_near(sec, focus)
+end
+

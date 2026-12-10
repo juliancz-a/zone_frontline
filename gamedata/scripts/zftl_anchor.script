@@ -1,0 +1,184 @@
+--[[
+    Zone Frontline — Invisible Commander Anchor (zftl_anchor.script)
+
+    Decouples db.actor from normal FPS gameplay while in RTS mode:
+      - Hides actor & weapon, suppresses vanilla HUD indicators, makes actor
+        invulnerable and ignored by all stalkers/mutants via `on_enemy_eval`.
+      - Follows the RTS camera ground focus point (with deadzone + navmesh snap)
+        so the observed battlefield stays online in X-Ray A-Life.
+      - Raises and guards `alife():set_switch_distance` against `xr_patch.script`.
+      - Restores every modified property symmetrically on exit.
+--]]
+
+local alife       = alife
+local level       = level
+local vector      = vector
+local math_max    = math.max
+
+local active = false
+local saved = {
+    actor_pos       = nil,
+    switch_distance = nil,
+    was_invuln      = false,
+}
+
+local target_switch_distance = 400.0
+local follow_deadzone_sqr    = 144.0
+local snap_to_navmesh        = true
+
+-- ---------------------------------------------------------------------------
+-- Apply / Guard A-Life switch_distance
+-- ---------------------------------------------------------------------------
+local function apply_switch_distance()
+    local sim = alife()
+    if not (sim and sim.set_switch_distance) then return end
+    local cur = sim.switch_distance and sim:switch_distance() or 0
+    if cur < target_switch_distance then
+        sim:set_switch_distance(target_switch_distance)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Enemy Eval Override (Stalkers & Mutants ignore Commander Anchor)
+-- ---------------------------------------------------------------------------
+local function on_enemy_eval(obj, enemy, flags)
+    if not active then return end
+    if enemy and enemy:id() == AC_ID then
+        flags.override = true
+        flags.result   = false
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Enter / Exit Anchor Mode
+-- ---------------------------------------------------------------------------
+function enter()
+    if active then return end
+    if not db.actor then return end
+
+    target_switch_distance = zftl_config.get_number("zftl_anchor", "rts_switch_distance", 400.0)
+    local dz = zftl_config.get_number("zftl_anchor", "follow_deadzone", 12.0)
+    follow_deadzone_sqr = dz * dz
+    snap_to_navmesh = zftl_config.get_bool("zftl_anchor", "snap_to_navmesh", true)
+
+    -- Snapshot original actor & A-Life state for clean symmetric restore
+    saved.actor_pos = vector():set(db.actor:position())
+    local sim = alife()
+    if sim and sim.switch_distance then
+        saved.switch_distance = sim:switch_distance()
+    end
+
+    -- Hide FPS presentation & protect actor
+    pcall(function()
+        level.show_weapon(false)
+        level.hide_indicators_safe()
+    end)
+    pcall(function()
+        db.actor:hide_weapon()
+    end)
+    pcall(function()
+        db.actor:set_invisible(true)
+    end)
+    pcall(function()
+        saved.was_invuln = db.actor:invulnerable() == true
+        db.actor:invulnerable(true)
+    end)
+
+    apply_switch_distance()
+    active = true
+    zftl_events.debug_log("anchor", "Invisible Commander Anchor active (saved switch_dist=%s, rts_min=%.0f).",
+        tostring(saved.switch_distance), target_switch_distance)
+end
+
+function exit()
+    if not active then return end
+    active = false
+
+    -- Restore actor position & visibility safely
+    if db.actor then
+        if saved.actor_pos then
+            pcall(function()
+                db.actor:set_actor_position(saved.actor_pos)
+            end)
+        end
+        pcall(function()
+            db.actor:set_invisible(false)
+        end)
+        pcall(function()
+            db.actor:invulnerable(saved.was_invuln == true)
+        end)
+        pcall(function()
+            db.actor:restore_weapon()
+        end)
+    end
+
+    pcall(function()
+        level.show_indicators()
+        level.show_weapon(true)
+    end)
+
+    local sim = alife()
+    if sim and sim.set_switch_distance and saved.switch_distance then
+        sim:set_switch_distance(saved.switch_distance)
+    end
+
+    zftl_events.debug_log("anchor", "Invisible Commander Anchor restored.")
+end
+
+-- ---------------------------------------------------------------------------
+-- Tiered Updates
+-- ---------------------------------------------------------------------------
+function on_fast_tick()
+    if not active or not db.actor then return end
+    if not (zftl_camera and zftl_camera.get_focus_pos) then return end
+
+    local focus = zftl_camera.get_focus_pos()
+    if not focus then return end
+
+    local apos = db.actor:position()
+    local dx = focus.x - apos.x
+    local dz = focus.z - apos.z
+    if (dx * dx + dz * dz) < follow_deadzone_sqr then
+        return
+    end
+
+    -- Reposition actor near camera focus so viewed battlefield stays online
+    local dest = nil
+    if snap_to_navmesh and zftl_raycast and zftl_raycast.find_nearest_lvid then
+        local _, vpos = zftl_raycast.find_nearest_lvid(focus, 14.0)
+        if vpos then
+            dest = vpos
+        end
+    end
+
+    if dest then
+        pcall(function()
+            db.actor:set_actor_position(dest)
+        end)
+    end
+end
+
+function on_slow_tick()
+    if not active then return end
+    -- Guard against vanilla xr_patch.script resetting switch_distance
+    apply_switch_distance()
+
+    -- Keep basic survival meters topped off while in commander mode
+    if db.actor then
+        pcall(function()
+            db.actor.health    = 1.0
+            db.actor.power     = 1.0
+            db.actor.radiation = 0.0
+            db.actor.bleeding  = 0.0
+        end)
+    end
+end
+
+function get_saved_origin()
+    return saved.actor_pos
+end
+
+function on_game_start()
+    RegisterScriptCallback("on_enemy_eval", on_enemy_eval)
+end
+

@@ -1,0 +1,118 @@
+<w>
+	<!-- Hidden offscreen-scrollbar ScrollView to natively capture mouse wheel zoom -->
+	<wheel_catcher x="0" y="0" width="1048" height="768" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="0" scroll_profile="default"/>
+	<wheel_spacer x="0" y="0" width="1024" height="1600"/>
+
+	<!-- 2D World-Projected Unit Badge Templates (pooled in zftl_ui.script) -->
+	<unit_hp_bg x="0" y="0" width="24" height="5" stretch="1">
+		<texture r="12" g="14" b="12" a="195">ui_inGame2_white_rect</texture>
+	</unit_hp_bg>
+	<unit_hp_fill x="0" y="0" width="22" height="3" stretch="1">
+		<texture r="105" g="225" b="120" a="235">ui_inGame2_white_rect</texture>
+	</unit_hp_fill>
+	<unit_sel_bar x="0" y="0" width="28" height="2" stretch="1">
+		<texture r="130" g="255" b="160" a="250">ui_inGame2_white_rect</texture>
+	</unit_sel_bar>
+
+	<!-- Marquee box-select overlay: solid translucent fill + 4 crisp border edges -->
+	<marquee_fill x="0" y="0" width="1" height="1" stretch="1">
+		<texture r="75" g="220" b="130" a="42">ui_inGame2_white_rect</texture>
+	</marquee_fill>
+	<marquee_top x="0" y="0" width="1" height="2" stretch="1">
+		<texture r="105" g="245" b="155" a="225">ui_inGame2_white_rect</texture>
+	</marquee_top>
+	<marquee_bottom x="0" y="0" width="1" height="2" stretch="1">
+		<texture r="105" g="245" b="155" a="225">ui_inGame2_white_rect</texture>
+	</marquee_bottom>
+	<marquee_left x="0" y="0" width="2" height="1" stretch="1">
+		<texture r="105" g="245" b="155" a="225">ui_inGame2_white_rect</texture>
+	</marquee_left>
+	<marquee_right x="0" y="0" width="2" height="1" stretch="1">
+		<texture r="105" g="245" b="155" a="225">ui_inGame2_white_rect</texture>
+	</marquee_right>
+
+	<!-- Ground right-click ping marker: crisp crosshair (3D -> 2D projected) -->
+	<ping_h x="0" y="0" width="14" height="2" stretch="1">
+		<texture r="245" g="195" b="65" a="235">ui_inGame2_white_rect</texture>
+	</ping_h>
+	<ping_v x="0" y="0" width="2" height="14" stretch="1">
+		<texture r="245" g="195" b="65" a="235">ui_inGame2_white_rect</texture>
+	</ping_v>
+
+	<!-- Top Tactical Status Bar (S.T.A.L.K.E.R. dark PDA aesthetic) -->
+	<top_bar x="12" y="8" width="1000" height="36" stretch="1">
+		<bg x="0" y="0" width="1000" height="36" stretch="1">
+			<texture r="20" g="24" b="22" a="205">ui_icons_PDA_tooltips</texture>
+		</bg>
+
+		<title x="12" y="6" width="175" height="24" stretch="1">
+			<text r="225" g="185" b="95" font="letterica18" align="l" vert_align="c">ZONE FRONTLINE</text>
+		</title>
+
+		<cam_info x="195" y="6" width="290" height="24" stretch="1">
+			<text r="195" g="205" b="195" font="letterica16" align="l" vert_align="c">CAM: --</text>
+		</cam_info>
+
+		<hover_info x="492" y="6" width="330" height="24" stretch="1">
+			<text r="145" g="215" b="165" font="letterica16" align="l" vert_align="c">CURSOR: --</text>
+		</hover_info>
+
+		<btn_reset x="832" y="5" width="76" height="26" stretch="1">
+			<text r="210" g="210" b="210" font="letterica16" align="c" vert_align="c">Reset</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_reset>
+
+		<btn_exit x="914" y="5" width="78" height="26" stretch="1">
+			<text r="235" g="140" b="120" font="letterica16" align="c" vert_align="c">Exit [F8]</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_exit>
+	</top_bar>
+
+	<!-- Bottom-Left Controls Strip -->
+	<bottom_hint x="12" y="728" width="690" height="30" stretch="1">
+		<bg x="0" y="0" width="690" height="30" stretch="1">
+			<texture r="20" g="24" b="22" a="185">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<txt x="10" y="3" width="670" height="24" stretch="1">
+			<text r="180" g="185" b="180" font="letterica16" align="l" vert_align="c">LMB/Drag: Select (+Alt Solo, +Shift Add) | RMB: Move/Attack | Z: Atk-Move | H: Hold | X: Stop | Ctrl+1..9: Groups</text>
+		</txt>
+	</bottom_hint>
+
+	<!-- Bottom-Right Command Card (Orders + MVP Test Spawners) -->
+	<cmd_card x="734" y="654" width="278" height="104" stretch="1">
+		<bg x="0" y="0" width="278" height="104" stretch="1">
+			<texture r="20" g="24" b="22" a="210">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="10" y="4" width="258" height="20" stretch="1">
+			<text r="215" g="185" b="110" font="letterica16" align="l" vert_align="c">COMMANDS  [Selected: 0]</text>
+		</header>
+
+		<!-- Row 1: Primary Tactical Orders -->
+		<btn_move x="10" y="28" width="82" height="30" stretch="1">
+			<text r="210" g="225" b="210" font="letterica16" align="c" vert_align="c">Move</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_move>
+		<btn_attack x="98" y="28" width="82" height="30" stretch="1">
+			<text r="240" g="155" b="120" font="letterica16" align="c" vert_align="c">Atk [Z]</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_attack>
+		<btn_hold x="186" y="28" width="82" height="30" stretch="1">
+			<text r="185" g="210" b="235" font="letterica16" align="c" vert_align="c">Hold [H]</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_hold>
+
+		<!-- Row 2: Stop + MVP Squad Test Spawners -->
+		<btn_stop x="10" y="64" width="82" height="30" stretch="1">
+			<text r="200" g="200" b="200" font="letterica16" align="c" vert_align="c">Stop [X]</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_stop>
+		<btn_spawn_ally x="98" y="64" width="82" height="30" stretch="1">
+			<text r="140" g="230" b="155" font="letterica16" align="c" vert_align="c">+Squad</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_spawn_ally>
+		<btn_spawn_enemy x="186" y="64" width="82" height="30" stretch="1">
+			<text r="240" g="120" b="115" font="letterica16" align="c" vert_align="c">+Enemy</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_spawn_enemy>
+	</cmd_card>
+</w>

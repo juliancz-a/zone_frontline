@@ -1,0 +1,279 @@
+--[[
+    Zone Frontline — Hybrid Selection & Control Group Manager (zftl_selection.script)
+
+    Supports:
+      - Squad-first selection on left-click (selecting any member selects their
+        whole squad), or individual micro when holding Alt.
+      - Shift-click / Shift-drag to add/toggle units in the selection.
+      - Marquee box selection powered by batch `game.world2ui_many` projection.
+      - 2D badge proximity picking (so units behind trees/roofs are effortless to click).
+      - Control groups Ctrl+1..9 (save) and 1..9 (recall; double-tap to center camera).
+--]]
+
+local level       = level
+local pairs       = pairs
+local time_global = time_global
+
+local PICK_RADIUS_UI_SQR = 24.0 * 24.0
+local DOUBLE_TAP_MS      = 400
+
+local selected_map  = {} -- { [npc_id] = true }
+local control_groups = {} -- { [1..9] = { id1, id2, ... } }
+local last_group_slot = 0
+local last_group_tg   = 0
+
+-- ---------------------------------------------------------------------------
+-- Internal Helpers
+-- ---------------------------------------------------------------------------
+local function collect_ids(map)
+    local out = {}
+    for id, _ in pairs(map) do
+        local obj = level.object_by_id(id)
+        if obj and obj:alive() then
+            out[#out + 1] = id
+        else
+            map[id] = nil
+        end
+    end
+    return out
+end
+
+local function notify_changed(prev_ids)
+    local cur_ids = collect_ids(selected_map)
+    if zftl_ui and zftl_ui.set_selected_count then
+        zftl_ui.set_selected_count(#cur_ids)
+    end
+    if #cur_ids > 0 then
+        zftl_events.emit("zftl_on_unit_selected", cur_ids)
+    elseif prev_ids and #prev_ids > 0 then
+        zftl_events.emit("zftl_on_unit_deselected", prev_ids)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Queries
+-- ---------------------------------------------------------------------------
+function is_selected(npc_id)
+    return selected_map[npc_id] == true
+end
+
+function get_selected_ids()
+    return collect_ids(selected_map)
+end
+
+function get_selected_count()
+    local n = 0
+    for id, _ in pairs(selected_map) do
+        local obj = level.object_by_id(id)
+        if obj and obj:alive() then
+            n = n + 1
+        else
+            selected_map[id] = nil
+        end
+    end
+    return n
+end
+
+function clear()
+    local prev = collect_ids(selected_map)
+    selected_map = {}
+    notify_changed(prev)
+end
+
+-- ---------------------------------------------------------------------------
+-- Screen-Space Nearest Unit Picker (Works even through roofs/trees!)
+-- ---------------------------------------------------------------------------
+function find_unit_near_cursor(ui_x, ui_y, want_friendly)
+    local units = zftl_units.get_tracked_units()
+    if #units == 0 then return nil end
+
+    local positions = {}
+    local candidates = {}
+    for i = 1, #units do
+        local u = units[i]
+        if (want_friendly and u.is_friendly) or ((not want_friendly) and u.is_hostile) then
+            candidates[#candidates + 1] = u
+            positions[#positions + 1]   = u.pos
+        end
+    end
+    if #positions == 0 then return nil end
+
+    local projected = zftl_raycast.world_to_ui_many(positions, false)
+    local best_id = nil
+    local best_d2 = PICK_RADIUS_UI_SQR
+
+    for i = 1, #projected do
+        local p = projected[i]
+        if p and p.z > 0 then
+            local dx = p.x - ui_x
+            local dy = p.y - ui_y
+            local d2 = dx * dx + dy * dy
+            if d2 < best_d2 then
+                best_d2 = d2
+                best_id = candidates[i].id
+            end
+        end
+    end
+
+    return best_id
+end
+
+-- ---------------------------------------------------------------------------
+-- Click & Marquee Selection
+-- ---------------------------------------------------------------------------
+function select_at_cursor(ui_x, ui_y, hit, mods)
+    mods = mods or {}
+    local target_id = nil
+
+    -- 1. Check direct 3D raycast object hit first
+    if hit and hit.obj and zftl_units.is_commandable_npc(hit.obj) then
+        target_id = hit.obj:id()
+    end
+
+    -- 2. Fallback to 2D badge proximity (great at high altitude or behind cover)
+    if not target_id then
+        target_id = find_unit_near_cursor(ui_x, ui_y, true)
+    end
+
+    local prev = collect_ids(selected_map)
+
+    if not target_id then
+        if not mods.shift then
+            selected_map = {}
+            notify_changed(prev)
+        end
+        return
+    end
+
+    -- Hybrid granularity: Alt = single stalker micro; default = whole squad
+    local ids_to_apply
+    if mods.alt then
+        ids_to_apply = { target_id }
+    else
+        ids_to_apply = zftl_units.get_squad_member_ids(target_id)
+    end
+
+    if not mods.shift then
+        selected_map = {}
+        for i = 1, #ids_to_apply do
+            selected_map[ids_to_apply[i]] = true
+        end
+    else
+        -- Shift toggles the clicked unit/squad
+        local all_present = true
+        for i = 1, #ids_to_apply do
+            if not selected_map[ids_to_apply[i]] then
+                all_present = false
+                break
+            end
+        end
+        for i = 1, #ids_to_apply do
+            selected_map[ids_to_apply[i]] = (not all_present) or nil
+        end
+    end
+
+    notify_changed(prev)
+end
+
+function select_in_marquee(rect, mods)
+    mods = mods or {}
+    local units = zftl_units.get_tracked_units()
+    local prev = collect_ids(selected_map)
+
+    local positions = {}
+    local candidates = {}
+    for i = 1, #units do
+        local u = units[i]
+        if u.is_friendly then
+            candidates[#candidates + 1] = u
+            positions[#positions + 1]   = u.pos
+        end
+    end
+
+    if not mods.shift then
+        selected_map = {}
+    end
+
+    if #positions > 0 then
+        local projected = zftl_raycast.world_to_ui_many(positions, false)
+        for i = 1, #projected do
+            local p = projected[i]
+            if p and p.z > 0 then
+                if p.x >= rect.x1 and p.x <= rect.x2 and p.y >= rect.y1 and p.y <= rect.y2 then
+                    selected_map[candidates[i].id] = true
+                end
+            end
+        end
+    end
+
+    notify_changed(prev)
+end
+
+-- ---------------------------------------------------------------------------
+-- Control Groups (Ctrl+1..9 to save, 1..9 to recall)
+-- ---------------------------------------------------------------------------
+function save_group(slot)
+    local cur = collect_ids(selected_map)
+    if #cur == 0 then return end
+    control_groups[slot] = cur
+    zftl_events.debug_log("selection", "Saved control group %d (%d units).", slot, #cur)
+end
+
+function recall_group(slot)
+    local grp = control_groups[slot]
+    if not grp or #grp == 0 then return end
+
+    local prev = collect_ids(selected_map)
+    local next_map = {}
+    local sum_x, sum_y, sum_z, count = 0, 0, 0, 0
+
+    for i = 1, #grp do
+        local id = grp[i]
+        local obj = level.object_by_id(id)
+        if obj and obj:alive() and zftl_units.is_commandable_npc(obj) then
+            next_map[id] = true
+            local p = obj:position()
+            sum_x, sum_y, sum_z = sum_x + p.x, sum_y + p.y, sum_z + p.z
+            count = count + 1
+        end
+    end
+
+    selected_map = next_map
+    notify_changed(prev)
+
+    -- Double-tap centers camera on the group's centroid
+    local tg = time_global()
+    if count > 0 and slot == last_group_slot and (tg - last_group_tg) <= DOUBLE_TAP_MS then
+        if zftl_camera and zftl_camera.focus_on then
+            zftl_camera.focus_on(vector():set(sum_x / count, sum_y / count, sum_z / count))
+        end
+    end
+    last_group_slot = slot
+    last_group_tg   = tg
+end
+
+-- ---------------------------------------------------------------------------
+-- Cleanup
+-- ---------------------------------------------------------------------------
+function prune_dead()
+    local changed = false
+    for id, _ in pairs(selected_map) do
+        local obj = level.object_by_id(id)
+        if not (obj and obj:alive()) then
+            selected_map[id] = nil
+            changed = true
+        end
+    end
+    if changed then
+        notify_changed(nil)
+    end
+end
+
+local function on_mode_exit()
+    clear()
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_mode_exit", on_mode_exit)
+end
+

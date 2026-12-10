@@ -1,0 +1,159 @@
+--[[
+    Zone Frontline — Screen <-> World Projection & Raycast Adapter (zftl_raycast.script)
+
+    Verified Modded Exes (2026.11.27) bindings:
+      - game.ui2world(Fvector2) -> Fvector world_pos, u16 obj_id (65535 = static)
+      - game.world2ui_with_depth(Fvector, bool hud, bool allow_offscreen) -> Fvector
+      - game.world2ui_many(table positions, bool hud, bool allow_offscreen) -> table
+      - ray_pick(Fvector pos, Fvector dir, float range, rq_target flags, game_object ignore)
+      - level.get_nearby_vertices(Fvector pos, number radius) -> { [lvid] = true }
+--]]
+
+local level        = level
+local game         = game
+local vector       = vector
+local vector2      = vector2
+local ray_pick     = ray_pick
+local rq_target    = rq_target
+local math_huge    = math.huge
+
+INVALID_LVID = 4294967295
+INVALID_OID  = 65535
+
+local scratch_v2   = vector2()
+local scratch_orig = vector()
+local scratch_down = vector():set(0, -1, 0)
+
+-- ---------------------------------------------------------------------------
+-- AI-Mesh Vertex Lookup & Off-Mesh Snapping
+-- ---------------------------------------------------------------------------
+function is_valid_lvid(lvid)
+    return lvid ~= nil and lvid < INVALID_LVID
+end
+
+function find_nearest_lvid(pos, search_radius)
+    if not pos then return nil, nil end
+
+    local direct = level.vertex_id(pos)
+    if is_valid_lvid(direct) then
+        return direct, level.vertex_position(direct)
+    end
+
+    if not level.get_nearby_vertices then
+        return nil, nil
+    end
+
+    local radius = search_radius or 6.0
+    local verts = level.get_nearby_vertices(pos, radius)
+    if type(verts) ~= "table" then
+        return nil, nil
+    end
+
+    local best_lvid = nil
+    local best_pos  = nil
+    local best_d2   = math_huge
+
+    for lvid, _ in pairs(verts) do
+        if is_valid_lvid(lvid) then
+            local vpos = level.vertex_position(lvid)
+            if vpos then
+                local d2 = vpos:distance_to_sqr(pos)
+                if d2 < best_d2 then
+                    best_d2   = d2
+                    best_lvid = lvid
+                    best_pos  = vpos
+                end
+            end
+        end
+    end
+
+    return best_lvid, best_pos
+end
+
+-- ---------------------------------------------------------------------------
+-- Terrain Height Probe (Downward Static Raycast)
+-- ---------------------------------------------------------------------------
+function get_ground_y(x, z, ref_y)
+    local start_y = (ref_y or 0) + 90.0
+    scratch_orig:set(x, start_y, z)
+
+    local flags = rq_target and rq_target.rqtStatic or 2
+    local rp = ray_pick(scratch_orig, scratch_down, 220.0, flags, db.actor)
+    if rp:query() then
+        local dist = rp:get_distance()
+        if dist and dist > 0 then
+            return start_y - dist, true
+        end
+    end
+
+    return ref_y or 0, false
+end
+
+-- ---------------------------------------------------------------------------
+-- 2D UI (1024x768) -> 3D World Hit Info
+-- ---------------------------------------------------------------------------
+function screen_to_world(ui_x, ui_y, snap_radius)
+    if not (game and game.ui2world) then
+        return nil
+    end
+    if not ui_x or not ui_y then
+        return nil
+    end
+
+    scratch_v2:set(ui_x, ui_y)
+    local wpos, oid = game.ui2world(scratch_v2)
+    if not wpos then
+        return nil
+    end
+
+    -- Detect sky / invalid projection (engine returns 0,0,0 and oid=0)
+    if oid == 0 and wpos.x == 0 and wpos.y == 0 and wpos.z == 0 then
+        return {
+            hit          = false,
+            pos          = nil,
+            obj_id       = nil,
+            obj          = nil,
+            lvid         = nil,
+            snapped_pos  = nil,
+            ui_x         = ui_x,
+            ui_y         = ui_y,
+        }
+    end
+
+    local hit_obj_id = (oid and oid < INVALID_OID) and oid or nil
+    local hit_obj    = hit_obj_id and level.object_by_id(hit_obj_id) or nil
+    local lvid, snapped_pos = find_nearest_lvid(wpos, snap_radius or 6.0)
+
+    return {
+        hit         = true,
+        pos         = vector():set(wpos),
+        obj_id      = hit_obj_id,
+        obj         = hit_obj,
+        lvid        = lvid,
+        snapped_pos = snapped_pos,
+        ui_x        = ui_x,
+        ui_y        = ui_y,
+    }
+end
+
+-- ---------------------------------------------------------------------------
+-- 3D World -> 2D UI (1024x768 + depth)
+-- ---------------------------------------------------------------------------
+function world_to_ui(world_pos, allow_offscreen)
+    if not (world_pos and game and game.world2ui_with_depth) then
+        return nil
+    end
+    local res = game.world2ui_with_depth(world_pos, false, allow_offscreen == true)
+    if not res then return nil end
+    -- z < 0 means behind the camera
+    if res.z <= 0 then return nil end
+    return res
+end
+
+function world_to_ui_many(positions, allow_offscreen)
+    if not (positions and game and game.world2ui_many) then
+        return {}
+    end
+    return game.world2ui_many(positions, false, allow_offscreen == true) or {}
+end
+

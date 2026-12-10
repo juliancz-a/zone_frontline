@@ -1,0 +1,201 @@
+--[[
+    Zone Frontline — Dual-Mode Order Dispatcher (zftl_orders.script)
+
+    Handles Move (strict AI-Mesh navigation with squad formation vertex spread),
+    Attack-Move (combat-handoff), Attack-Target, Hold Position, and Stop orders.
+    Emits `zftl_on_before_order_issued` (mutable/cancellable) and `zftl_on_order_issued`.
+--]]
+
+local level        = level
+local time_global  = time_global
+local math_max     = math.max
+
+-- ---------------------------------------------------------------------------
+-- Squad Formation Vertex Spread via verified `level.get_nearby_vertices(pos, r)`
+-- ---------------------------------------------------------------------------
+local function compute_formation_vertices(center_lvid, center_pos, count)
+    local result = {}
+    if count <= 1 or not (level.get_nearby_vertices and center_pos) then
+        for i = 1, count do
+            result[i] = { lvid = center_lvid, pos = center_pos }
+        end
+        return result
+    end
+
+    local radius = math_max(3.5, count * 1.4)
+    local raw_verts = level.get_nearby_vertices(center_pos, radius)
+    local candidates = {}
+
+    if type(raw_verts) == "table" then
+        for lvid, _ in pairs(raw_verts) do
+            if zftl_raycast.is_valid_lvid(lvid) then
+                local vpos = level.vertex_position(lvid)
+                if vpos then
+                    candidates[#candidates + 1] = {
+                        lvid = lvid,
+                        pos  = vpos,
+                        d2   = vpos:distance_to_sqr(center_pos),
+                    }
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b) return a.d2 < b.d2 end)
+
+    -- Pick well-spaced vertices (~2.0m minimum spacing between squadmates)
+    local min_sep_sqr = 2.0 * 2.0
+    result[1] = { lvid = center_lvid, pos = center_pos }
+
+    for i = 1, #candidates do
+        if #result >= count then break end
+        local c = candidates[i]
+        local ok = true
+        for j = 1, #result do
+            if c.pos:distance_to_sqr(result[j].pos) < min_sep_sqr then
+                ok = false
+                break
+            end
+        end
+        if ok then
+            result[#result + 1] = { lvid = c.lvid, pos = c.pos }
+        end
+    end
+
+    -- Fallback fill if narrow corridor had fewer spaced vertices
+    while #result < count do
+        result[#result + 1] = { lvid = center_lvid, pos = center_pos }
+    end
+
+    return result
+end
+
+-- ---------------------------------------------------------------------------
+-- Core Order Dispatch
+-- ---------------------------------------------------------------------------
+function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id)
+    if not unit_ids or #unit_ids == 0 then return false end
+
+    local ctx = {
+        unit_ids  = unit_ids,
+        mode      = mode,
+        dest_lvid = dest_lvid,
+        dest_pos  = dest_pos,
+        target_id = target_id,
+        cancel    = false,
+    }
+    zftl_events.emit("zftl_on_before_order_issued", ctx)
+    if ctx.cancel then return false end
+
+    local tg = time_global()
+
+    if ctx.mode == "stop" then
+        for i = 1, #ctx.unit_ids do
+            zftl_ai_scheme.clear_npc_order(ctx.unit_ids[i])
+        end
+        zftl_events.emit("zftl_on_order_issued", ctx)
+        zftl_events.debug_log("orders", "Issued STOP to %d units.", #ctx.unit_ids)
+        return true
+    end
+
+    if ctx.mode == "hold" then
+        for i = 1, #ctx.unit_ids do
+            local id = ctx.unit_ids[i]
+            local npc = level.object_by_id(id)
+            if npc and npc:alive() then
+                zftl_ai_scheme.set_npc_order(id, {
+                    mode        = "hold",
+                    target_lvid = npc:level_vertex_id(),
+                    target_pos  = vector():set(npc:position()),
+                    issued_tg   = tg,
+                })
+            end
+        end
+        zftl_events.emit("zftl_on_order_issued", ctx)
+        zftl_events.debug_log("orders", "Issued HOLD to %d units.", #ctx.unit_ids)
+        return true
+    end
+
+    if not zftl_raycast.is_valid_lvid(ctx.dest_lvid) then
+        zftl_events.debug_log("orders", "Ignored %s order: invalid destination lvid.", tostring(ctx.mode))
+        return false
+    end
+
+    local anchor_pos = ctx.dest_pos or level.vertex_position(ctx.dest_lvid)
+    local slots = compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids)
+
+    for i = 1, #ctx.unit_ids do
+        local id = ctx.unit_ids[i]
+        local slot = slots[i]
+        zftl_ai_scheme.set_npc_order(id, {
+            mode        = ctx.mode,
+            target_lvid = slot.lvid,
+            target_pos  = vector():set(slot.pos),
+            target_id   = ctx.target_id,
+            issued_tg   = tg,
+        })
+    end
+
+    zftl_events.emit("zftl_on_order_issued", ctx)
+    zftl_events.debug_log("orders", "Issued %s to %d units -> lvid=%d.",
+        string.upper(ctx.mode), #ctx.unit_ids, ctx.dest_lvid)
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Context-Sensitive Order Entry Point (Called by zftl_input)
+-- ---------------------------------------------------------------------------
+function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then
+        -- Still drop visual ping even with no units selected
+        if hit and hit.hit and zftl_input and zftl_input.trigger_ping then
+            zftl_input.trigger_ping(hit.snapped_pos or hit.pos, "move")
+        end
+        return false
+    end
+
+    -- Check if player right-clicked a hostile NPC/mutant (direct hit or 2D badge)
+    local enemy_id = nil
+    if hit and hit.obj and zftl_units.is_hostile_entity(hit.obj) then
+        enemy_id = hit.obj:id()
+    elseif ui_x and ui_y and zftl_selection and zftl_selection.find_unit_near_cursor then
+        enemy_id = zftl_selection.find_unit_near_cursor(ui_x, ui_y, false)
+    end
+
+    if enemy_id then
+        local enemy = level.object_by_id(enemy_id)
+        if enemy and enemy:alive() then
+            local epos = enemy:position()
+            local elvid = enemy:level_vertex_id()
+            if not zftl_raycast.is_valid_lvid(elvid) then
+                elvid = zftl_raycast.find_nearest_lvid(epos, 8.0)
+            end
+            if zftl_input and zftl_input.trigger_ping then
+                zftl_input.trigger_ping(epos, "attack")
+            end
+            return issue_order(selected, "attack_target", elvid, epos, enemy_id)
+        end
+    end
+
+    -- Terrain order: Move (default) or Attack-Move
+    local mode = explicit_mode or "move"
+    local ping_mode = (mode == "attack_move") and "attack" or "move"
+    if zftl_input and zftl_input.trigger_ping then
+        zftl_input.trigger_ping(hit.snapped_pos or hit.pos, ping_mode)
+    end
+    return issue_order(selected, mode, hit.lvid, hit.snapped_pos or hit.pos, nil)
+end
+
+function issue_hold_selected()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then return false end
+    return issue_order(selected, "hold", nil, nil, nil)
+end
+
+function issue_stop_selected()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then return false end
+    return issue_order(selected, "stop", nil, nil, nil)
+end
+

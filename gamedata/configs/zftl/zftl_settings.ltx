@@ -1,0 +1,58 @@
+; =============================================================================
+; Zone Frontline — Core Framework Settings (gamedata/configs/zftl/zftl_settings.ltx)
+; Addon authors can override defaults cleanly via DLTX (mod_zftl_settings_*.ltx)
+; =============================================================================
+
+[zftl_general]
+; Toggle key in hybrid/dev mode (DIK_keys name)
+toggle_key                  = DIK_F8
+debug_log                   = true
+; Tiered update intervals (milliseconds)
+fast_tick_ms                = 100
+medium_tick_ms              = 500
+slow_tick_ms                = 2000
+
+[zftl_camera]
+; Distance (zoom) bounds in meters from ground focal point
+min_distance                = 14.0
+max_distance                = 85.0
+default_distance            = 34.0
+zoom_step                   = 3.5
+zoom_smooth                 = 10.0
+
+; Pitch curve (degrees) interpolated smoothly from min_distance -> max_distance
+min_pitch_deg               = 42.0
+max_pitch_deg               = 68.0
+
+; Horizontal pan speed (meters/sec at reference distance 35m; scales with zoom)
+pan_speed                   = 38.0
+pan_fast_multiplier         = 1.85
+pan_smooth                  = 12.0
+
+; Edge panning (in 1024x768 UI coordinates)
+edge_pan_enabled            = false
+edge_pan_margin             = 14.0
+
+; Orbit rotation speed (radians/sec for Q/E keys, radians per UI pixel for MMB drag)
+orbit_key_speed             = 1.65
+orbit_mouse_sensitivity     = 0.0065
+orbit_smooth                = 14.0
+
+; Terrain clearance & ground height smoothing
+min_cam_clearance           = 4.5
+ground_follow_smooth        = 8.0
+
+[zftl_anchor]
+; Target online A-Life switch_distance while in RTS mode (meters)
+rts_switch_distance         = 400.0
+; Reposition invisible commander anchor when camera focus moves past deadzone (meters)
+follow_deadzone             = 12.0
+; Snap anchor to valid walkable AI-Mesh vertex near camera focus
+snap_to_navmesh             = true
+
+[zftl_input]
+; Minimum UI-space drag distance (1024x768 coords) before LMB becomes marquee box-select
+drag_threshold_ui           = 8.0
+; Click marker display duration (seconds)
+click_marker_duration       = 1.25
+

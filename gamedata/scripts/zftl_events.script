@@ -1,0 +1,134 @@
+--[[
+    Zone Frontline — Event Bus & Public Callback Registry (zftl_events.script)
+
+    Registers all official `zftl_on_*` callbacks at MODULE LOAD TIME so that
+    third-party addons loaded alphabetically before `zftl_events` can safely
+    subscribe inside their `on_game_start()` without failing axr_main checks.
+
+    Also provides `zftl_events.log(module, fmt, ...)` using Lua `string.format`
+    before `printf("%s", ...)` to avoid Anomaly's %s-only `strformat` quirk.
+--]]
+
+local string_format = string.format
+
+local CALLBACKS = {
+    -- Lifecycle & Mode
+    "zftl_on_init",
+    "zftl_on_register_content",
+    "zftl_on_mode_enter",
+    "zftl_on_mode_exit",
+    "zftl_on_match_start",
+    "zftl_on_match_end",
+    "zftl_on_save_state",
+    "zftl_on_load_state",
+
+    -- Selection, Camera & Input
+    "zftl_on_unit_selected",
+    "zftl_on_unit_deselected",
+    "zftl_on_world_click",
+    "zftl_on_marquee_select",
+
+    -- Units & Orders
+    "zftl_on_unit_spawned",
+    "zftl_on_unit_destroyed",
+    "zftl_on_before_order_issued",
+    "zftl_on_order_issued",
+    "zftl_on_order_completed",
+
+    -- Economy, Workers & Trading
+    "zftl_on_resource_changed",
+    "zftl_on_worker_task_completed",
+    "zftl_on_trade_executed",
+
+    -- Territory & Base Building
+    "zftl_on_territory_capture_started",
+    "zftl_on_territory_captured",
+    "zftl_on_building_placed",
+    "zftl_on_building_completed",
+    "zftl_on_building_destroyed",
+
+    -- AI, Diplomacy & Threats
+    "zftl_on_diplomacy_changed",
+    "zftl_on_mutant_wave_spawned",
+
+    -- UI Extension
+    "zftl_on_ui_render",
+}
+
+local registered_names = {}
+
+-- ---------------------------------------------------------------------------
+-- Safe Logger (pre-formats via string.format for full %d / %.2f support)
+-- ---------------------------------------------------------------------------
+function log(module_name, fmt, ...)
+    local ok, msg = pcall(string_format, fmt, ...)
+    if ok then
+        printf("%s", "[ZFTL][" .. tostring(module_name) .. "] " .. msg)
+    else
+        printf("%s", "[ZFTL][" .. tostring(module_name) .. "][FMT ERR] " .. tostring(fmt))
+    end
+end
+
+function debug_log(module_name, fmt, ...)
+    if zftl_config and not zftl_config.get_bool("zftl_general", "debug_log", true) then
+        return
+    end
+    log(module_name, fmt, ...)
+end
+
+-- ---------------------------------------------------------------------------
+-- Callback Bus API
+-- ---------------------------------------------------------------------------
+function ensure_callback(name)
+    if registered_names[name] then
+        return true
+    end
+    if type(AddScriptCallback) == "function" then
+        AddScriptCallback(name)
+        registered_names[name] = true
+        return true
+    end
+    return false
+end
+
+function register(name, fn)
+    if not name or not fn then return false end
+    ensure_callback(name)
+    if type(RegisterScriptCallback) == "function" then
+        RegisterScriptCallback(name, fn)
+        return true
+    end
+    return false
+end
+
+function unregister(name, fn)
+    if not name or not fn then return false end
+    if type(UnregisterScriptCallback) == "function" then
+        UnregisterScriptCallback(name, fn)
+        return true
+    end
+    return false
+end
+
+function emit(name, ...)
+    if not name then return end
+    ensure_callback(name)
+    if type(SendScriptCallback) == "function" then
+        SendScriptCallback(name, ...)
+    end
+end
+
+-- Register all official callbacks immediately at module load time!
+local function init_callbacks()
+    if type(AddScriptCallback) ~= "function" then return end
+    for i = 1, #CALLBACKS do
+        ensure_callback(CALLBACKS[i])
+    end
+end
+
+init_callbacks()
+
+function on_game_start()
+    init_callbacks()
+end
+

@@ -1,0 +1,207 @@
+--[[
+    Zone Frontline — Core Bootstrap & Lifecycle Manager (zftl_core.script)
+
+    Owns the RTS mode state machine (`INACTIVE` <-> `ACTIVE_RTS`), tiered tick
+    scheduler (frame / 100ms / 500ms / 2000ms), and safe mode transitions.
+--]]
+
+local time_global = time_global
+local math_min    = math.min
+local math_max    = math.max
+
+local STATE_INACTIVE = "INACTIVE"
+local STATE_ACTIVE   = "ACTIVE_RTS"
+
+local state = STATE_INACTIVE
+local mode_name = "skirmish"
+
+local initialized = false
+local last_frame_tg = 0
+local next_fast_tg = 0
+local next_medium_tg = 0
+local next_slow_tg = 0
+
+local fast_ms = 100
+local medium_ms = 500
+local slow_ms = 2000
+
+-- ---------------------------------------------------------------------------
+-- Public State Queries
+-- ---------------------------------------------------------------------------
+function is_active()
+    return state == STATE_ACTIVE
+end
+
+function get_state()
+    return state
+end
+
+function get_mode()
+    return mode_name
+end
+
+-- ---------------------------------------------------------------------------
+-- Enter / Exit RTS Mode
+-- ---------------------------------------------------------------------------
+function enter_rts(target_mode)
+    if state == STATE_ACTIVE then return true end
+    if not (level.present() and db.actor and db.actor:alive()) then
+        zftl_events.log("core", "Cannot enter RTS mode: actor not ready.")
+        return false
+    end
+
+    mode_name = target_mode or mode_name or "skirmish"
+    fast_ms   = zftl_config.get_number("zftl_general", "fast_tick_ms", 100)
+    medium_ms = zftl_config.get_number("zftl_general", "medium_tick_ms", 500)
+    slow_ms   = zftl_config.get_number("zftl_general", "slow_tick_ms", 2000)
+
+    local tg = time_global()
+    last_frame_tg  = tg
+    next_fast_tg   = tg + fast_ms
+    next_medium_tg = tg + medium_ms
+    next_slow_tg   = tg + slow_ms
+
+    state = STATE_ACTIVE
+
+    -- Bring up core subsystems in strict dependency order
+    if zftl_input  and zftl_input.reset  then zftl_input.reset()  end
+    if zftl_anchor and zftl_anchor.enter then zftl_anchor.enter() end
+    if zftl_camera and zftl_camera.enter then zftl_camera.enter() end
+    if zftl_units  and zftl_units.refresh_tracked_units then zftl_units.refresh_tracked_units() end
+    if zftl_ui     and zftl_ui.open      then zftl_ui.open()      end
+
+    zftl_events.emit("zftl_on_mode_enter", mode_name)
+    zftl_events.log("core", "Entered RTS mode (%s) on level '%s'.", mode_name, tostring(level.name()))
+    return true
+end
+
+function exit_rts()
+    if state ~= STATE_ACTIVE then return false end
+
+    state = STATE_INACTIVE
+
+    -- Tear down in reverse dependency order for clean state restoration
+    if zftl_ui     and zftl_ui.close    then zftl_ui.close()    end
+    if zftl_camera and zftl_camera.exit then zftl_camera.exit() end
+    if zftl_anchor and zftl_anchor.exit then zftl_anchor.exit() end
+    if zftl_input  and zftl_input.reset then zftl_input.reset() end
+
+    zftl_events.emit("zftl_on_mode_exit", mode_name)
+    zftl_events.log("core", "Exited RTS mode (%s).", mode_name)
+    return true
+end
+
+function toggle_rts(target_mode)
+    if is_active() then
+        return exit_rts()
+    else
+        return enter_rts(target_mode)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Per-Frame & Tiered Tick Driver
+-- Called from actor_on_update (and UI Update when dialog is open).
+-- Deduplicated by time_global / frame guard so subsystems tick smoothly once per frame.
+-- ---------------------------------------------------------------------------
+function update_frame(dt_override)
+    if state ~= STATE_ACTIVE then return end
+    if device():is_paused() then return end
+
+    local tg = time_global()
+    local dt
+    if dt_override and dt_override > 0 then
+        dt = dt_override
+    else
+        local delta_ms = tg - last_frame_tg
+        if delta_ms <= 0 then
+            -- Fallback dt for sub-millisecond or same-tick calls (approx 60fps)
+            dt = 0.016
+        else
+            dt = delta_ms * 0.001
+        end
+    end
+    last_frame_tg = tg
+    dt = math_min(math_max(dt, 0.001), 0.1)
+
+    -- Per-frame hot path: input -> camera -> UI overlays
+    if zftl_input  and zftl_input.on_frame  then zftl_input.on_frame(dt)  end
+    if zftl_camera and zftl_camera.on_frame then zftl_camera.on_frame(dt) end
+    if zftl_ui     and zftl_ui.on_frame     then zftl_ui.on_frame(dt)     end
+
+    -- Fast tick (100ms): hover raycast, anchor tracking, tracked units, selection prune
+    if tg >= next_fast_tg then
+        next_fast_tg = tg + fast_ms
+        if zftl_units     and zftl_units.refresh_tracked_units then zftl_units.refresh_tracked_units() end
+        if zftl_selection and zftl_selection.prune_dead        then zftl_selection.prune_dead()        end
+        if zftl_input     and zftl_input.on_fast_tick          then zftl_input.on_fast_tick()          end
+        if zftl_anchor    and zftl_anchor.on_fast_tick         then zftl_anchor.on_fast_tick()         end
+        if zftl_ui        and zftl_ui.on_fast_tick             then zftl_ui.on_fast_tick()             end
+    end
+
+    -- Medium tick (500ms): worker FSMs, territory, FoW (later phases)
+    if tg >= next_medium_tg then
+        next_medium_tg = tg + medium_ms
+    end
+
+    -- Slow tick (2000ms): switch_distance guard, economy, AI director
+    if tg >= next_slow_tg then
+        next_slow_tg = tg + slow_ms
+        if zftl_anchor and zftl_anchor.on_slow_tick then zftl_anchor.on_slow_tick() end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Engine Callbacks
+-- ---------------------------------------------------------------------------
+local function on_key_press(key)
+    local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
+    if key == toggle_dik then
+        if not is_active() then
+            -- Only enter when no other blocking UI dialog is open
+            if game and game.top_input_receiver and game.top_input_receiver() then
+                return
+            end
+            enter_rts("skirmish")
+        else
+            exit_rts()
+        end
+    end
+end
+
+local function actor_on_first_update()
+    if not initialized then
+        initialized = true
+        zftl_events.emit("zftl_on_init", zftl_core)
+        zftl_events.debug_log("core", "Initialized on level '%s'. Press F8 to toggle Zone Frontline RTS.", tostring(level.name()))
+    end
+end
+
+local function actor_on_update()
+    if state == STATE_ACTIVE then
+        update_frame()
+    end
+end
+
+local function on_before_level_changing()
+    if is_active() then
+        exit_rts()
+    end
+end
+
+local function actor_on_net_destroy()
+    if is_active() then
+        exit_rts()
+    end
+    initialized = false
+end
+
+function on_game_start()
+    RegisterScriptCallback("on_key_press", on_key_press)
+    RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+    RegisterScriptCallback("actor_on_update", actor_on_update)
+    RegisterScriptCallback("on_before_level_changing", on_before_level_changing)
+    RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    zftl_events.log("core", "Zone Frontline core registered.")
+end
+

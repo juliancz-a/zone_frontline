@@ -1,0 +1,303 @@
+--[[
+    Zone Frontline — Free-Roam 3D RTS Camera Controller (zftl_camera.script)
+
+    Verified Modded Exes (2026.11.27) behavior:
+      level.set_cam_custom_position_direction(pos, hpb_radians, smoothing, hudDraw, hudAffect)
+        - `pos`         : Fvector world position
+        - `hpb_radians` : Fvector(heading, pitch, bank/roll) in radians (B = 0 for level horizon!)
+        - `smoothing`   : 0 (we do frame-rate independent smoothing in Lua)
+        - `hudDraw`     : false (hide FPS weapon model)
+        - `hudAffect`   : false (no actor sway/tilt)
+
+    Ground-following uses AI-Mesh elevation first (`zftl_raycast.find_nearest_lvid`)
+    so tree canopies, roofs, and overhead wires NEVER yank the camera vertically.
+    WASD panning uses the engine's actual rendered `device().cam_dir` / `cam_right`
+    flattened to XZ so W/S/A/D are always 100% screen-aligned with zero diagonal drift.
+--]]
+
+local level      = level
+local device     = device
+local vector     = vector
+local math_sin   = math.sin
+local math_cos   = math.cos
+local math_rad   = math.rad
+local math_deg   = math.deg
+local math_exp   = math.exp
+local math_sqrt  = math.sqrt
+local math_atan2 = math.atan2
+
+local active = false
+
+-- Current smoothed camera state
+local focus_x, focus_y, focus_z = 0, 0, 0
+local target_x, target_z        = 0, 0
+local yaw, target_yaw           = 0, 0
+local dist, target_dist         = 34.0, 34.0
+local pitch_rad                 = math_rad(54.0)
+
+-- Cached config values (reloaded on enter / MCM change)
+local cfg = {}
+
+-- Reusable vectors (zero per-frame allocations)
+local cam_pos_v   = vector()
+local cam_dir_v   = vector()
+local cam_hpb_v   = vector()
+local focus_pos_v = vector()
+local probe_v     = vector()
+
+-- Ground probe throttle
+local ground_probe_accum = 0
+local target_ground_y    = 0
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function load_settings()
+    cfg.min_dist        = zftl_config.get_number("zftl_camera", "min_distance", 14.0)
+    cfg.max_dist        = zftl_config.get_number("zftl_camera", "max_distance", 85.0)
+    cfg.def_dist        = zftl_config.get_number("zftl_camera", "default_distance", 34.0)
+    cfg.zoom_step       = zftl_config.get_number("zftl_camera", "zoom_step", 5.5)
+    cfg.zoom_smooth     = zftl_config.get_number("zftl_camera", "zoom_smooth", 10.0)
+    cfg.min_pitch_rad   = math_rad(zftl_config.get_number("zftl_camera", "min_pitch_deg", 46.0))
+    cfg.max_pitch_rad   = math_rad(zftl_config.get_number("zftl_camera", "max_pitch_deg", 70.0))
+    cfg.pan_speed       = zftl_config.get_number("zftl_camera", "pan_speed", 38.0)
+    cfg.pan_fast_mult   = zftl_config.get_number("zftl_camera", "pan_fast_multiplier", 1.85)
+    cfg.pan_smooth      = zftl_config.get_number("zftl_camera", "pan_smooth", 12.0)
+    cfg.edge_pan        = zftl_config.get_bool("zftl_camera", "edge_pan_enabled", false)
+    cfg.edge_margin     = zftl_config.get_number("zftl_camera", "edge_pan_margin", 14.0)
+    cfg.orbit_key_spd   = zftl_config.get_number("zftl_camera", "orbit_key_speed", 1.65)
+    cfg.orbit_mouse_sen = zftl_config.get_number("zftl_camera", "orbit_mouse_sensitivity", 0.0065)
+    cfg.orbit_smooth    = zftl_config.get_number("zftl_camera", "orbit_smooth", 14.0)
+    cfg.ground_smooth   = zftl_config.get_number("zftl_camera", "ground_follow_smooth", 5.5)
+end
+
+local function compute_pitch(d)
+    local span = cfg.max_dist - cfg.min_dist
+    local t = (span > 0.001) and clamp((d - cfg.min_dist) / span, 0.0, 1.0) or 0.5
+    return cfg.min_pitch_rad + (cfg.max_pitch_rad - cfg.min_pitch_rad) * t
+end
+
+-- Sample walkable terrain height using AI-Mesh (completely ignores tree canopies & roofs!)
+local function sample_terrain_y(x, z, cur_y)
+    if zftl_raycast and zftl_raycast.find_nearest_lvid then
+        probe_v:set(x, cur_y, z)
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(probe_v, 18.0)
+        if lvid and vpos then
+            return vpos.y, true
+        end
+    end
+    return cur_y, false
+end
+
+local function apply_camera()
+    pitch_rad = compute_pitch(dist)
+    local cos_p = math_cos(pitch_rad)
+    local sin_p = math_sin(pitch_rad)
+
+    -- X-Ray HPB basis: for heading `yaw` (radians):
+    --   look_dir_xz = (-sin(yaw), cos(yaw))  (exact match to Fmatrix::setHPB(yaw, p, 0))
+    -- Place camera behind focus along -look_dir_xz and above by dist * sin(pitch).
+    local horiz = dist * cos_p
+    local sin_y = math_sin(yaw)
+    local cos_y = math_cos(yaw)
+
+    local cx = focus_x + sin_y * horiz
+    local cy = focus_y + dist * sin_p
+    local cz = focus_z - cos_y * horiz
+
+    cam_pos_v:set(cx, cy, cz)
+    cam_dir_v:set(focus_x - cx, focus_y - cy, focus_z - cz):normalize()
+    focus_pos_v:set(focus_x, focus_y, focus_z)
+
+    -- Convert unit look direction into X-Ray HPB Euler radians with ZERO bank/roll (z = 0)
+    cam_hpb_v:set(cam_dir_v:getH(), cam_dir_v:getP(), 0.0)
+
+    level.set_cam_custom_position_direction(cam_pos_v, cam_hpb_v, 0, false, false)
+end
+
+-- ---------------------------------------------------------------------------
+-- Public API
+-- ---------------------------------------------------------------------------
+function reload_settings()
+    load_settings()
+end
+
+function enter()
+    if active then return end
+    if not db.actor then return end
+
+    load_settings()
+
+    local apos = db.actor:position()
+    local dev_dir = device().cam_dir
+
+    focus_x, focus_y, focus_z = apos.x, apos.y, apos.z
+    target_x, target_z        = apos.x, apos.z
+    target_ground_y           = apos.y
+
+    -- Match actor's current horizontal heading via X-Ray's native getH()
+    yaw        = dev_dir and dev_dir:getH() or 0.0
+    target_yaw = yaw
+    dist       = clamp(cfg.def_dist, cfg.min_dist, cfg.max_dist)
+    target_dist = dist
+
+    active = true
+    apply_camera()
+    zftl_events.debug_log("camera", "RTS camera entered at (%.1f, %.1f, %.1f) H=%.1f deg",
+        focus_x, focus_y, focus_z, math_deg(yaw))
+end
+
+function exit()
+    if not active then return end
+    active = false
+    if level.remove_cam_custom_position_direction then
+        level.remove_cam_custom_position_direction()
+    end
+    zftl_events.debug_log("camera", "RTS camera restored.")
+end
+
+function zoom_by(steps)
+    if not active then return end
+    -- positive steps = zoom in (decrease distance), negative = zoom out
+    target_dist = clamp(target_dist - (steps * cfg.zoom_step), cfg.min_dist, cfg.max_dist)
+end
+
+function orbit_by_mouse(dx_ui)
+    if not active then return end
+    target_yaw = target_yaw - (dx_ui * cfg.orbit_mouse_sen)
+end
+
+function reset_to_origin()
+    if not active then return end
+    local origin = (zftl_anchor and zftl_anchor.get_saved_origin and zftl_anchor.get_saved_origin())
+        or (db.actor and db.actor:position())
+    if not origin then return end
+    target_x = origin.x
+    target_z = origin.z
+    target_ground_y = origin.y
+    target_dist = clamp(cfg.def_dist, cfg.min_dist, cfg.max_dist)
+end
+
+function focus_on(pos)
+    if not active or not pos then return end
+    target_x = pos.x
+    target_z = pos.z
+    target_ground_y = pos.y
+end
+
+function get_focus_pos()
+    return focus_pos_v
+end
+
+function get_cam_pos()
+    return cam_pos_v
+end
+
+function get_telemetry()
+    local ydeg = (math_deg(yaw) % 360 + 360) % 360
+    return focus_x, focus_y, focus_z, dist, ydeg
+end
+
+-- ---------------------------------------------------------------------------
+-- Per-Frame Update
+-- ---------------------------------------------------------------------------
+function on_frame(dt)
+    if not active then return end
+
+    local move_fwd, move_right, orbit_dir, zoom_dir, is_fast = 0, 0, 0, 0, false
+    if zftl_input and zftl_input.get_camera_axes then
+        move_fwd, move_right, orbit_dir, zoom_dir, is_fast = zftl_input.get_camera_axes()
+    end
+
+    -- Optional screen-edge panning (1024x768 UI space)
+    if cfg.edge_pan and GetCursorPosition then
+        local cpos = GetCursorPosition()
+        if cpos then
+            local m = cfg.edge_margin
+            if cpos.x <= m then
+                move_right = move_right - 1
+            elseif cpos.x >= (1024.0 - m) then
+                move_right = move_right + 1
+            end
+            if cpos.y <= m then
+                move_fwd = move_fwd + 1
+            elseif cpos.y >= (768.0 - m) then
+                move_fwd = move_fwd - 1
+            end
+        end
+    end
+
+    -- Orbit from Q/E keys (rotates cleanly in-place around focus_pos)
+    if orbit_dir ~= 0 then
+        target_yaw = target_yaw - orbit_dir * cfg.orbit_key_spd * dt
+    end
+
+    -- Continuous keyboard zoom (+ / - / PgUp / PgDn)
+    if zoom_dir ~= 0 then
+        target_dist = clamp(target_dist - zoom_dir * cfg.zoom_step * 4.0 * dt, cfg.min_dist, cfg.max_dist)
+    end
+
+    -- Screen-aligned WASD panning directly from rendered engine camera basis!
+    if move_fwd ~= 0 or move_right ~= 0 then
+        local len = math_sqrt(move_fwd * move_fwd + move_right * move_right)
+        if len > 1.0 then
+            move_fwd   = move_fwd / len
+            move_right = move_right / len
+        end
+
+        local zoom_scale = clamp(dist / 35.0, 0.45, 2.6)
+        local spd = cfg.pan_speed * zoom_scale * (is_fast and cfg.pan_fast_mult or 1.0)
+
+        -- Derive horizontal Forward & Right directly from engine device() basis
+        -- so W always pans straight UP on screen and D always pans straight RIGHT!
+        local dev = device()
+        local fx, fz = -math_sin(yaw), math_cos(yaw)
+        local rx, rz =  math_cos(yaw), math_sin(yaw)
+
+        if dev and dev.cam_dir and dev.cam_right then
+            local d = dev.cam_dir
+            local dl = math_sqrt(d.x * d.x + d.z * d.z)
+            if dl > 0.05 then
+                fx, fz = d.x / dl, d.z / dl
+            end
+            local r = dev.cam_right
+            local rl = math_sqrt(r.x * r.x + r.z * r.z)
+            if rl > 0.05 then
+                rx, rz = r.x / rl, r.z / rl
+            end
+        end
+
+        target_x = target_x + (fx * move_fwd + rx * move_right) * spd * dt
+        target_z = target_z + (fz * move_fwd + rz * move_right) * spd * dt
+    end
+
+    -- Frame-rate independent exponential smoothing
+    local alpha_pan   = 1.0 - math_exp(-cfg.pan_smooth * dt)
+    local alpha_zoom  = 1.0 - math_exp(-cfg.zoom_smooth * dt)
+    local alpha_orbit = 1.0 - math_exp(-cfg.orbit_smooth * dt)
+    local alpha_gnd   = 1.0 - math_exp(-cfg.ground_smooth * dt)
+
+    focus_x = focus_x + (target_x - focus_x) * alpha_pan
+    focus_z = focus_z + (target_z - focus_z) * alpha_pan
+    dist    = dist    + (target_dist - dist) * alpha_zoom
+    yaw     = yaw     + (target_yaw - yaw) * alpha_orbit
+
+    -- Sample walkable AI-Mesh elevation at ~10 Hz (ignores trees/roofs completely!)
+    ground_probe_accum = ground_probe_accum + dt
+    if ground_probe_accum >= 0.10 then
+        ground_probe_accum = 0
+        local gy, ok = sample_terrain_y(focus_x, focus_z, focus_y)
+        if ok then
+            -- Gentle clamp against sudden cliff/bridge spikes
+            local delta = clamp(gy - target_ground_y, -8.0, 8.0)
+            target_ground_y = target_ground_y + delta
+        end
+    end
+
+    focus_y = focus_y + (target_ground_y - focus_y) * alpha_gnd
+
+    apply_camera()
+end
