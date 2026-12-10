@@ -103,6 +103,9 @@ zftl_tag            = true
 zftl_node_type      = anomaly_field
 
 ; --- Dedicated DX11 Terrain-Projected Ring Proxy ---
-[zftl_ring_proxy]:box_1a
+; Uses a large vehicle visual AABB so X-Ray never distance-culls the ring at max RTS zoom;
+; zftl_ring.vs replaces vertices with the 38m bounding volume so the vehicle is never drawn.
+[zftl_ring_proxy]:physic_object
+visual              = dynamics\vehicles\veh_uaz_buhanka\veh_uaz_buhanka_u_01.ogf
 zftl_tag            = true
 inv_weight          = 1.0

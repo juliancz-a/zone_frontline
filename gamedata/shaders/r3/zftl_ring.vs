@@ -21,7 +21,7 @@ v2p_zftl_ring _main(v_model v)
 		v.P.y >= 0.0 ? 1.0 : -1.0,
 		v.P.z >= 0.0 ? 1.0 : -1.0
 	);
-	float3 world_p = center_w + dir * float3(36.0, 14.0, 36.0);
+	float3 world_p = center_w + dir * float3(38.0, 32.0, 38.0);
 	float4 hpos    = mul(m_VP, float4(world_p, 1.0));
 	o.center_w = center_w;
 	o.clip_p   = hpos;

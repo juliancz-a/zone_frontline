@@ -29,6 +29,10 @@ local time_global   = time_global
 local MAX_ROWS      = 16
 local MAX_BLIPS     = 72
 local MAX_COMMS     = 48
+local PDA_FOG_GRID  = 16
+
+local CLR_FOG_UNEXP = GetARGB(236, 6, 8, 8)
+local CLR_FOG_SHROUD = GetARGB(125, 10, 14, 14)
 
 local CLR_FRIEND    = GetARGB(245, 95, 250, 125)
 local CLR_WORKER    = GetARGB(245, 245, 200, 70)
@@ -249,6 +253,100 @@ local function build_list_entries()
                 }
             end
         end
+    elseif active_tab == 7 then
+        -- Native 2D In-Game SDK Tools (Always visible & clickable inside PDA!)
+        local fow_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true
+        local ai_frz = (zftl_core and zftl_core.is_ai_frozen and zftl_core.is_ai_frozen()) == true
+        local cur_prefab = (zftl_sdk and zftl_sdk.pda_get_prefab_name and zftl_sdk.pda_get_prefab_name()) or "hq"
+        local p_fac_cur = p_fac
+
+        rows[#rows + 1] = {
+            text = string_format("[DEBUG] Fog of War: %s  (Click to Toggle | Hotkey: F7)", fow_on and "ON" or "OFF"),
+            fn   = function()
+                if zftl_fog and zftl_fog.set_enabled then zftl_fog.set_enabled(not fow_on)
+                elseif zftl_fog and zftl_fog.toggle then zftl_fog.toggle() end
+            end,
+        }
+        rows[#rows + 1] = {
+            text = string_format("[DEBUG] Rival AI Commanders: %s  (Click to Toggle)", ai_frz and "FROZEN" or "ACTIVE"),
+            fn   = function()
+                if zftl_core and zftl_core.set_ai_frozen then zftl_core.set_ai_frozen(not ai_frz) end
+            end,
+        }
+        rows[#rows + 1] = {
+            text = "[MAP SDK] + Create New Building Socket at Camera Focus",
+            fn   = function() if zftl_sdk and zftl_sdk.pda_create_socket_at_cam then zftl_sdk.pda_create_socket_at_cam() end end,
+        }
+        rows[#rows + 1] = {
+            text = "[MAP SDK] Move Nearest Building Socket to Camera Focus",
+            fn   = function() if zftl_sdk and zftl_sdk.pda_move_nearest_socket_to_cam then zftl_sdk.pda_move_nearest_socket_to_cam() end end,
+        }
+        rows[#rows + 1] = {
+            text = "[MAP SDK] Move Nearest Resource Node to Camera Focus",
+            fn   = function() if zftl_sdk and zftl_sdk.pda_move_nearest_node_to_cam then zftl_sdk.pda_move_nearest_node_to_cam() end end,
+        }
+        rows[#rows + 1] = {
+            text = "[MAP SDK] Export zftl_map_<level>_export.ltx -> _sdk_exports/",
+            fn   = function() if zftl_sdk and zftl_sdk.pda_export_map then zftl_sdk.pda_export_map() end end,
+        }
+        rows[#rows + 1] = {
+            text = string_format("[PREFAB SDK] Cycle Building Template (Current: %s)", cur_prefab),
+            fn   = function() if zftl_sdk and zftl_sdk.pda_cycle_prefab then zftl_sdk.pda_cycle_prefab() end end,
+        }
+        rows[#rows + 1] = {
+            text = string_format("[PREFAB SDK] Spawn Live 3D Preview of '%s' at Camera Focus", cur_prefab),
+            fn   = function() if zftl_sdk and zftl_sdk.pda_spawn_prefab_preview then zftl_sdk.pda_spawn_prefab_preview() end end,
+        }
+        rows[#rows + 1] = {
+            text = "[PREFAB SDK] Clear Live 3D Prefab Preview",
+            fn   = function() if zftl_sdk and zftl_sdk.clear_prefab_preview then zftl_sdk.clear_prefab_preview() end end,
+        }
+        rows[#rows + 1] = {
+            text = "[PREFAB SDK] Export zftl_buildings_export.ltx -> _sdk_exports/",
+            fn   = function() if zftl_sdk and zftl_sdk.pda_export_prefab then zftl_sdk.pda_export_prefab() end end,
+        }
+        rows[#rows + 1] = {
+            text = "[SANDBOX] +1000 Rubles & +250 Supplies",
+            fn   = function()
+                if zftl_economy and zftl_economy.add_resource then
+                    zftl_economy.add_resource(p_fac_cur, "rubles", 1000, "sdk")
+                    zftl_economy.add_resource(p_fac_cur, "supplies", 250, "sdk")
+                end
+            end,
+        }
+        rows[#rows + 1] = {
+            text = "[SANDBOX] +100 Food & +5 Artifacts",
+            fn   = function()
+                if zftl_economy and zftl_economy.add_resource then
+                    zftl_economy.add_resource(p_fac_cur, "food", 100, "sdk")
+                    zftl_economy.add_resource(p_fac_cur, "artifacts", 5, "sdk")
+                end
+            end,
+        }
+        rows[#rows + 1] = {
+            text = "[SANDBOX] Complete All Active Constructions Immediately",
+            fn   = function()
+                if zftl_building and zftl_building.get_buildings and zftl_building.advance_construction then
+                    for uid, b in pairs(zftl_building.get_buildings()) do
+                        if b and not b.completed then zftl_building.advance_construction(uid, 9999) end
+                    end
+                end
+            end,
+        }
+        rows[#rows + 1] = {
+            text = "[SANDBOX] Force Unstick & Full Heal Selected Units",
+            fn   = function()
+                if zftl_selection and zftl_selection.get_selected_ids then
+                    local sel = zftl_selection.get_selected_ids() or {}
+                    for i = 1, #sel do
+                        local obj = level and level.object_by_id and level.object_by_id(sel[i]) or nil
+                        if obj and obj:alive() then obj.health = 1.0 end
+                        if zftl_ai_scheme and zftl_ai_scheme.force_unstick then zftl_ai_scheme.force_unstick(sel[i], true) end
+                        if zftl_workers and zftl_workers.force_unstick_worker then zftl_workers.force_unstick_worker(sel[i]) end
+                    end
+                end
+            end,
+        }
     end
 
     return rows
@@ -291,15 +389,54 @@ local function refresh_tactical_map()
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
     local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
     local show_omni = dbg_on and omni_map_on
+    local fog_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true and (not show_omni)
 
-    -- 1. Zones
+    -- 0. 16x16 Tactical Fog of War Shroud over the PDA Map
+    if pda_ui.fog_cells then
+        if fog_on and zftl_fog and zftl_fog.is_pos_visible and zftl_fog.is_pos_explored then
+            local cw = img_w / PDA_FOG_GRID
+            local ch = img_h / PDA_FOG_GRID
+            local idx = 0
+            for gy = 0, PDA_FOG_GRID - 1 do
+                local wz = max_z - ((gy + 0.5) / PDA_FOG_GRID) * span_z
+                for gx = 0, PDA_FOG_GRID - 1 do
+                    idx = idx + 1
+                    local cell = pda_ui.fog_cells[idx]
+                    if cell then
+                        local wx = min_x + ((gx + 0.5) / PDA_FOG_GRID) * span_x
+                        local probe = { x = wx, y = 0, z = wz }
+                        if zftl_fog.is_pos_visible(p_fac, probe) then
+                            cell:Show(false)
+                        else
+                            local exp = zftl_fog.is_pos_explored(p_fac, probe)
+                            cell:SetTextureColor(exp and CLR_FOG_SHROUD or CLR_FOG_UNEXP)
+                            cell:SetWndSize(vector2():set(cw + 1, ch + 1))
+                            scratch_pos:set(img_pos.x + gx * cw, img_pos.y + gy * ch)
+                            cell:SetWndPos(scratch_pos)
+                            cell:Show(true)
+                        end
+                    end
+                end
+            end
+        else
+            for i = 1, #pda_ui.fog_cells do
+                pda_ui.fog_cells[i]:Show(false)
+            end
+        end
+    end
+
+    -- 1. Zones (FoW-gated unless Omniscient / FoW OFF)
     if zftl_territory and zftl_territory.get_zones then
         for _, z in pairs(zftl_territory.get_zones()) do
             local zp = z and (z.center or z.pos) or nil
             if zp then
                 local owner = z.owner or z.owner_faction
-                local clr = (owner == p_fac) and CLR_FRIEND or ((owner and owner ~= "neutral") and CLR_HOSTILE or CLR_ZONE)
-                put_blip(zp.x, zp.z, clr, 9)
+                local show_z = (not fog_on) or (owner == p_fac)
+                    or (zftl_fog and zftl_fog.is_pos_explored and zftl_fog.is_pos_explored(p_fac, zp))
+                if show_z then
+                    local clr = (owner == p_fac) and CLR_FRIEND or ((owner and owner ~= "neutral") and CLR_HOSTILE or CLR_ZONE)
+                    put_blip(zp.x, zp.z, clr, 9)
+                end
             end
         end
     end
@@ -345,6 +482,11 @@ function refresh()
     if not (pda_ui and is_shown) then return end
 
     local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+    local fow_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true
+    if pda_ui.btn_fow then
+        pda_ui.btn_fow:Show(dbg_on or active_tab == 7)
+        pda_ui.btn_fow:TextControl():SetText(fow_on and "FoW: ON" or "FoW: OFF")
+    end
     if pda_ui.btn_omni then
         pda_ui.btn_omni:Show(active_tab == 1 and dbg_on)
         pda_ui.btn_omni:TextControl():SetText(omni_map_on and "Omniscient Map: ON" or "Omniscient Map: OFF")
@@ -391,6 +533,7 @@ function refresh()
                 [4] = "DIPLOMACY & FACTION INTEL",
                 [5] = string_format("ZONE COMMS LOG (%d events) — Click event to jump camera", #comms_log),
                 [6] = string_format("DEBUG A-LIFE TRACKER (%d online+offline entities)", #entries),
+                [7] = "IN-GAME SDK TOOLS — " .. ((zftl_sdk and zftl_sdk.get_last_status and zftl_sdk.get_last_status() ~= "" and zftl_sdk.get_last_status()) or "Click any tool below (exports to _sdk_exports/)"),
             }
             pda_ui.sub_header:SetText(titles[active_tab] or "")
         end
@@ -462,7 +605,7 @@ function init(parent_wnd)
     parent_wnd:Register(btn_close, "zftl_pda_close")
     parent_wnd:AddCallback("zftl_pda_close", ui_events.BUTTON_CLICKED, function() close() end, parent_wnd)
 
-    for t = 1, 6 do
+    for t = 1, 7 do
         local tb = xml:Init3tButton("pda_root:tab_" .. tostring(t), root)
         local cb_name = "zftl_pda_tab_" .. tostring(t)
         parent_wnd:Register(tb, cb_name)
@@ -474,6 +617,17 @@ function init(parent_wnd)
     end
 
     local sub_header = xml:InitTextWnd("pda_root:sub_header", root)
+    local btn_fow    = xml:Init3tButton("pda_root:btn_fow", root)
+    parent_wnd:Register(btn_fow, "zftl_pda_fow")
+    parent_wnd:AddCallback("zftl_pda_fow", ui_events.BUTTON_CLICKED, function()
+        if zftl_fog and zftl_fog.is_enabled and zftl_fog.set_enabled then
+            zftl_fog.set_enabled(not zftl_fog.is_enabled())
+        elseif zftl_fog and zftl_fog.toggle then
+            zftl_fog.toggle()
+        end
+        refresh()
+    end, parent_wnd)
+
     local btn_omni   = xml:Init3tButton("pda_root:btn_omni", root)
     parent_wnd:Register(btn_omni, "zftl_pda_omni")
     parent_wnd:AddCallback("zftl_pda_omni", ui_events.BUTTON_CLICKED, function()
@@ -484,6 +638,13 @@ function init(parent_wnd)
     local map_frame = xml:InitStatic("pda_root:map_frame", root)
     xml:InitStatic("pda_root:map_frame:bg", map_frame)
     local map_img = xml:InitStatic("pda_root:map_frame:map_img", map_frame)
+
+    local fog_cells = {}
+    for i = 1, (PDA_FOG_GRID * PDA_FOG_GRID) do
+        local fc = xml:InitStatic("pda_root:map_fog_cell", map_frame)
+        fc:Show(false)
+        fog_cells[i] = fc
+    end
 
     local blips = {}
     for i = 1, MAX_BLIPS do
@@ -502,6 +663,12 @@ function init(parent_wnd)
         parent_wnd:AddCallback(cb_name, ui_events.BUTTON_CLICKED, function()
             local act = row_actions[r]
             if act then
+                if type(act.fn) == "function" then
+                    pcall(act.fn)
+                    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+                    refresh()
+                    return
+                end
                 if act.pos and zftl_camera and zftl_camera.focus_on then
                     zftl_camera.focus_on(vector():set(act.pos.x, act.pos.y, act.pos.z))
                 end
@@ -538,9 +705,11 @@ function init(parent_wnd)
     pda_ui = {
         root       = root,
         sub_header = sub_header,
+        btn_fow    = btn_fow,
         btn_omni   = btn_omni,
         map_frame  = map_frame,
         map_img    = map_img,
+        fog_cells  = fog_cells,
         blips      = blips,
         rows       = rows,
         page_txt   = page_txt,

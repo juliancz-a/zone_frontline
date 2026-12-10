@@ -288,6 +288,17 @@ function on_key_event(dik, is_pressed, is_over_hud)
                 zftl_core.toggle_debug_mode()
             end
             return
+        elseif dik == DIK_keys.DIK_F7 then
+            -- Instant Fog of War toggle while F8 Debug Mode is active
+            if zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode() and zftl_fog then
+                if zftl_fog.is_enabled and zftl_fog.set_enabled then
+                    zftl_fog.set_enabled(not zftl_fog.is_enabled())
+                elseif zftl_fog.toggle then
+                    zftl_fog.toggle()
+                end
+                if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+            end
+            return
         end
 
         local mods = get_modifiers()

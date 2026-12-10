@@ -140,6 +140,27 @@ local function pick_move_state(mode, dist_sqr, stance)
     return "rush"
 end
 
+-- Immediately unlatch C++ firing / aiming state so an NPC mid-firefight
+-- breaks off combat and starts moving on the exact click frame (AoE2 micro!)
+local function stop_firing_immediately(npc)
+    if not (npc and npc:alive()) then return end
+    pcall(function()
+        npc:clear_animations()
+        local wpn = npc:best_weapon()
+        if wpn then
+            npc:set_item(object.idle, wpn)
+        end
+        local act = npc:active_item()
+        if act and (not wpn or act:id() ~= wpn:id()) then
+            npc:set_item(object.idle, act)
+        end
+        npc:set_sight(look.path_dir, nil, 0)
+        npc:set_body_state(move.standing)
+        npc:set_mental_state(anim.danger)
+        npc:set_movement_type(move.run)
+    end)
+end
+
 -- Direct-fire execution owned by zftl_ai_scheme (prevents vanilla combat planner from
 -- cancelling shots to sprint for cover during AoE2 stutter-step micro or focus fire!)
 local function execute_direct_fire(npc, target, prefer_crouch)
@@ -233,6 +254,13 @@ local function kick_npc_immediately(npc, ord)
     end
 
     -- Start locomotion immediately on the click frame
+    -- Crucial for AoE2 micro: unlatch any active object.fire1 / threat_fire lock first!
+    if ord.mode == "move" or ord.mode == "retreat" then
+        ord.direct_fire_until_tg = nil
+        ord.target_id = nil
+        stop_firing_immediately(npc)
+    end
+
     local dest_lvid = ord.target_lvid
     if dest_lvid and dest_lvid < INVALID_LVID then
         npc:set_desired_position()
@@ -244,7 +272,7 @@ local function kick_npc_immediately(npc, ord)
             ord.target_pos  = level.vertex_position(resolved)
         end
         local dist_sqr = ord.target_pos and npc:position():distance_to_sqr(ord.target_pos) or 100.0
-        state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr, stance), nil, nil, nil, FAST_SET_EXTRA)
+        state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr, stance), nil, nil, { look_object = nil }, FAST_SET_EXTRA)
     end
 end
 
@@ -871,11 +899,19 @@ function act_zftl_order:execute()
         npc:set_path_type(game_object.level_path)
     end
 
+    -- Ensure Move / Retreat orders stay unlatched from object.fire1 so units never freeze mid-firefight
+    if ord.mode == "move" or ord.mode == "retreat" then
+        pcall(function()
+            local wpn = npc:best_weapon()
+            if wpn then npc:set_item(object.idle, wpn) end
+        end)
+    end
+
     local move_st = pick_move_state(ord.mode, dist_sqr, stance)
     if look_target then
         state_mgr.set_state(npc, move_st, nil, nil, { look_object = look_target })
     else
-        state_mgr.set_state(npc, move_st)
+        state_mgr.set_state(npc, move_st, nil, nil, { look_object = nil })
     end
 
     if tg >= (self.next_repath_tg or 0) then

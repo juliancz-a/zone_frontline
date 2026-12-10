@@ -757,6 +757,114 @@ function render_sdk_tabs()
     end
 end
 
+-- ---------------------------------------------------------------------------
+-- Public 2D PDA SDK Bridge (Works natively without needing ImGui overlay!)
+-- ---------------------------------------------------------------------------
+function get_last_status()
+    return last_export_msg
+end
+
+function pda_create_socket_at_cam()
+    local sockets = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
+    new_item_counter = new_item_counter + 1
+    local sid = "sock_sdk_" .. tostring(new_item_counter)
+    local lvid, gp = snap_to_ground_and_lvid(get_cam_focus_plain())
+    sockets[sid] = {
+        id            = sid,
+        zone_id       = nil,
+        pos           = gp,
+        lvid          = lvid,
+        rally_lvid    = lvid,
+        rally_pos     = gp,
+        allowed_types = { hq = true, barracks = true, workshop = true, trader_post = true, watchtower = true },
+        occupied_uid  = nil,
+    }
+    last_export_msg = "Added socket " .. sid
+    return last_export_msg
+end
+
+function pda_move_nearest_socket_to_cam()
+    local sockets = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
+    local fp = get_cam_focus_plain()
+    local best_id, best_s, best_d2 = nil, nil, math.huge
+    for sid, s in pairs(sockets) do
+        if s and s.pos then
+            local dx, dz = s.pos.x - fp.x, s.pos.z - fp.z
+            local d2 = dx * dx + dz * dz
+            if d2 < best_d2 then best_d2, best_id, best_s = d2, sid, s end
+        end
+    end
+    if best_s then
+        local lvid, gp = snap_to_ground_and_lvid(fp)
+        best_s.pos = gp
+        if lvid then best_s.lvid = lvid end
+        last_export_msg = "Moved " .. tostring(best_id) .. " to cam focus"
+    else
+        last_export_msg = "No sockets found"
+    end
+    return last_export_msg
+end
+
+function pda_move_nearest_node_to_cam()
+    local nodes = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+    local fp = get_cam_focus_plain()
+    local best_id, best_n, best_d2 = nil, nil, math.huge
+    for nid, n in pairs(nodes) do
+        if n and n.pos and n.node_type ~= "carcass" then
+            local dx, dz = n.pos.x - fp.x, n.pos.z - fp.z
+            local d2 = dx * dx + dz * dz
+            if d2 < best_d2 then best_d2, best_id, best_n = d2, nid, n end
+        end
+    end
+    if best_n then
+        local lvid, gp = snap_to_ground_and_lvid(fp)
+        best_n.pos = gp
+        if lvid then best_n.lvid = lvid end
+        best_n.gather_slots = nil
+        last_export_msg = "Moved node " .. tostring(best_id) .. " to cam"
+    else
+        last_export_msg = "No resource nodes found"
+    end
+    return last_export_msg
+end
+
+function pda_cycle_prefab()
+    local bldgs = (zftl_registry and zftl_registry.get_buildings and zftl_registry.get_buildings()) or {}
+    local bkeys = sorted_keys(bldgs)
+    if #bkeys == 0 then return "none" end
+    sel_bldg_idx = (sel_bldg_idx % #bkeys) + 1
+    load_prefab_from_template(bkeys[sel_bldg_idx])
+    last_export_msg = "Prefab: " .. tostring(prefab_bldg_id)
+    return tostring(prefab_bldg_id)
+end
+
+function pda_get_prefab_name()
+    if not prefab_bldg_id then
+        local bldgs = (zftl_registry and zftl_registry.get_buildings and zftl_registry.get_buildings()) or {}
+        local bkeys = sorted_keys(bldgs)
+        if #bkeys > 0 then load_prefab_from_template(bkeys[1]) end
+    end
+    return tostring(prefab_bldg_id or "hq")
+end
+
+function pda_spawn_prefab_preview()
+    pda_get_prefab_name()
+    spawn_prefab_preview(get_cam_focus_plain())
+    last_export_msg = "Spawned preview: " .. tostring(prefab_bldg_id)
+    return last_export_msg
+end
+
+function pda_export_map()
+    export_current_map_ltx()
+    return last_export_msg
+end
+
+function pda_export_prefab()
+    pda_get_prefab_name()
+    export_prefab_ltx()
+    return last_export_msg
+end
+
 function on_game_start()
     zftl_events.register("zftl_on_mode_exit", clear_prefab_preview)
 end

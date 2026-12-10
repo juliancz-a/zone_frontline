@@ -17,36 +17,45 @@
 			<texture>ui_button_ordinary</texture>
 		</btn_close>
 
-		<!-- 6 RTS Navigation Tabs -->
-		<tab_1 x="14"  y="36" width="118" height="24" stretch="1">
+		<!-- 7 RTS Navigation Tabs (including native 2D SDK tab!) -->
+		<tab_1 x="14"  y="36" width="104" height="24" stretch="1">
 			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Tactical Map</text>
 			<texture>ui_button_ordinary</texture>
 		</tab_1>
-		<tab_2 x="138" y="36" width="118" height="24" stretch="1">
+		<tab_2 x="124" y="36" width="96" height="24" stretch="1">
 			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Forces</text>
 			<texture>ui_button_ordinary</texture>
 		</tab_2>
-		<tab_3 x="262" y="36" width="118" height="24" stretch="1">
+		<tab_3 x="226" y="36" width="96" height="24" stretch="1">
 			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Economy</text>
 			<texture>ui_button_ordinary</texture>
 		</tab_3>
-		<tab_4 x="386" y="36" width="118" height="24" stretch="1">
+		<tab_4 x="328" y="36" width="96" height="24" stretch="1">
 			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Diplomacy</text>
 			<texture>ui_button_ordinary</texture>
 		</tab_4>
-		<tab_5 x="510" y="36" width="118" height="24" stretch="1">
+		<tab_5 x="430" y="36" width="104" height="24" stretch="1">
 			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Comms Log</text>
 			<texture>ui_button_ordinary</texture>
 		</tab_5>
-		<tab_6 x="634" y="36" width="152" height="24" stretch="1">
+		<tab_6 x="540" y="36" width="126" height="24" stretch="1">
 			<text r="255" g="135" b="225" font="letterica16" align="c" vert_align="c">Debug A-Life</text>
 			<texture>ui_button_ordinary</texture>
 		</tab_6>
+		<tab_7 x="672" y="36" width="114" height="24" stretch="1">
+			<text r="120" g="245" b="255" font="letterica16" align="c" vert_align="c">SDK Tools</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_7>
 
 		<!-- Sub-Header / Summary Line -->
-		<sub_header x="16" y="68" width="560" height="20" stretch="1">
+		<sub_header x="16" y="68" width="440" height="20" stretch="1">
 			<text r="190" g="215" b="195" font="letterica16" align="l" vert_align="c"></text>
 		</sub_header>
+
+		<btn_fow x="466" y="66" width="124" height="22" stretch="1">
+			<text r="245" g="210" b="110" font="letterica16" align="c" vert_align="c">FoW: ON</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_fow>
 
 		<btn_omni x="596" y="66" width="190" height="22" stretch="1">
 			<text r="255" g="150" b="230" font="letterica16" align="c" vert_align="c">Omniscient Map: OFF</text>
@@ -62,6 +71,11 @@
 				<texture>map\map_escape</texture>
 			</map_img>
 		</map_frame>
+
+		<!-- 16x16 Fog of War Shroud Cell Template -->
+		<map_fog_cell x="0" y="0" width="25" height="27" stretch="1">
+			<texture r="6" g="8" b="8" a="235">ui_inGame2_white_rect</texture>
+		</map_fog_cell>
 
 		<!-- Pooled Map Blip Template -->
 		<map_blip x="0" y="0" width="6" height="6" stretch="1">

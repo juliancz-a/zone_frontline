@@ -26,7 +26,7 @@ float4 main(v2p_zftl_ring I) : SV_Target
 	float3 Pw = eye_position + mul(P_view, (float3x3)m_V);
 
 	float dy = abs(Pw.y - I.center_w.y);
-	if (dy > 11.0)
+	if (dy > 18.0)
 		discard;
 
 	float2 d = Pw.xz - I.center_w.xz;
@@ -37,7 +37,7 @@ float4 main(v2p_zftl_ring I) : SV_Target
 
 	float ang   = atan2(d.y, d.x);
 	float dash  = smoothstep(-0.15, 0.25, sin(ang * 36.0 - timers.x * 0.35));
-	float vfade = 1.0 - smoothstep(6.0, 11.0, dy);
+	float vfade = 1.0 - smoothstep(10.0, 18.0, dy);
 	float m     = band * (0.45 + 0.55 * dash) * vfade;
 
 	// Hostile Base / Territory Perimeter Ring (very subtle Bandit/Hostile Red)

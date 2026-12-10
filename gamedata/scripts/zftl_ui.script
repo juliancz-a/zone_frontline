@@ -1874,18 +1874,11 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
                 end
             end
 
-            -- Per-unit floating GOAP / Worker telemetry
+            -- Per-unit floating GOAP / Worker telemetry (NEVER call motivation_action_manager on monsters — causes 250MB log spam!)
             if flags.show_telemetry and #lbl_positions < MAX_DBG_LABELS then
-                local npc = level and level.object_by_id and level.object_by_id(u.id) or nil
-                local goap_tag = "?"
-                if npc and npc.motivation_action_manager then
-                    local ok_m, mgr = pcall(function() return npc:motivation_action_manager() end)
-                    if ok_m and mgr and mgr.current_action_id then
-                        local ok_a, aid = pcall(function() return mgr:current_action_id() end)
-                        if ok_a and aid then
-                            goap_tag = (aid == (zftl_ai_scheme and zftl_ai_scheme.actid or 198401)) and "ZFTL" or tostring(aid)
-                        end
-                    end
+                local goap_tag = u.is_mutant and "MON" or "STK"
+                if (not u.is_mutant) and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
+                    goap_tag = ord and "ZFTL" or "IDLE"
                 end
                 local omode = (ord and ord.mode) or "idle"
                 local wtag  = wtask and ("|" .. tostring(wtask.state or "")) or ""
