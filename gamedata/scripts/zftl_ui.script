@@ -61,13 +61,25 @@ local scratch_positions = {}
 local cur_selected_count = 0
 local cur_armed_cmd      = nil
 
--- Floating damage popup pool (world-space entries)
-local dmg_entries = {}
+-- Floating damage popup pool (world-space entries) & pre-hit HP snapshot
+local dmg_entries  = {}
 local dmg_next_idx = 1
+local pre_hit_hp   = {} -- { [obj_id] = normalized 0..1 health before hit }
 
 -- ---------------------------------------------------------------------------
--- Damage Popup Spawner (Hooked to npc_on_hit_callback & monster_on_hit_callback)
+-- True 0-100 HP Damage Popup Spawner
+-- Snapshots obj.health in *_on_before_hit and computes actual HP lost in
+-- *_on_hit_callback so raw physics impulse (e.g. boar 100.0+) never shows 10,000.
 -- ---------------------------------------------------------------------------
+local function on_entity_before_hit(obj)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        return
+    end
+    if obj then
+        pre_hit_hp[obj:id()] = obj.health or 1.0
+    end
+end
+
 local function on_entity_hit(obj, amount, local_dir, who, bone_index)
     if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
         return
@@ -75,10 +87,32 @@ local function on_entity_hit(obj, amount, local_dir, who, bone_index)
     if not zftl_config.get_bool("zftl_combat", "show_damage_numbers", true) then
         return
     end
-    if not (obj and amount and amount > 0.01) then return end
+    if not obj then return end
     if bone_index == "from_death_callback" then return end
 
-    local val = math_max(1, math_floor(amount * 100.0 + 0.5))
+    local id = obj:id()
+    local cur_hp = math_max(0.0, obj.health or 0.0)
+    local prev_hp = pre_hit_hp[id]
+    pre_hit_hp[id] = cur_hp
+
+    local hp_lost = 0.0
+    if prev_hp ~= nil then
+        hp_lost = math_max(0.0, prev_hp - cur_hp)
+    elseif amount and amount > 0 then
+        -- Fallback if before_hit did not fire: clamp normalized value safely
+        hp_lost = math_min(1.0, amount)
+    end
+
+    local val = math_floor(hp_lost * 100.0 + 0.5)
+    if val < 1 then
+        if amount and amount > 0.05 then
+            val = 1
+        else
+            return
+        end
+    end
+    val = math_min(100, val)
+
     local p = obj:position()
     local jx = (math_random() - 0.5) * 0.6
     local jz = (math_random() - 0.5) * 0.6
@@ -711,6 +745,7 @@ function open()
     if GUI and not GUI:IsShown() then
         opened_tg = time_global()
         dmg_entries = {}
+        pre_hit_hp  = {}
         if GUI.wheel_catcher then
             GUI.wheel_catcher:SetScrollPos(WHEEL_MID)
         end
@@ -725,6 +760,7 @@ end
 function close()
     if GUI and GUI:IsShown() then
         dmg_entries = {}
+        pre_hit_hp  = {}
         GUI:HideAllMarkers()
         GUI:HideAllDamagePopups()
         GUI:HideMarquee()
@@ -765,6 +801,8 @@ function set_armed_command(cmd)
 end
 
 function on_game_start()
+    RegisterScriptCallback("npc_on_before_hit", on_entity_before_hit)
+    RegisterScriptCallback("monster_on_before_hit", on_entity_before_hit)
     RegisterScriptCallback("npc_on_hit_callback", on_entity_hit)
     RegisterScriptCallback("monster_on_hit_callback", on_entity_hit)
 end

@@ -4,15 +4,19 @@
     Registers non-destructively via Anomaly's built-in LoadScheme() contract
     (zero edits to vanilla modules.script).
 
-    Responsiveness optimizations:
-      - `set_npc_order()` immediately clears blocking idle/campfire animations
-        (`npc:clear_animations()`) and applies `state_mgr.set_state(..., { fast_set = true })`
-        plus `send_to_nearest_accessible_vertex` on the exact frame the order is clicked,
-        eliminating X-Ray's 2-4 second idle-blend exit delay.
-      - `attack_target` immediately calls `npc:make_object_visible_somewhen(target)` so
-        stalkers acquire clicked enemies/mutants instantly.
+    AoE2-Style Combat & Movement Responsiveness:
+      - `move`: Instant `clear_animations()` + `fast_set = true` locomotion,
+        strictly overriding combat/danger/alife until arrival, then holding.
+      - `attack_target`: Immediately acquires target (`make_object_visible_somewhen`)
+        and forces `on_enemy_eval` override (bypassing vanilla safe-zone / smart
+        combat_ignore rules). If already in range & LOS, opens fire IMMEDIATELY
+        instead of running onto the enemy; if out of range/LOS, closes in with
+        weapon raised (`assault`) until in range and hands off to combat AI.
+      - `attack_move` / `hold`: Actively scans nearby hostiles on fast tick (55m)
+        and feeds target awareness so units immediately turn and engage flanking
+        mutants/bandits instead of standing idle or marching past threats.
       - Non-destructive `npc_shot_dispersion` callback tightens RTS aim accuracy
-        (especially against agile mutants like blind dogs), configurable in MCM.
+        (tunable in MCM).
 --]]
 
 local level        = level
@@ -20,6 +24,8 @@ local time_global  = time_global
 local state_mgr    = state_mgr
 local utils_obj    = utils_obj
 local IsMonster    = IsMonster
+local IsStalker    = IsStalker
+local pairs        = pairs
 
 evaid = 198401
 actid = 198401
@@ -27,51 +33,121 @@ actid = 198401
 -- Active orders keyed by numeric npc_id (never stores userdata)
 local npc_orders = {}
 
-local ARRIVAL_DIST_SQR   = 2.25 * 2.25
-local ATTACK_ENGAGE_D2   = 28.0 * 28.0
-local REPATH_INTERVAL_MS = 350
+local ARRIVAL_DIST_SQR     = 2.25 * 2.25
+local COMBAT_RANGE_SQR     = 44.0 * 44.0   -- Max range to stop advancing and shoot target
+local CLOSE_ENGAGE_SQR     = 14.0 * 14.0   -- Close range: always yield to combat even if sight flickers
+local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for attack_move / hold
+local EVAL_FORCE_RANGE_SQR = 75.0 * 75.0   -- Distance within which RTS units bypass vanilla safe-zone ignore
+local REPATH_INTERVAL_MS   = 350
 
 local FAST_SET_EXTRA = { fast_set = true }
 
 -- ---------------------------------------------------------------------------
--- Instant Animation Break & Locomotion Kick
+-- Combat & Target Awareness Helpers
 -- ---------------------------------------------------------------------------
+local function find_nearest_hostile(npc, max_dist_sqr)
+    if not (npc and zftl_units and zftl_units.get_tracked_units) then return nil, nil end
+    local units = zftl_units.get_tracked_units()
+    local npos = npc:position()
+    local best_obj = nil
+    local best_d2 = max_dist_sqr or SCAN_RADIUS_SQR
+
+    for i = 1, #units do
+        local u = units[i]
+        if u.is_hostile then
+            local obj = level.object_by_id(u.id)
+            if obj and obj:alive() then
+                local d2 = npos:distance_to_sqr(obj:position())
+                if d2 < best_d2 then
+                    best_d2 = d2
+                    best_obj = obj
+                end
+            end
+        end
+    end
+    return best_obj, best_d2
+end
+
+local function is_ready_to_shoot_target(npc, target)
+    if not (npc and target and target:alive()) then return false end
+    local d2 = npc:position():distance_to_sqr(target:position())
+    if d2 <= CLOSE_ENGAGE_SQR then
+        return true
+    end
+    if d2 <= COMBAT_RANGE_SQR and npc:see(target) then
+        return true
+    end
+    return false
+end
+
+local function spot_enemy(npc, target)
+    if not (npc and target and target:alive()) then return end
+    pcall(function()
+        npc:make_object_visible_somewhen(target)
+    end)
+end
+
 local function pick_move_state(mode, dist_sqr)
     if mode == "move" then
         return (dist_sqr > 9.0) and "sprint" or "assault"
     elseif mode == "attack_move" or mode == "attack_target" then
-        return (dist_sqr > 36.0) and "rush" or "assault"
+        return (dist_sqr > 49.0) and "rush" or "assault"
     elseif mode == "hold" then
         return "patrol"
     end
     return "rush"
 end
 
+-- ---------------------------------------------------------------------------
+-- Instant Animation Break & Smart Order Kick
+-- ---------------------------------------------------------------------------
 local function kick_npc_immediately(npc, ord)
     if not (npc and npc:alive() and ord) then return end
     if IsWounded(npc) then return end
 
-    -- Break out of campfire / sitting / leaning / animpoint loops immediately!
+    -- Always break campfire / sitting / idle animations immediately
     pcall(function()
         npc:clear_animations()
     end)
 
+    -- ATTACK TARGET: if already in range & LOS, snap aim & shoot IMMEDIATELY!
     if ord.mode == "attack_target" and ord.target_id then
         local target = level.object_by_id(ord.target_id)
         if target and target:alive() then
-            pcall(function()
-                npc:make_object_visible_somewhen(target)
-            end)
+            spot_enemy(npc, target)
             ord.target_lvid = target:level_vertex_id()
             ord.target_pos  = vector():set(target:position())
+
+            if is_ready_to_shoot_target(npc, target) then
+                -- Do NOT force locomotion; face target and yield straight to combat AI!
+                state_mgr.set_state(npc, "threat_na", nil, nil, { look_object = target }, FAST_SET_EXTRA)
+                ord.needs_kick = false
+                return
+            end
+        end
+    end
+
+    -- ATTACK-MOVE: if an enemy is already right here, engage immediately instead of running!
+    if ord.mode == "attack_move" then
+        local be = npc:best_enemy()
+        if not (be and be:alive()) then
+            be = find_nearest_hostile(npc, COMBAT_RANGE_SQR)
+            if be then spot_enemy(npc, be) end
+        end
+        if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+            state_mgr.set_state(npc, "threat_na", nil, nil, { look_object = be }, FAST_SET_EXTRA)
+            ord.needs_kick = false
+            return
         end
     end
 
     if ord.mode == "hold" then
         state_mgr.set_state(npc, "guard", nil, nil, nil, FAST_SET_EXTRA)
+        ord.needs_kick = false
         return
     end
 
+    -- Start locomotion immediately on the click frame
     local dest_lvid = ord.target_lvid
     if dest_lvid and dest_lvid < 4294967295 then
         npc:set_desired_position()
@@ -88,13 +164,12 @@ local function kick_npc_immediately(npc, ord)
 end
 
 -- ---------------------------------------------------------------------------
--- Public Order State API (Used by zftl_orders.script)
+-- Public Order State API (Used by zftl_orders.script & zftl_core.script)
 -- ---------------------------------------------------------------------------
 function set_npc_order(npc_id, order)
     if not npc_id then return end
     npc_orders[npc_id] = order
 
-    -- Kick movement IMMEDIATELY on click frame (do not wait for next GOAP cycle!)
     if order then
         order.needs_kick = true
         local npc = level.object_by_id(npc_id)
@@ -114,6 +189,30 @@ end
 
 function clear_all_orders()
     npc_orders = {}
+end
+
+-- Periodic awareness tick (10 Hz from zftl_core): ensures RTS units actively
+-- notice flanking dogs/bandits and stay locked onto clicked attack targets.
+function on_fast_tick()
+    for id, ord in pairs(npc_orders) do
+        local npc = level.object_by_id(id)
+        if not (npc and npc:alive()) then
+            npc_orders[id] = nil
+        elseif ord.mode == "attack_target" and ord.target_id then
+            local target = level.object_by_id(ord.target_id)
+            if target and target:alive() then
+                spot_enemy(npc, target)
+            end
+        elseif ord.mode == "attack_move" or ord.mode == "hold" then
+            local be = npc:best_enemy()
+            if not (be and be:alive()) then
+                local hostile = find_nearest_hostile(npc, SCAN_RADIUS_SQR)
+                if hostile then
+                    spot_enemy(npc, hostile)
+                end
+            end
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -139,12 +238,12 @@ function eva_zftl_order:evaluate()
 
     local mode = ord.mode
 
-    -- Strict Move: overrides combat/danger/alife/campfire until arrived
+    -- Strict Move: overrides combat/danger/alife until arrived
     if mode == "move" then
         return true
     end
 
-    -- Attack-Move: yield to native tactical combat AI whenever an enemy is engaged
+    -- Attack-Move: yield immediately to native combat whenever an enemy is engaged
     if mode == "attack_move" then
         local be = npc:best_enemy()
         if be and be:alive() then
@@ -153,7 +252,8 @@ function eva_zftl_order:evaluate()
         return true
     end
 
-    -- Attack-Target: pursue target until native combat locks on or target dies
+    -- Attack-Target: yield immediately to combat AI once in range & LOS (or combat locked),
+    -- otherwise return true to close distance with weapon raised!
     if mode == "attack_target" then
         local target = ord.target_id and level.object_by_id(ord.target_id) or nil
         if not (target and target:alive()) then
@@ -164,17 +264,18 @@ function eva_zftl_order:evaluate()
             return false
         end
 
-        local be = npc:best_enemy()
-        if be and be:alive() then
+        if is_ready_to_shoot_target(npc, target) then
             return false
         end
-        if npc:position():distance_to_sqr(target:position()) <= ATTACK_ENGAGE_D2 and npc:see(target) then
+
+        local be = npc:best_enemy()
+        if be and be:alive() and is_ready_to_shoot_target(npc, be) then
             return false
         end
         return true
     end
 
-    -- Hold Position: yield to native combat if enemies are present, else stay put
+    -- Hold Position: yield to combat whenever enemies exist, else guard assigned spot
     if mode == "hold" then
         local be = npc:best_enemy()
         if be and be:alive() then
@@ -227,14 +328,20 @@ function act_zftl_order:execute()
         return
     end
 
-    -- Dynamic target tracking for attack_target
+    -- Dynamic target pursuit for attack_target (advance with weapon raised toward target)
+    local look_target = nil
     if ord.mode == "attack_target" and ord.target_id then
         local target = level.object_by_id(ord.target_id)
         if target and target:alive() then
+            look_target = target
+            if is_ready_to_shoot_target(npc, target) then
+                spot_enemy(npc, target)
+                return
+            end
             ord.target_lvid = target:level_vertex_id()
             ord.target_pos  = target:position()
             if tg >= (self.next_repath_tg or 0) then
-                pcall(function() npc:make_object_visible_somewhen(target) end)
+                spot_enemy(npc, target)
             end
         end
     end
@@ -269,7 +376,12 @@ function act_zftl_order:execute()
         npc:set_path_type(game_object.level_path)
     end
 
-    state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr))
+    local move_st = pick_move_state(ord.mode, dist_sqr)
+    if look_target then
+        state_mgr.set_state(npc, move_st, nil, nil, { look_object = look_target })
+    else
+        state_mgr.set_state(npc, move_st)
+    end
 
     if tg >= (self.next_repath_tg or 0) then
         self.next_repath_tg = tg + REPATH_INTERVAL_MS
@@ -286,8 +398,51 @@ function act_zftl_order:finalize()
 end
 
 -- ---------------------------------------------------------------------------
--- Non-Destructive RTS Combat Aim Tuning (npc_shot_dispersion callback)
+-- Combat Ignore Bypass (`on_enemy_eval`) & Aim Tuning (`npc_shot_dispersion`)
 -- ---------------------------------------------------------------------------
+local function on_enemy_eval(obj, enemy, flags)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        return
+    end
+    if not (obj and enemy) then return end
+
+    -- Never interfere with Invisible Commander Anchor (zftl_anchor ignores AC_ID)
+    local ene_id = enemy:id()
+    if ene_id == AC_ID or obj:id() == AC_ID then
+        return
+    end
+
+    local id = obj:id()
+    local ord = npc_orders[id]
+
+    -- Strict Move order: do not force enemy eval override (keep sprinting)
+    if ord and ord.mode == "move" then
+        return
+    end
+
+    -- Explicit Attack-Target order: ALWAYS treat clicked target as valid enemy,
+    -- bypassing Rookie Village safe_zone_npcs and smart-terrain combat_ignore!
+    if ord and ord.mode == "attack_target" and ord.target_id == ene_id then
+        flags.override = true
+        flags.result   = true
+        return
+    end
+
+    -- Friendly RTS unit vs nearby hostile (or hostile vs nearby friendly in RTS):
+    -- bypass vanilla base safe-zone ignore so RTS skirmishes fight immediately!
+    if zftl_units and obj:position():distance_to_sqr(enemy:position()) <= EVAL_FORCE_RANGE_SQR then
+        if zftl_units.is_commandable_npc(obj) and zftl_units.is_hostile_entity(enemy) then
+            flags.override = true
+            flags.result   = true
+            return
+        elseif IsStalker(obj) and zftl_units.is_hostile_entity(obj) and zftl_units.is_commandable_npc(enemy) then
+            flags.override = true
+            flags.result   = true
+            return
+        end
+    end
+end
+
 local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
     if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
         return
@@ -391,6 +546,7 @@ function on_game_start()
     register_scheme()
     RegisterScriptCallback("npc_on_death_callback", on_npc_death)
     RegisterScriptCallback("npc_on_net_destroy", on_npc_destroy)
+    RegisterScriptCallback("on_enemy_eval", on_enemy_eval)
     RegisterScriptCallback("npc_shot_dispersion", on_npc_shot_dispersion)
-    zftl_events.debug_log("ai_scheme", "Registered generic stalker GOAP scheme 'zftl_order' + RTS aim tuning.")
+    zftl_events.debug_log("ai_scheme", "Registered generic stalker GOAP scheme 'zftl_order' + RTS combat AI.")
 end

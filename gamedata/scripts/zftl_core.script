@@ -129,10 +129,11 @@ function update_frame(dt_override)
     if zftl_camera and zftl_camera.on_frame then zftl_camera.on_frame(dt) end
     if zftl_ui     and zftl_ui.on_frame     then zftl_ui.on_frame(dt)     end
 
-    -- Fast tick (100ms): hover raycast, anchor tracking, tracked units, selection prune
+    -- Fast tick (100ms): hover raycast, anchor tracking, tracked units, AI awareness, selection prune
     if tg >= next_fast_tg then
         next_fast_tg = tg + fast_ms
         if zftl_units     and zftl_units.refresh_tracked_units then zftl_units.refresh_tracked_units() end
+        if zftl_ai_scheme and zftl_ai_scheme.on_fast_tick      then zftl_ai_scheme.on_fast_tick()      end
         if zftl_selection and zftl_selection.prune_dead        then zftl_selection.prune_dead()        end
         if zftl_input     and zftl_input.on_fast_tick          then zftl_input.on_fast_tick()          end
         if zftl_anchor    and zftl_anchor.on_fast_tick         then zftl_anchor.on_fast_tick()         end

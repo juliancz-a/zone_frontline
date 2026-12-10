@@ -100,25 +100,39 @@ function find_unit_near_cursor(ui_x, ui_y, want_friendly)
     if #units == 0 then return nil end
 
     local positions = {}
+    local body_positions = {}
     local candidates = {}
     for i = 1, #units do
         local u = units[i]
         if (want_friendly and u.is_friendly) or ((not want_friendly) and u.is_hostile) then
-            candidates[#candidates + 1] = u
-            positions[#positions + 1]   = u.pos
+            local idx = #candidates + 1
+            candidates[idx]     = u
+            positions[idx]      = u.pos
+            body_positions[idx] = u.ground_pos
         end
     end
     if #positions == 0 then return nil end
 
-    local projected = zftl_raycast.world_to_ui_many(positions, false)
+    local proj_head = zftl_raycast.world_to_ui_many(positions, false)
+    local proj_body = zftl_raycast.world_to_ui_many(body_positions, false)
     local best_id = nil
-    local best_d2 = PICK_RADIUS_UI_SQR
+    local best_d2 = want_friendly and PICK_RADIUS_UI_SQR or (30.0 * 30.0)
 
-    for i = 1, #projected do
-        local p = projected[i]
-        if p and p.z > 0 then
-            local dx = p.x - ui_x
-            local dy = p.y - ui_y
+    for i = 1, #candidates do
+        local p1 = proj_head[i]
+        if p1 and p1.z > 0 then
+            local dx = p1.x - ui_x
+            local dy = p1.y - ui_y
+            local d2 = dx * dx + dy * dy
+            if d2 < best_d2 then
+                best_d2 = d2
+                best_id = candidates[i].id
+            end
+        end
+        local p2 = proj_body[i]
+        if p2 and p2.z > 0 then
+            local dx = p2.x - ui_x
+            local dy = p2.y - ui_y
             local d2 = dx * dx + dy * dy
             if d2 < best_d2 then
                 best_d2 = d2
