@@ -7,11 +7,11 @@
     `ImGui.Begin` / `ImGui.End` wrapped in `pcall`.
 --]]
 
-local pairs         = pairs
-local tostring      = tostring
-local string_format = string.format
+local pairs                = pairs
+local tostring             = tostring
+local string_format        = string.format
 
-local INVALID_LVID = 4294967295
+local INVALID_LVID         = 4294967295
 
 local widget_registered    = false
 local show_detached_window = false
@@ -167,7 +167,8 @@ function export_socket_zone_snippet()
     end
 
     if not exported_any then
-        zftl_events.log("debug_ui", "Export skipped: no valid camera focus or hovered cursor position on '%s'.", tostring(lvl))
+        zftl_events.log("debug_ui", "Export skipped: no valid camera focus or hovered cursor position on '%s'.",
+            tostring(lvl))
     end
 end
 
@@ -175,21 +176,23 @@ end
 -- ImGui Widget Body
 -- ---------------------------------------------------------------------------
 local function render_panel_body()
-    local state_str = (zftl_core and zftl_core.get_state and zftl_core.get_state()) or "UNKNOWN"
-    local mode_str  = (zftl_core and zftl_core.get_mode and zftl_core.get_mode()) or "none"
-    local lvl_str   = (level.present() and level.name()) or "none"
-    local match_str = get_match_status_text()
+    local state_str  = (zftl_core and zftl_core.get_state and zftl_core.get_state()) or "UNKNOWN"
+    local mode_str   = (zftl_core and zftl_core.get_mode and zftl_core.get_mode()) or "none"
+    local lvl_str    = (level.present() and level.name()) or "none"
+    local match_str  = get_match_status_text()
 
-    local tracked = (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
-    local handles = (zftl_units and zftl_units.get_all_handles and zftl_units.get_all_handles()) or {}
+    local tracked    = (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
+    local handles    = (zftl_units and zftl_units.get_all_handles and zftl_units.get_all_handles()) or {}
     local handle_cnt = count_table_entries(handles)
 
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local q_len = (zftl_units and zftl_units.get_production_queue and #zftl_units.get_production_queue(p_fac)) or 0
+    local p_fac      = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local q_len      = (zftl_units and zftl_units.get_production_queue and #zftl_units.get_production_queue(p_fac)) or 0
 
-    ImGui.Text(string_format("State: %s | Mode: %s | Level: %s", tostring(state_str), tostring(mode_str), tostring(lvl_str)))
+    ImGui.Text(string_format("State: %s | Mode: %s | Level: %s", tostring(state_str), tostring(mode_str),
+        tostring(lvl_str)))
     ImGui.Text(string_format("Active Match: %s", match_str))
-    ImGui.Text(string_format("Tracked Units: %d | Handles: %d | Prod Queue (%s): %d", #tracked, handle_cnt, tostring(p_fac), q_len))
+    ImGui.Text(string_format("Tracked Units: %d | Handles: %d | Prod Queue (%s): %d", #tracked, handle_cnt,
+        tostring(p_fac), q_len))
     ImGui.Text(string_format("Territories: %s", get_territory_summary()))
 
     local econ_lines = get_economy_lines()
@@ -317,10 +320,30 @@ function is_window_visible()
     return show_detached_window
 end
 
+local imgui_render_hooked = false
+
+local function attach_imgui_render_hook()
+    if imgui_render_hooked then return end
+    if type(callbacks_gameobject) == "table" then
+        if type(callbacks_gameobject.on_imgui_render) == "function" then
+            local orig_render = callbacks_gameobject.on_imgui_render
+            callbacks_gameobject.on_imgui_render = function(...)
+                local ret = orig_render(...)
+                on_imgui_render()
+                return ret
+            end
+            imgui_render_hooked = true
+        elseif callbacks_gameobject.on_imgui_render == nil then
+            callbacks_gameobject.on_imgui_render = on_imgui_render
+            imgui_render_hooked = true
+        end
+    end
+end
+
 function on_game_start()
     if not is_debug_allowed() then
         return
     end
     register_imgui_widget()
-    RegisterScriptCallback("on_imgui_render", on_imgui_render)
+    attach_imgui_render_hook()
 end

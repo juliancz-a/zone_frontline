@@ -6,31 +6,31 @@
     handles MMB orbit drag, and dispatches world clicks via `zftl_on_world_click`.
 --]]
 
-local math_abs = math.abs
-local math_min = math.min
-local math_max = math.max
+local math_abs          = math.abs
+local math_min          = math.min
+local math_max          = math.max
 
-local keys = {}
+local keys              = {}
 
 -- Pointer / Drag state (in 1024x768 UI coordinates)
-local lmb_down         = false
-local lmb_dragging     = false
+local lmb_down          = false
+local lmb_dragging      = false
 local lmb_last_event_tg = 0
-local drag_start_x     = 0
-local drag_start_y     = 0
-local drag_cur_x       = 0
-local drag_cur_y       = 0
+local drag_start_x      = 0
+local drag_start_y      = 0
+local drag_cur_x        = 0
+local drag_cur_y        = 0
 
-local mmb_down         = false
-local mmb_last_x       = 0
+local mmb_down          = false
+local mmb_last_x        = 0
 
-local hovered_hit      = nil
-local ping_world_pos   = nil
-local ping_color_mode  = "move" -- "move" | "attack"
-local ping_timer       = 0
+local hovered_hit       = nil
+local ping_world_pos    = nil
+local ping_color_mode   = "move" -- "move" | "attack"
+local ping_timer        = 0
 
--- Armed command targeting mode (nil | "move" | "attack_move" | "patrol")
-local armed_command    = nil
+-- Armed command targeting mode (nil | "move" | "attack_move")
+local armed_command     = nil
 
 -- ---------------------------------------------------------------------------
 -- Helpers
@@ -112,11 +112,13 @@ function on_key_event(dik, is_pressed, is_over_hud)
         if is_pressed then
             if not is_over_hud then
                 -- If free-placement building preview is active, confirm placement on LMB press
-                local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+                local pstate = zftl_building and zftl_building.get_placement_state and
+                    zftl_building.get_placement_state()
                 if pstate and pstate.active then
                     local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
                     if hit and hit.hit and zftl_building.confirm_free_placement then
-                        local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+                        local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or
+                            "stalker"
                         local wpos = hit.snapped_pos or hit.pos
                         local ok = zftl_building.confirm_free_placement(p_fac, wpos)
                         if ok then
@@ -150,9 +152,9 @@ function on_key_event(dik, is_pressed, is_over_hud)
         else
             if lmb_down then
                 local was_dragging = lmb_dragging
-                lmb_down     = false
-                lmb_dragging = false
-                local mods = get_modifiers()
+                lmb_down           = false
+                lmb_dragging       = false
+                local mods         = get_modifiers()
                 if was_dragging then
                     local rect = {
                         x1 = math_min(drag_start_x, cx),
@@ -239,15 +241,6 @@ function on_key_event(dik, is_pressed, is_over_hud)
         elseif dik == DIK_keys.DIK_Z then
             -- Z arms Attack-Move (keeps A free for WASD panning!)
             set_armed_command(armed_command == "attack_move" and nil or "attack_move")
-        elseif dik == DIK_keys.DIK_P then
-            -- P arms Patrol (click destination to patrol A <-> B)
-            set_armed_command(armed_command == "patrol" and nil or "patrol")
-        elseif dik == DIK_keys.DIK_R then
-            -- R issues immediate Retreat to nearest safe HQ / owned zone
-            set_armed_command(nil)
-            if zftl_orders and zftl_orders.issue_retreat_selected then
-                zftl_orders.issue_retreat_selected()
-            end
         elseif dik >= DIK_keys.DIK_1 and dik <= DIK_keys.DIK_9 then
             local slot = (dik - DIK_keys.DIK_1) + 1
             if zftl_selection then
@@ -273,16 +266,16 @@ end
 function get_camera_axes()
     local fwd, right, orbit, zoom = 0, 0, 0, 0
 
-    if keys[DIK_keys.DIK_W] or keys[DIK_keys.DIK_UP]    then fwd   = fwd + 1 end
-    if keys[DIK_keys.DIK_S] or keys[DIK_keys.DIK_DOWN]  then fwd   = fwd - 1 end
+    if keys[DIK_keys.DIK_W] or keys[DIK_keys.DIK_UP] then fwd = fwd + 1 end
+    if keys[DIK_keys.DIK_S] or keys[DIK_keys.DIK_DOWN] then fwd = fwd - 1 end
     if keys[DIK_keys.DIK_D] or keys[DIK_keys.DIK_RIGHT] then right = right + 1 end
-    if keys[DIK_keys.DIK_A] or keys[DIK_keys.DIK_LEFT]  then right = right - 1 end
+    if keys[DIK_keys.DIK_A] or keys[DIK_keys.DIK_LEFT] then right = right - 1 end
 
     if keys[DIK_keys.DIK_Q] then orbit = orbit - 1 end
     if keys[DIK_keys.DIK_E] then orbit = orbit + 1 end
 
-    if keys[DIK_keys.DIK_EQUALS] or keys[DIK_keys.DIK_ADD]      or keys[DIK_keys.DIK_PRIOR] then zoom = zoom + 1 end
-    if keys[DIK_keys.DIK_MINUS]  or keys[DIK_keys.DIK_SUBTRACT] or keys[DIK_keys.DIK_NEXT]  then zoom = zoom - 1 end
+    if keys[DIK_keys.DIK_EQUALS] or keys[DIK_keys.DIK_ADD] or keys[DIK_keys.DIK_PRIOR] then zoom = zoom + 1 end
+    if keys[DIK_keys.DIK_MINUS] or keys[DIK_keys.DIK_SUBTRACT] or keys[DIK_keys.DIK_NEXT] then zoom = zoom - 1 end
 
     local is_fast = (keys[DIK_keys.DIK_LSHIFT] == true) or (keys[DIK_keys.DIK_RSHIFT] == true)
     return fwd, right, orbit, zoom, is_fast
@@ -348,9 +341,9 @@ end
 function get_marquee_rect()
     if not lmb_dragging then return nil end
     return math_min(drag_start_x, drag_cur_x),
-           math_min(drag_start_y, drag_cur_y),
-           math_max(drag_start_x, drag_cur_x),
-           math_max(drag_start_y, drag_cur_y)
+        math_min(drag_start_y, drag_cur_y),
+        math_max(drag_start_x, drag_cur_x),
+        math_max(drag_start_y, drag_cur_y)
 end
 
 function get_ping_pos()
@@ -359,4 +352,3 @@ function get_ping_pos()
     end
     return nil, 0, "move"
 end
-

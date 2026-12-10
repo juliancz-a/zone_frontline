@@ -11,47 +11,47 @@
         minefields, proximity siege & destruction, and save/load serialization.
 --]]
 
-local pairs        = pairs
-local ipairs       = ipairs
-local type         = type
-local tonumber     = tonumber
-local tostring     = tostring
-local pcall        = pcall
-local math_floor   = math.floor
-local math_max     = math.max
-local math_min     = math.min
-local math_abs     = math.abs
-local math_cos     = math.cos
-local math_rad     = math.rad
-local math_huge    = math.huge
-local level        = level
-local alife        = alife
-local alife_object = alife_object
-local vector       = vector
-local ray_pick     = ray_pick
-local rq_target    = rq_target
-local time_global  = time_global
-local hit          = hit
-local IsStalker    = IsStalker
-local IsMonster    = IsMonster
-local character_community = character_community
+local pairs                        = pairs
+local ipairs                       = ipairs
+local type                         = type
+local tonumber                     = tonumber
+local tostring                     = tostring
+local pcall                        = pcall
+local math_floor                   = math.floor
+local math_max                     = math.max
+local math_min                     = math.min
+local math_abs                     = math.abs
+local math_cos                     = math.cos
+local math_rad                     = math.rad
+local math_huge                    = math.huge
+local level                        = level
+local alife                        = alife
+local alife_object                 = alife_object
+local vector                       = vector
+local ray_pick                     = ray_pick
+local rq_target                    = rq_target
+local time_global                  = time_global
+local hit                          = hit
+local IsStalker                    = IsStalker
+local IsMonster                    = IsMonster
+local character_community          = character_community
 
-local INVALID_LVID = 4294967295
-local CLEARANCE_MIN_M = 3.0
+local INVALID_LVID                 = 4294967295
+local CLEARANCE_MIN_M              = 3.0
 local FRIENDLY_BLDG_BUILD_RADIUS_M = 45.0
-local AUTO_PROGRESS_PCT_PER_SEC = 8.0
-local SIEGE_RANGE_M = 10.0
-local DEFENDER_GUARD_RANGE_M = 12.0
+local AUTO_PROGRESS_PCT_PER_SEC    = 8.0
+local SIEGE_RANGE_M                = 10.0
+local DEFENDER_GUARD_RANGE_M       = 12.0
 
 -- Serializable runtime state (numeric IDs & plain primitives ONLY)
-local current_level    = nil
-local next_uid_seq     = 1
-local sockets_by_id    = {} -- { [socket_id] = SocketRecord }
-local buildings_by_uid = {} -- { [uid] = BuildingHandle }
-local prop_to_uid      = {} -- { [prop_id] = uid }
+local current_level                = nil
+local next_uid_seq                 = 1
+local sockets_by_id                = {} -- { [socket_id] = SocketRecord }
+local buildings_by_uid             = {} -- { [uid] = BuildingHandle }
+local prop_to_uid                  = {} -- { [prop_id] = uid }
 
 -- Transient Tier-B placement preview state (never persisted)
-local placement_state = {
+local placement_state              = {
     active    = false,
     bldg_type = nil,
     valid     = false,
@@ -103,7 +103,7 @@ local function get_player_faction()
     end
     if db and db.actor and character_community then
         local comm = character_community(db.actor) or "actor_stalker"
-        return comm:gsub("^actor_", "")
+        return (comm:gsub("^actor_", ""))
     end
     return "stalker"
 end
@@ -412,18 +412,18 @@ function init_level(level_name)
 
     local count = 0
     for sid, sock in pairs(map_cfg.sockets) do
-        local zone = map_cfg.zones and sock.zone_id and map_cfg.zones[sock.zone_id] or nil
-        local zcenter = resolve_zone_live_center(zone) or { x = 0, y = 0, z = 0 }
-        local offset = to_plain_pos(sock.offset) or { x = 0, y = 0, z = 0 }
-        local raw_pos = zone and {
+        local zone                             = map_cfg.zones and sock.zone_id and map_cfg.zones[sock.zone_id] or nil
+        local zcenter                          = resolve_zone_live_center(zone) or { x = 0, y = 0, z = 0 }
+        local offset                           = to_plain_pos(sock.offset) or { x = 0, y = 0, z = 0 }
+        local raw_pos                          = zone and {
             x = zcenter.x + offset.x,
             y = zcenter.y + offset.y,
             z = zcenter.z + offset.z,
         } or to_plain_pos(sock.pos) or { x = 0, y = 0, z = 0 }
 
         local rally_lvid, final_pos, rally_pos = resolve_lvid_and_ground(raw_pos)
-        local allowed_types = {}
-        local allowed_map   = {}
+        local allowed_types                    = {}
+        local allowed_map                      = {}
         if type(sock.allowed_types) == "table" then
             for i = 1, #sock.allowed_types do
                 local t = sock.allowed_types[i]
@@ -785,12 +785,12 @@ function update_placement_preview(world_pos, faction_id)
     if not placement_state.active then
         return placement_state
     end
-    local fac = faction_id or get_player_faction()
+    local fac                   = faction_id or get_player_faction()
     local ok, reason, pos, lvid = validate_free_placement(fac, placement_state.bldg_type, world_pos)
-    placement_state.valid  = ok == true
-    placement_state.reason = reason
-    placement_state.pos    = pos
-    placement_state.lvid   = lvid
+    placement_state.valid       = ok == true
+    placement_state.reason      = reason
+    placement_state.pos         = pos
+    placement_state.lvid        = lvid
     return placement_state
 end
 
@@ -990,8 +990,8 @@ local function tick_turret(b, tpl, entities, dt, tg)
     if range <= 0 or dps <= 0 or not b.pos then return end
 
     local range_sqr = range * range
-    local best_obj = nil
-    local best_d2  = range_sqr
+    local best_obj  = nil
+    local best_d2   = range_sqr
 
     for i = 1, #entities do
         local ent = entities[i]
@@ -1105,7 +1105,8 @@ function on_medium_tick(dt)
 
             local destroyed = false
             if b.completed then
-                local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+                local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or
+                nil
                 if tpl then
                     if (tonumber(tpl.mine_damage) or 0) > 0 then
                         destroyed = tick_minefield(b, tpl, entities)

@@ -10,17 +10,17 @@
     when a map lacks an authored `zftl_map_<level>.ltx`.
 --]]
 
-local pairs         = pairs
-local ipairs        = ipairs
-local tonumber      = tonumber
-local tostring      = tostring
-local type          = type
-local math_min      = math.min
-local math_max      = math.max
-local string_gmatch = string.gmatch
-local string_gsub   = string.gsub
-local string_match  = string.match
-local string_sub    = string.sub
+local pairs          = pairs
+local ipairs         = ipairs
+local tonumber       = tonumber
+local tostring       = tostring
+local type           = type
+local math_min       = math.min
+local math_max       = math.max
+local string_gmatch  = string.gmatch
+local string_gsub    = string.gsub
+local string_match   = string.match
+local string_sub     = string.sub
 
 local PATH_FACTIONS  = "zftl\\zftl_factions.ltx"
 local PATH_UNITS     = "zftl\\zftl_units.ltx"
@@ -30,28 +30,29 @@ local PATH_TECH      = "zftl\\zftl_tech.ltx"
 local PATH_MAPS_DIR  = "zftl\\maps\\"
 local PATH_ADDONS    = "zftl\\addons\\"
 
-local loaded        = false
-local loading_now   = false
+local loaded         = false
+local loading_now    = false
 
-local factions      = {}
-local units         = {}
-local buildings     = {}
-local techs         = {}
-local rank_loadouts = {}
-local economy_cfg   = {
+local factions       = {}
+local units          = {}
+local buildings      = {}
+local techs          = {}
+local rank_loadouts  = {}
+local economy_cfg    = {
     general   = {},
     resources = {},
     nodes     = {},
     trades    = {},
 }
-local map_configs   = {}
+local map_configs    = {}
 
 -- ---------------------------------------------------------------------------
 -- String & INI Parsing Helpers (Lua 5.1 safe)
 -- ---------------------------------------------------------------------------
 local function trim(s)
     if type(s) ~= "string" then return "" end
-    return string_gsub(s, "^%s*(.-)%s*$", "%1")
+    local res = string_gsub(s, "^%s*(.-)%s*$", "%1")
+    return res
 end
 
 local function split_csv(str, ignore_none)
@@ -549,17 +550,17 @@ local function parse_map_ini(level_name, ini)
                         allowed_map[allowed[a]] = true
                     end
                     local sock_rec = {
-                        id              = sid,
-                        zone_id         = zid,
-                        offset          = offset,
-                        pos             = {
+                        id            = sid,
+                        zone_id       = zid,
+                        offset        = offset,
+                        pos           = {
                             x = center.x + offset.x,
                             y = center.y + offset.y,
                             z = center.z + offset.z,
                         },
-                        dir             = parse_vec3(r_str(ini, sid, "dir", "0, 0, 1"), 0, 0, 1),
-                        allowed_types   = allowed,
-                        allowed_map     = allowed_map,
+                        dir           = parse_vec3(r_str(ini, sid, "dir", "0, 0, 1"), 0, 0, 1),
+                        allowed_types = allowed,
+                        allowed_map   = allowed_map,
                     }
                     map_cfg.sockets[sid] = sock_rec
                     zone_sockets[#zone_sockets + 1] = sid
@@ -734,7 +735,7 @@ function load_all(force)
     if loading_now then
         return false
     end
-    loading_now = true
+    loading_now   = true
 
     factions      = {}
     units         = {}
@@ -1016,4 +1017,3 @@ end
 function on_game_start()
     RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
 end
-
