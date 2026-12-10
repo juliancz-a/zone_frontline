@@ -1,0 +1,599 @@
+--[[
+    Zone Frontline — Live 2D RTS Command PDA (zftl_pda.script)
+
+    Zero-overwrite 2D Command PDA attached to ZFTL_HudWnd (keeps the battlefield
+    running live underneath; bound to P / Tab).
+    Tabs:
+      1. Tactical Map   — Full level map, LMB camera jump, RMB move order, Omniscient Debug Layer
+      2. Forces (OOB)   — Friendly squads, workers (with live task/stuck status) & buildings
+      3. Economy & Tech — Resource ledger, node stock overview & active tech unlocks
+      4. Diplomacy      — Faction relation matrix & intel summary
+      5. Comms Log      — Clickable military event feed (jumps camera to event)
+      6. Debug A-Life   — Lists ALL online + offline NPCs/mutants via alife() (F8 Debug Mode)
+--]]
+
+local pairs         = pairs
+local tostring      = tostring
+local tonumber      = tonumber
+local type          = type
+local pcall         = pcall
+local string_format = string.format
+local math_floor    = math.floor
+local math_max      = math.max
+local math_min      = math.min
+local vector        = vector
+local vector2       = vector2
+local GetARGB       = GetARGB
+local time_global   = time_global
+
+local MAX_ROWS      = 16
+local MAX_BLIPS     = 72
+local MAX_COMMS     = 48
+
+local CLR_FRIEND    = GetARGB(245, 95, 250, 125)
+local CLR_WORKER    = GetARGB(245, 245, 200, 70)
+local CLR_HOSTILE   = GetARGB(245, 245, 75, 70)
+local CLR_OFFLINE   = GetARGB(245, 225, 110, 255)
+local CLR_NEUTRAL   = GetARGB(220, 200, 205, 195)
+local CLR_ZONE      = GetARGB(220, 110, 205, 245)
+local CLR_NODE      = GetARGB(235, 250, 185, 65)
+
+local pda_ui        = nil -- widget references
+local is_shown      = false
+local active_tab    = 1   -- 1..6
+local cur_page      = 1
+local omni_map_on   = false
+local row_actions   = {}  -- { [row_idx] = { pos = {x,y,z}, npc_id = number|nil } }
+local comms_log     = {}  -- { { text = ..., pos = {x,y,z}|nil, tg = ... }, ... }
+local alife_cache   = {}
+local alife_scan_tg = 0
+
+local scratch_pos   = vector2():set(0, 0)
+
+-- ---------------------------------------------------------------------------
+-- Comms Event Feed Helpers
+-- ---------------------------------------------------------------------------
+function push_comms(text, pos)
+    if not text or text == "" then return end
+    local p = nil
+    if pos and pos.x and pos.y and pos.z then
+        p = { x = tonumber(pos.x) or 0, y = tonumber(pos.y) or 0, z = tonumber(pos.z) or 0 }
+    end
+    table.insert(comms_log, 1, { text = tostring(text), pos = p, tg = time_global and time_global() or 0 })
+    while #comms_log > MAX_COMMS do
+        comms_log[#comms_log] = nil
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Map Bounds Helper (matches Cordon minimap_bound_rect)
+-- ---------------------------------------------------------------------------
+local function get_map_bounds()
+    local min_x, min_z, max_x, max_z = -317.164, -633.718, 404.880, 811.627
+    local lvl = (level and level.present() and level.name()) or "l01_escape"
+    local mcfg = zftl_registry and zftl_registry.get_map_config and zftl_registry.get_map_config(lvl) or nil
+    if mcfg and type(mcfg.minimap_bound_rect) == "table" and #mcfg.minimap_bound_rect >= 4 then
+        min_x = tonumber(mcfg.minimap_bound_rect[1]) or min_x
+        min_z = tonumber(mcfg.minimap_bound_rect[2]) or min_z
+        max_x = tonumber(mcfg.minimap_bound_rect[3]) or max_x
+        max_z = tonumber(mcfg.minimap_bound_rect[4]) or max_z
+    end
+    return min_x, min_z, max_x, max_z, (mcfg and mcfg.minimap_texture) or "map\\map_escape"
+end
+
+-- ---------------------------------------------------------------------------
+-- Omniscient A-Life Scanner (Online + Offline NPCs/Mutants on Current Level)
+-- ---------------------------------------------------------------------------
+local function scan_all_level_entities()
+    local tg = time_global and time_global() or 0
+    if (tg - alife_scan_tg) < 900 and #alife_cache > 0 then
+        return alife_cache
+    end
+    alife_scan_tg = tg
+    alife_cache = {}
+
+    local sim = alife and alife() or nil
+    local gg  = game_graph and game_graph() or nil
+    if not (sim and gg) then return alife_cache end
+    local actor_se = sim:actor()
+    if not (actor_se and actor_se.m_game_vertex_id) then return alife_cache end
+    local ok_al, avtx = pcall(function() return gg:vertex(actor_se.m_game_vertex_id) end)
+    if not (ok_al and avtx) then return alife_cache end
+    local cur_lid = avtx:level_id()
+
+    for id = 1, 65534 do
+        local se = sim:object(id)
+        if se and se.id ~= 0 and se.m_game_vertex_id then
+            local clsid_val = se:clsid()
+            local is_st = IsStalker and IsStalker(nil, clsid_val)
+            local is_mn = IsMonster and IsMonster(nil, clsid_val)
+            if (is_st or is_mn) and (not se.alive or se:alive()) then
+                local ok_v, vtx = pcall(function() return gg:vertex(se.m_game_vertex_id) end)
+                if ok_v and vtx and vtx:level_id() == cur_lid then
+                    local online_obj = level and level.object_by_id and level.object_by_id(id) or nil
+                    local pos = (online_obj and online_obj:position()) or se.position
+                    local comm = "mutant"
+                    if is_st then
+                        comm = (online_obj and character_community and character_community(online_obj))
+                            or (se.community and se:community())
+                            or "stalker"
+                    end
+                    alife_cache[#alife_cache + 1] = {
+                        id      = id,
+                        online  = (online_obj ~= nil),
+                        is_st   = is_st,
+                        faction = tostring(comm),
+                        section = tostring(se:section_name() or ""),
+                        pos     = pos and { x = pos.x, y = pos.y, z = pos.z } or { x = 0, y = 0, z = 0 },
+                    }
+                end
+            end
+        end
+    end
+    return alife_cache
+end
+
+-- ---------------------------------------------------------------------------
+-- Tab Data Builders
+-- ---------------------------------------------------------------------------
+local function build_list_entries()
+    local rows = {}
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+
+    if active_tab == 2 then
+        -- Forces & Roster (OOB)
+        local units = (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
+        for i = 1, #units do
+            local u = units[i]
+            if u and u.is_friendly then
+                local ord   = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(u.id) or nil
+                local wtask = zftl_workers and zftl_workers.get_task and zftl_workers.get_task(u.id) or nil
+                local status = (wtask and (tostring(wtask.task_type) .. "/" .. tostring(wtask.state)))
+                    or (ord and tostring(ord.mode)) or "idle"
+                local stg = math_max(tonumber(ord and ord.stuck_stage) or 0, tonumber(wtask and wtask.stuck_stage) or 0)
+                local stag = (stg > 0) and string_format(" [STUCK %d]", stg) or ""
+                rows[#rows + 1] = {
+                    text   = string_format("[UNIT #%d] %-10s | HP:%3d%% | %s%s",
+                        u.id, tostring(u.role or "combat"), math_floor((u.hp or 1) * 100), status, stag),
+                    pos    = u.ground_pos and { x = u.ground_pos.x, y = u.ground_pos.y, z = u.ground_pos.z } or nil,
+                    npc_id = u.id,
+                }
+            end
+        end
+        if zftl_building and zftl_building.get_faction_buildings then
+            local bldgs = zftl_building.get_faction_buildings(p_fac) or {}
+            for _, b in pairs(bldgs) do
+                if b and (b.hp or 0) > 0 then
+                    local pct = b.completed and 100 or math_floor((b.progress or 0) * 100)
+                    rows[#rows + 1] = {
+                        text = string_format("[BLDG] %-12s | HP:%d/%d | %d%%",
+                            tostring(b.bldg_type or b.type or "struct"), math_floor(b.hp or 0), math_floor(b.max_hp or 1), pct),
+                        pos  = b.pos,
+                    }
+                end
+            end
+        end
+
+    elseif active_tab == 3 then
+        -- Economy & Resource Nodes
+        local led = zftl_economy and zftl_economy.get_ledger and zftl_economy.get_ledger(p_fac) or {}
+        rows[#rows + 1] = {
+            text = string_format("TREASURY (%s): Rubles=%d | Supplies=%d | Food=%d | Artifacts=%d",
+                p_fac, math_floor(led.rubles or 0), math_floor(led.supplies or 0),
+                math_floor(led.food or 0), math_floor(led.artifacts or 0)),
+        }
+        local nodes = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+        for nid, n in pairs(nodes) do
+            if n and n.pos then
+                local disc = (not zftl_workers.is_node_discovered) or zftl_workers.is_node_discovered(p_fac, nid)
+                if disc or (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) then
+                    rows[#rows + 1] = {
+                        text = string_format("[NODE] %-22s | %-13s | Stock: %d/%d",
+                            tostring(nid), tostring(n.node_type), math_floor(n.stock or 0), math_floor(n.max_stock or 0)),
+                        pos  = n.pos,
+                    }
+                end
+            end
+        end
+
+    elseif active_tab == 4 then
+        -- Diplomacy & Faction Intel
+        local facs = { "stalker", "bandit", "army", "dolg", "freedom", "killer", "ecolog", "csky" }
+        local zones = (zftl_territory and zftl_territory.get_zones and zftl_territory.get_zones()) or {}
+        for i = 1, #facs do
+            local f = facs[i]
+            if f ~= p_fac then
+                local rel = "NEUTRAL"
+                if game_relations and game_relations.is_factions_enemies and game_relations.is_factions_enemies(p_fac, f) then
+                    rel = "HOSTILE"
+                elseif game_relations and game_relations.is_factions_friends and game_relations.is_factions_friends(p_fac, f) then
+                    rel = "ALLIED"
+                end
+                local zcnt = 0
+                for _, z in pairs(zones) do
+                    if (z.owner or z.owner_faction) == f then zcnt = zcnt + 1 end
+                end
+                rows[#rows + 1] = {
+                    text = string_format("[FACTION] %-10s | Relation: %-8s | Controlled Zones: %d", f, rel, zcnt),
+                }
+            end
+        end
+
+    elseif active_tab == 5 then
+        -- Comms Event Log
+        for i = 1, #comms_log do
+            local c = comms_log[i]
+            rows[#rows + 1] = { text = c.text, pos = c.pos }
+        end
+        if #rows == 0 then
+            rows[1] = { text = "No Zone tactical events logged yet." }
+        end
+
+    elseif active_tab == 6 then
+        -- Debug A-Life Tracker (ALL online + offline entities!)
+        local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+        if not dbg_on then
+            rows[1] = { text = "Press F8 to enable Debug Mode to inspect all Online & Offline A-Life entities." }
+        else
+            local all = scan_all_level_entities()
+            for i = 1, #all do
+                local e = all[i]
+                local ord = e.online and zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(e.id) or nil
+                local om = ord and ord.mode or "-"
+                rows[#rows + 1] = {
+                    text   = string_format("[%s] #%d %-8s %-20s (%.0f,%.0f) ord:%s",
+                        e.online and "ON " or "OFF", e.id, e.faction, string.sub(e.section, 1, 20),
+                        e.pos.x, e.pos.z, tostring(om)),
+                    pos    = e.pos,
+                    npc_id = e.online and e.id or nil,
+                }
+            end
+        end
+    end
+
+    return rows
+end
+
+-- ---------------------------------------------------------------------------
+-- Render / Refresh
+-- ---------------------------------------------------------------------------
+local function refresh_tactical_map()
+    if not (pda_ui and pda_ui.map_frame and pda_ui.map_img) then return end
+    local min_x, min_z, max_x, max_z, tex = get_map_bounds()
+    if pda_ui.loaded_tex ~= tex then
+        pcall(function() pda_ui.map_img:InitTexture(tex) end)
+        pda_ui.loaded_tex = tex
+    end
+
+    local img_pos = pda_ui.map_img:GetWndPos()
+    local img_w   = pda_ui.map_img:GetWidth()
+    local img_h   = pda_ui.map_img:GetHeight()
+    local span_x  = math_max(1.0, max_x - min_x)
+    local span_z  = math_max(1.0, max_z - min_z)
+
+    local used = 0
+    local function put_blip(wx, wz, clr, sz)
+        if used >= MAX_BLIPS then return end
+        local u = (wx - min_x) / span_x
+        local v = 1.0 - ((wz - min_z) / span_z)
+        if u < 0 or u > 1 or v < 0 or v > 1 then return end
+        used = used + 1
+        local b = pda_ui.blips[used]
+        if not b then return end
+        local s = sz or 5
+        b:SetTextureColor(clr)
+        b:SetWndSize(vector2():set(s, s))
+        scratch_pos:set(img_pos.x + u * img_w - s * 0.5, img_pos.y + v * img_h - s * 0.5)
+        b:SetWndPos(scratch_pos)
+        b:Show(true)
+    end
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+    local show_omni = dbg_on and omni_map_on
+
+    -- 1. Zones
+    if zftl_territory and zftl_territory.get_zones then
+        for _, z in pairs(zftl_territory.get_zones()) do
+            local zp = z and (z.center or z.pos) or nil
+            if zp then
+                local owner = z.owner or z.owner_faction
+                local clr = (owner == p_fac) and CLR_FRIEND or ((owner and owner ~= "neutral") and CLR_HOSTILE or CLR_ZONE)
+                put_blip(zp.x, zp.z, clr, 9)
+            end
+        end
+    end
+
+    -- 2. Nodes
+    if zftl_workers and zftl_workers.get_nodes then
+        for nid, n in pairs(zftl_workers.get_nodes()) do
+            if n and n.pos and (show_omni or not zftl_workers.is_node_discovered or zftl_workers.is_node_discovered(p_fac, nid)) then
+                put_blip(n.pos.x, n.pos.z, CLR_NODE, 6)
+            end
+        end
+    end
+
+    -- 3. Entities (Omniscient Online + Offline OR Standard FoW-gated)
+    if show_omni then
+        local all = scan_all_level_entities()
+        for i = 1, #all do
+            local e = all[i]
+            local clr = (not e.online) and CLR_OFFLINE or ((e.faction == p_fac) and CLR_FRIEND or CLR_HOSTILE)
+            put_blip(e.pos.x, e.pos.z, clr, e.online and 5 or 6)
+        end
+    elseif zftl_units and zftl_units.get_tracked_units then
+        local units = zftl_units.get_tracked_units()
+        for i = 1, #units do
+            local u = units[i]
+            if u and u.ground_pos then
+                local vis = u.is_friendly or (not zftl_fog) or (not zftl_fog.is_enabled) or (not zftl_fog.is_enabled())
+                    or (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
+                if vis then
+                    local clr = u.is_friendly and ((u.role == "worker") and CLR_WORKER or CLR_FRIEND) or CLR_HOSTILE
+                    put_blip(u.ground_pos.x, u.ground_pos.z, clr, 5)
+                end
+            end
+        end
+    end
+
+    for i = used + 1, MAX_BLIPS do
+        if pda_ui.blips[i] then pda_ui.blips[i]:Show(false) end
+    end
+end
+
+function refresh()
+    if not (pda_ui and is_shown) then return end
+
+    local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+    if pda_ui.btn_omni then
+        pda_ui.btn_omni:Show(active_tab == 1 and dbg_on)
+        pda_ui.btn_omni:TextControl():SetText(omni_map_on and "Omniscient Map: ON" or "Omniscient Map: OFF")
+    end
+
+    if active_tab == 1 then
+        if pda_ui.map_frame then pda_ui.map_frame:Show(true) end
+        for i = 1, MAX_ROWS do
+            if pda_ui.rows[i] then pda_ui.rows[i]:Show(false) end
+        end
+        if pda_ui.sub_header then
+            pda_ui.sub_header:SetText(omni_map_on and dbg_on
+                and "TACTICAL MAP [OMNISCIENT: ONLINE + OFFLINE A-LIFE SHOWN]"
+                or "TACTICAL MAP — LMB: Jump Camera | RMB: Move Selected Units")
+        end
+        if pda_ui.page_txt then pda_ui.page_txt:SetText("LIVE") end
+        refresh_tactical_map()
+    else
+        if pda_ui.map_frame then pda_ui.map_frame:Show(false) end
+        local entries = build_list_entries()
+        local total_pages = math_max(1, math.ceil(#entries / MAX_ROWS))
+        if cur_page > total_pages then cur_page = total_pages end
+        if cur_page < 1 then cur_page = 1 end
+
+        local start_i = (cur_page - 1) * MAX_ROWS + 1
+        row_actions = {}
+        for r = 1, MAX_ROWS do
+            local e = entries[start_i + r - 1]
+            local btn = pda_ui.rows[r]
+            if btn then
+                if e then
+                    btn:TextControl():SetText(e.text or "")
+                    btn:Show(true)
+                    row_actions[r] = e
+                else
+                    btn:Show(false)
+                end
+            end
+        end
+        if pda_ui.sub_header then
+            local titles = {
+                [2] = string_format("FORCES & ROSTER (%d entries) — Click row to jump & select", #entries),
+                [3] = "ECONOMY & RESOURCE NODES — Click node to jump camera",
+                [4] = "DIPLOMACY & FACTION INTEL",
+                [5] = string_format("ZONE COMMS LOG (%d events) — Click event to jump camera", #comms_log),
+                [6] = string_format("DEBUG A-LIFE TRACKER (%d online+offline entities)", #entries),
+            }
+            pda_ui.sub_header:SetText(titles[active_tab] or "")
+        end
+        if pda_ui.page_txt then
+            pda_ui.page_txt:SetText(string_format("Page %d/%d", cur_page, total_pages))
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Map Click Handler (LMB = Jump Camera, RMB = Move Selected Units)
+-- ---------------------------------------------------------------------------
+function handle_map_click(is_rmb)
+    if not (is_shown and active_tab == 1 and pda_ui and pda_ui.map_img) then return false end
+    if not pda_ui.map_img:IsCursorOverWindow() then return false end
+    local cp = GetCursorPosition and GetCursorPosition() or nil
+    if not cp then return false end
+
+    local root_pos = pda_ui.root:GetWndPos()
+    local mf_pos   = pda_ui.map_frame:GetWndPos()
+    local img_pos  = pda_ui.map_img:GetWndPos()
+    local abs_x    = root_pos.x + mf_pos.x + img_pos.x
+    local abs_y    = root_pos.y + mf_pos.y + img_pos.y
+    local u = (cp.x - abs_x) / math_max(1.0, pda_ui.map_img:GetWidth())
+    local v = (cp.y - abs_y) / math_max(1.0, pda_ui.map_img:GetHeight())
+    if u < 0 or u > 1 or v < 0 or v > 1 then return false end
+
+    local min_x, min_z, max_x, max_z = get_map_bounds()
+    local wx = min_x + u * (max_x - min_x)
+    local wz = min_z + (1.0 - v) * (max_z - min_z)
+    local wy = 0
+    if zftl_raycast and zftl_raycast.get_ground_y then
+        local gy, ok = zftl_raycast.get_ground_y(wx, wz, 20.0)
+        if ok and gy then wy = gy end
+    end
+    local wpos = vector():set(wx, wy, wz)
+
+    if is_rmb then
+        local sel = zftl_selection and zftl_selection.get_selected_ids and zftl_selection.get_selected_ids() or {}
+        if #sel > 0 and zftl_raycast and zftl_raycast.find_nearest_lvid and zftl_orders and zftl_orders.issue_order then
+            local lvid, vpos = zftl_raycast.find_nearest_lvid(wpos, 24.0)
+            if lvid and lvid < 4294967295 then
+                zftl_orders.issue_order(sel, "move", lvid, vpos or wpos)
+                if zftl_audio and zftl_audio.play_move then zftl_audio.play_move(sel[1]) end
+            end
+        end
+    else
+        if zftl_camera and zftl_camera.focus_on then
+            zftl_camera.focus_on(wpos)
+        end
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle & Child Window Initialization
+-- ---------------------------------------------------------------------------
+function init(parent_wnd)
+    if not parent_wnd then return end
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_zftl_pda.xml")
+
+    local root = xml:InitStatic("pda_root", parent_wnd)
+    xml:InitStatic("pda_root:bg", root)
+    xml:InitStatic("pda_root:border_top", root)
+    xml:InitTextWnd("pda_root:title", root)
+
+    local btn_close = xml:Init3tButton("pda_root:btn_close", root)
+    parent_wnd:Register(btn_close, "zftl_pda_close")
+    parent_wnd:AddCallback("zftl_pda_close", ui_events.BUTTON_CLICKED, function() close() end, parent_wnd)
+
+    for t = 1, 6 do
+        local tb = xml:Init3tButton("pda_root:tab_" .. tostring(t), root)
+        local cb_name = "zftl_pda_tab_" .. tostring(t)
+        parent_wnd:Register(tb, cb_name)
+        parent_wnd:AddCallback(cb_name, ui_events.BUTTON_CLICKED, function()
+            active_tab = t
+            cur_page   = 1
+            refresh()
+        end, parent_wnd)
+    end
+
+    local sub_header = xml:InitTextWnd("pda_root:sub_header", root)
+    local btn_omni   = xml:Init3tButton("pda_root:btn_omni", root)
+    parent_wnd:Register(btn_omni, "zftl_pda_omni")
+    parent_wnd:AddCallback("zftl_pda_omni", ui_events.BUTTON_CLICKED, function()
+        omni_map_on = not omni_map_on
+        refresh()
+    end, parent_wnd)
+
+    local map_frame = xml:InitStatic("pda_root:map_frame", root)
+    xml:InitStatic("pda_root:map_frame:bg", map_frame)
+    local map_img = xml:InitStatic("pda_root:map_frame:map_img", map_frame)
+
+    local blips = {}
+    for i = 1, MAX_BLIPS do
+        local b = xml:InitStatic("pda_root:map_blip", map_frame)
+        b:Show(false)
+        blips[i] = b
+    end
+
+    local rows = {}
+    for r = 1, MAX_ROWS do
+        local rb = xml:Init3tButton("pda_root:list_row_btn", root)
+        rb:SetWndPos(vector2():set(16, 94 + (r - 1) * 27))
+        rb:Show(false)
+        local cb_name = "zftl_pda_row_" .. tostring(r)
+        parent_wnd:Register(rb, cb_name)
+        parent_wnd:AddCallback(cb_name, ui_events.BUTTON_CLICKED, function()
+            local act = row_actions[r]
+            if act then
+                if act.pos and zftl_camera and zftl_camera.focus_on then
+                    zftl_camera.focus_on(vector():set(act.pos.x, act.pos.y, act.pos.z))
+                end
+                if act.npc_id and zftl_selection and zftl_selection.select_single_by_id then
+                    local obj = level and level.object_by_id and level.object_by_id(act.npc_id) or nil
+                    if obj and zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(obj) then
+                        zftl_selection.select_single_by_id(act.npc_id, false)
+                    end
+                end
+            end
+        end, parent_wnd)
+        rows[r] = rb
+    end
+
+    local btn_prev = xml:Init3tButton("pda_root:btn_prev", root)
+    parent_wnd:Register(btn_prev, "zftl_pda_prev")
+    parent_wnd:AddCallback("zftl_pda_prev", ui_events.BUTTON_CLICKED, function()
+        cur_page = math_max(1, cur_page - 1)
+        refresh()
+    end, parent_wnd)
+
+    local page_txt = xml:InitTextWnd("pda_root:page_txt", root)
+
+    local btn_next = xml:Init3tButton("pda_root:btn_next", root)
+    parent_wnd:Register(btn_next, "zftl_pda_next")
+    parent_wnd:AddCallback("zftl_pda_next", ui_events.BUTTON_CLICKED, function()
+        cur_page = cur_page + 1
+        refresh()
+    end, parent_wnd)
+
+    xml:InitTextWnd("pda_root:footer_hint", root)
+    root:Show(false)
+
+    pda_ui = {
+        root       = root,
+        sub_header = sub_header,
+        btn_omni   = btn_omni,
+        map_frame  = map_frame,
+        map_img    = map_img,
+        blips      = blips,
+        rows       = rows,
+        page_txt   = page_txt,
+        loaded_tex = nil,
+    }
+    is_shown = false
+end
+
+function is_open()
+    return is_shown == true
+end
+
+function is_cursor_over()
+    return is_shown and pda_ui and pda_ui.root and pda_ui.root:IsCursorOverWindow()
+end
+
+function open(tab_idx)
+    if not pda_ui then return end
+    if tab_idx then active_tab = tab_idx end
+    is_shown = true
+    pda_ui.root:Show(true)
+    refresh()
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+end
+
+function close()
+    if not pda_ui then return end
+    is_shown = false
+    pda_ui.root:Show(false)
+end
+
+function toggle()
+    if is_shown then close() else open() end
+end
+
+function on_fast_tick()
+    if is_shown then
+        refresh()
+    end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_territory_captured", function(zone_id, new_fac)
+        local z = zftl_territory and zftl_territory.get_zones and zftl_territory.get_zones()[zone_id] or nil
+        push_comms(string_format("[ZONE] '%s' captured by %s", tostring(zone_id), tostring(new_fac)), z and (z.center or z.pos))
+    end)
+    zftl_events.register("zftl_on_building_completed", function(b)
+        if b then
+            push_comms(string_format("[BUILD] %s completed (%s)", tostring(b.bldg_type or "structure"), tostring(b.faction_id)), b.pos)
+        end
+    end)
+    zftl_events.register("zftl_on_mutant_wave_spawned", function(ctx)
+        push_comms("[ALERT] Hostile mutant pack detected in the Zone!", ctx and ctx.pos)
+    end)
+    zftl_events.register("zftl_on_mode_exit", close)
+end

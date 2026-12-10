@@ -1,0 +1,93 @@
+<w>
+	<!-- Live 2D RTS Command PDA (Zero-Overwrite Overlay, Battlefield Stays Live) -->
+	<pda_root x="112" y="64" width="800" height="580" stretch="1">
+		<bg x="0" y="0" width="800" height="580" stretch="1">
+			<texture r="16" g="20" b="18" a="238">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<border_top x="0" y="0" width="800" height="3" stretch="1">
+			<texture r="115" g="185" b="130" a="220">ui_inGame2_white_rect</texture>
+		</border_top>
+
+		<title x="14" y="8" width="320" height="22" stretch="1">
+			<text r="225" g="195" b="105" font="letterica18" align="l" vert_align="c">ZONE FRONTLINE // COMMAND PDA (LIVE)</text>
+		</title>
+
+		<btn_close x="754" y="6" width="38" height="24" stretch="1">
+			<text r="240" g="130" b="120" font="letterica16" align="c" vert_align="c">X</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+
+		<!-- 6 RTS Navigation Tabs -->
+		<tab_1 x="14"  y="36" width="118" height="24" stretch="1">
+			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Tactical Map</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_1>
+		<tab_2 x="138" y="36" width="118" height="24" stretch="1">
+			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Forces</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_2>
+		<tab_3 x="262" y="36" width="118" height="24" stretch="1">
+			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Economy</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_3>
+		<tab_4 x="386" y="36" width="118" height="24" stretch="1">
+			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Diplomacy</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_4>
+		<tab_5 x="510" y="36" width="118" height="24" stretch="1">
+			<text r="215" g="235" b="215" font="letterica16" align="c" vert_align="c">Comms Log</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_5>
+		<tab_6 x="634" y="36" width="152" height="24" stretch="1">
+			<text r="255" g="135" b="225" font="letterica16" align="c" vert_align="c">Debug A-Life</text>
+			<texture>ui_button_ordinary</texture>
+		</tab_6>
+
+		<!-- Sub-Header / Summary Line -->
+		<sub_header x="16" y="68" width="560" height="20" stretch="1">
+			<text r="190" g="215" b="195" font="letterica16" align="l" vert_align="c"></text>
+		</sub_header>
+
+		<btn_omni x="596" y="66" width="190" height="22" stretch="1">
+			<text r="255" g="150" b="230" font="letterica16" align="c" vert_align="c">Omniscient Map: OFF</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_omni>
+
+		<!-- Interactive Tactical Map Surface (Tab 1) -->
+		<map_frame x="16" y="94" width="768" height="444" stretch="1">
+			<bg x="0" y="0" width="768" height="444" stretch="1">
+				<texture r="10" g="14" b="12" a="245">ui_inGame2_white_rect</texture>
+			</bg>
+			<map_img x="184" y="6" width="400" height="432" stretch="1">
+				<texture>map\map_escape</texture>
+			</map_img>
+		</map_frame>
+
+		<!-- Pooled Map Blip Template -->
+		<map_blip x="0" y="0" width="6" height="6" stretch="1">
+			<texture r="120" g="245" b="140" a="240">ui_inGame2_white_rect</texture>
+		</map_blip>
+
+		<!-- List Row Template (Tabs 2..6) -->
+		<list_row_btn x="16" y="96" width="768" height="24" stretch="1">
+			<text r="220" g="228" b="220" font="letterica16" align="l" vert_align="c"></text>
+			<texture>ui_button_ordinary</texture>
+		</list_row_btn>
+
+		<!-- Footer & Pagination -->
+		<btn_prev x="16" y="546" width="84" height="24" stretch="1">
+			<text r="215" g="220" b="215" font="letterica16" align="c" vert_align="c">&lt; Prev</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_prev>
+		<page_txt x="108" y="546" width="140" height="24" stretch="1">
+			<text r="190" g="205" b="190" font="letterica16" align="c" vert_align="c">Page 1/1</text>
+		</page_txt>
+		<btn_next x="256" y="546" width="84" height="24" stretch="1">
+			<text r="215" g="220" b="215" font="letterica16" align="c" vert_align="c">Next &gt;</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_next>
+		<footer_hint x="360" y="546" width="424" height="24" stretch="1">
+			<text r="165" g="185" b="170" font="letterica16" align="r" vert_align="c">P/Tab: Close | LMB: Jump Cam | RMB on Map: Move</text>
+		</footer_hint>
+	</pda_root>
+</w>

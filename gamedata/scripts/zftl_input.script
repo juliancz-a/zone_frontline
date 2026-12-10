@@ -316,6 +316,10 @@ function on_key_event(dik, is_pressed, is_over_hud)
             if zftl_fow_3d and zftl_fow_3d.toggle_nvg then
                 zftl_fow_3d.toggle_nvg()
             end
+        elseif dik == DIK_keys.DIK_P or dik == DIK_keys.DIK_TAB then
+            if zftl_pda and zftl_pda.toggle then
+                zftl_pda.toggle()
+            end
         elseif dik >= DIK_keys.DIK_1 and dik <= DIK_keys.DIK_9 then
             local slot = (dik - DIK_keys.DIK_1) + 1
             if zftl_selection then

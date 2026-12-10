@@ -252,6 +252,9 @@ function ZFTL_HudWnd:__init()
     self.wheel_mid = 1200
     self:InitControls()
     self:InitCallbacks()
+    if zftl_pda and zftl_pda.init then
+        zftl_pda.init(self)
+    end
 end
 
 function ZFTL_HudWnd:__finalize()
@@ -865,9 +868,11 @@ function ZFTL_HudWnd:CloseAllDrawers()
     if self.build_panel then self.build_panel:Show(false) end
     if self.tech_panel then self.tech_panel:Show(false) end
     if self.diplo_panel then self.diplo_panel:Show(false) end
+    if zftl_pda and zftl_pda.close then zftl_pda.close() end
 end
 
 function ZFTL_HudWnd:IsCursorOverHud()
+    if zftl_pda and zftl_pda.is_cursor_over and zftl_pda.is_cursor_over() then return true end
     if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
     if self.score_panel and self.score_panel:IsCursorOverWindow() then return true end
     if self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then return true end
@@ -1290,6 +1295,13 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
     local is_released = (keyboard_action == ui_events.WINDOW_KEY_RELEASED)
 
     if is_pressed then
+        -- Live 2D RTS Command PDA map clicks (LMB = jump camera, RMB = move order)
+        if (dik == DIK_keys.MOUSE_1 or dik == DIK_keys.MOUSE_2) and zftl_pda and zftl_pda.is_open and zftl_pda.is_open() then
+            if zftl_pda.handle_map_click and zftl_pda.handle_map_click(dik == DIK_keys.MOUSE_2) then
+                return true
+            end
+        end
+
         -- Interactive Minimap Clicks (LMB = pan camera, RMB = Move/Attack-Move)
         if (dik == DIK_keys.MOUSE_1 or dik == DIK_keys.MOUSE_2) and self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then
             if self:HandleMinimapClick(dik == DIK_keys.MOUSE_2) then
@@ -1306,6 +1318,10 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
             end
             if cur_armed_cmd and zftl_input and zftl_input.set_armed_command then
                 zftl_input.set_armed_command(nil)
+                return true
+            end
+            if zftl_pda and zftl_pda.is_open and zftl_pda.is_open() then
+                zftl_pda.close()
                 return true
             end
             if self:HasAnyOpenDrawer() then
@@ -2854,6 +2870,9 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:RefreshDiploPanel()
     self:UpdateSelectionPanel()
     self:RefreshCmdCard()
+    if zftl_pda and zftl_pda.on_fast_tick then
+        zftl_pda.on_fast_tick()
+    end
 end
 
 function ZFTL_HudWnd:Update()
