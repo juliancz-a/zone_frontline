@@ -3,13 +3,10 @@
 	<wheel_catcher x="0" y="0" width="1048" height="768" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="1" scroll_profile="default"/>
 	<wheel_spacer x="0" y="0" width="1024" height="3200"/>
 
-	<!-- 2D World-Projected Unit Badge & Occluded Silhouette Templates (pooled in zftl_ui.script) -->
-	<unit_occl_head x="0" y="0" width="6" height="6" stretch="1">
-		<texture r="85" g="235" b="255" a="235">ui_inGame2_white_rect</texture>
-	</unit_occl_head>
-	<unit_occl_body x="0" y="0" width="10" height="14" stretch="1">
-		<texture r="85" g="235" b="255" a="210">ui_inGame2_white_rect</texture>
-	</unit_occl_body>
+	<!-- 2D World-Projected Unit Badge & Task Label Templates (pooled in zftl_ui.script) -->
+	<unit_task_txt x="0" y="0" width="96" height="14" stretch="1">
+		<text r="250" g="215" b="110" font="letterica16" align="c" vert_align="c"></text>
+	</unit_task_txt>
 	<unit_hp_bg x="0" y="0" width="24" height="5" stretch="1">
 		<texture r="12" g="14" b="12" a="195">ui_inGame2_white_rect</texture>
 	</unit_hp_bg>

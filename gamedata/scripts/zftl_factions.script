@@ -815,7 +815,7 @@ local function ai_step_economy(fac, preset)
     if zftl_workers then
         local idle = zftl_workers.get_idle_workers and zftl_workers.get_idle_workers(fac) or {}
         if #idle > 0 then
-            local node_pref = { "salvage", "hunting_ground", "anomaly_field" }
+            local node_pref = { "carcass", "salvage", "anomaly_field" }
             for i = 1, #idle do
                 local nid = idle[i]
                 local assigned = false

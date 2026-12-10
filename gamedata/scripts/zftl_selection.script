@@ -16,12 +16,15 @@ local time_global = time_global
 
 local PICK_RADIUS_UI_SQR = 24.0 * 24.0
 local DOUBLE_TAP_MS      = 400
+local DOUBLE_CLICK_MS    = 380
 
 local selected_map          = {} -- { [npc_id] = true }
 local selected_building_uid = nil
 local control_groups        = {} -- { [1..9] = { id1, id2, ... } }
 local last_group_slot       = 0
 local last_group_tg         = 0
+local last_click_id         = nil
+local last_click_tg         = 0
 
 -- ---------------------------------------------------------------------------
 -- Internal Helpers
@@ -94,6 +97,9 @@ function select_building(uid)
     local prev = collect_ids(selected_map)
     selected_map = {}
     selected_building_uid = b.uid
+    if zftl_audio and zftl_audio.play_ui_click then
+        zftl_audio.play_ui_click()
+    end
     notify_changed(prev)
     return true
 end
@@ -193,6 +199,44 @@ function find_unit_near_cursor(ui_x, ui_y, want_friendly)
     return best_id
 end
 
+local function get_unit_type_key(u)
+    if not u then return "fighter" end
+    if zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(u.role) then
+        return "worker"
+    end
+    return u.template_id or u.role or u.rank_tag or "fighter"
+end
+
+local function collect_visible_same_type(target_id)
+    local out = { target_id }
+    local seen = { [target_id] = true }
+    if not (zftl_units and zftl_units.get_tracked_units and zftl_raycast and zftl_raycast.world_to_ui_many) then
+        return out
+    end
+    local target_u = zftl_units.get_tracked_by_id and zftl_units.get_tracked_by_id(target_id) or nil
+    local target_key = get_unit_type_key(target_u)
+    local units = zftl_units.get_tracked_units()
+    local cands = {}
+    local positions = {}
+    for i = 1, #units do
+        local u = units[i]
+        if u and u.is_friendly and not seen[u.id] and get_unit_type_key(u) == target_key then
+            cands[#cands + 1] = u
+            positions[#positions + 1] = u.pos
+        end
+    end
+    if #positions == 0 then return out end
+    local proj = zftl_raycast.world_to_ui_many(positions, false)
+    for i = 1, #proj do
+        local p = proj[i]
+        if p and p.z > 0.5 and p.x >= 0 and p.x <= 1024 and p.y >= 40 and p.y <= 660 then
+            out[#out + 1] = cands[i].id
+            seen[cands[i].id] = true
+        end
+    end
+    return out
+end
+
 -- ---------------------------------------------------------------------------
 -- Click & Marquee Selection
 -- ---------------------------------------------------------------------------
@@ -213,6 +257,8 @@ function select_at_cursor(ui_x, ui_y, hit, mods)
     local prev = collect_ids(selected_map)
 
     if not target_id then
+        last_click_id = nil
+        last_click_tg = 0
         -- 3. Check if player clicked an owned Building (Town Center, Barracks, Market, etc.)
         if zftl_building and zftl_building.find_building_near_cursor then
             local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
@@ -230,12 +276,18 @@ function select_at_cursor(ui_x, ui_y, hit, mods)
         return
     end
 
-    -- Hybrid granularity: Alt = single stalker micro; default = whole squad
+    -- AoE2/SC2 click granularity (#6):
+    -- Single-click = 1 individual unit; Double-click (<= 380ms) = all on-screen units of same role/type
+    local tg = time_global()
+    local is_double = (target_id == last_click_id) and ((tg - last_click_tg) <= DOUBLE_CLICK_MS)
+    last_click_id = target_id
+    last_click_tg = tg
+
     local ids_to_apply
-    if mods.alt then
-        ids_to_apply = { target_id }
+    if is_double then
+        ids_to_apply = collect_visible_same_type(target_id)
     else
-        ids_to_apply = zftl_units.get_squad_member_ids(target_id)
+        ids_to_apply = { target_id }
     end
 
     if not mods.shift then
@@ -244,7 +296,7 @@ function select_at_cursor(ui_x, ui_y, hit, mods)
             selected_map[ids_to_apply[i]] = true
         end
     else
-        -- Shift toggles the clicked unit/squad
+        -- Shift toggles the clicked unit(s)
         local all_present = true
         for i = 1, #ids_to_apply do
             if not selected_map[ids_to_apply[i]] then
@@ -257,6 +309,9 @@ function select_at_cursor(ui_x, ui_y, hit, mods)
         end
     end
 
+    if zftl_audio and zftl_audio.play_select then
+        zftl_audio.play_select(target_id)
+    end
     notify_changed(prev)
 end
 
@@ -279,6 +334,7 @@ function select_in_marquee(rect, mods)
         selected_map = {}
     end
 
+    local first_picked = nil
     if #positions > 0 then
         local projected = zftl_raycast.world_to_ui_many(positions, false)
         for i = 1, #projected do
@@ -286,11 +342,15 @@ function select_in_marquee(rect, mods)
             if p and p.z > 0 then
                 if p.x >= rect.x1 and p.x <= rect.x2 and p.y >= rect.y1 and p.y <= rect.y2 then
                     selected_map[candidates[i].id] = true
+                    if not first_picked then first_picked = candidates[i].id end
                 end
             end
         end
     end
 
+    if first_picked and zftl_audio and zftl_audio.play_select then
+        zftl_audio.play_select(first_picked)
+    end
     notify_changed(prev)
 end
 

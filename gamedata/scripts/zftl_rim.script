@@ -1,0 +1,252 @@
+--[[
+    Zone Frontline — DX11 Depth-Fail 3D Rim Outline Controller (zftl_rim.script)
+
+    Uses Modded Exes (2026.11.27) verified C++ `CScriptGameObject` shader API:
+      - `obj:get_default_shaders([hud]) -> table` (per-surface shader/texture entries)
+      - `obj:get_shaders([hud]) -> table`
+      - `obj:set_shader(int id, string shader_name, string texture_name, bool hud)`
+      - `obj:reset_shader(int id, bool hud)`
+
+    Swaps occluded units onto our custom 2-pass DX11 `models\zftl_rim_*` shaders
+    ONLY while behind walls, roofs, tents, or trees, preserving each surface's
+    original outfit texture and restoring 100% untouched vanilla/SSS deferred
+    shaders the moment the unit steps back into the open.
+
+    Zero vanilla shaders are overwritten (100% SSS / Enhanced Shaders safe).
+--]]
+
+local level       = level
+local pairs       = pairs
+local pcall       = pcall
+local type        = type
+local tostring    = tostring
+local tonumber    = tonumber
+local string_find = string.find
+local string_sub  = string.sub
+
+local SHADER_SEL     = "models\\zftl_rim_sel"
+local SHADER_WORKER  = "models\\zftl_rim_worker"
+local SHADER_FRIEND  = "models\\zftl_rim_friend"
+local SHADER_HOSTILE = "models\\zftl_rim_hostile"
+local FALLBACK_TEX   = "act\\act_stalker_neutral_1"
+
+local active_rim     = {} -- { [npc_id] = { shader = name, ids = { id1, ... } } }
+local api_probed     = false
+local api_supported  = true
+local logged_sample  = false
+
+local function extract_surface_info(val)
+    if type(val) == "table" then
+        local sh  = val.shader or val.sh or val[1]
+        local tex = val.texture or val.tex or val[2]
+        if type(tex) == "string" and tex ~= "" then
+            return tostring(sh or ""), tex
+        end
+        if type(sh) == "string" and sh ~= "" then
+            local comma = string_find(sh, ",", 1, true)
+            if comma then
+                return string_sub(sh, 1, comma - 1), string_sub(sh, comma + 1)
+            end
+        end
+        return tostring(sh or ""), FALLBACK_TEX
+    elseif type(val) == "string" then
+        local comma = string_find(val, ",", 1, true)
+        if comma then
+            return string_sub(val, 1, comma - 1), string_sub(val, comma + 1)
+        end
+        return val, FALLBACK_TEX
+    end
+    return "", FALLBACK_TEX
+end
+
+local function fetch_default_surfaces(obj)
+    if not (obj and obj.get_default_shaders) then return nil end
+    local ok, defs = pcall(function() return obj:get_default_shaders(false) end)
+    if not (ok and type(defs) == "table") then
+        ok, defs = pcall(function() return obj:get_default_shaders() end)
+    end
+    if not (ok and type(defs) == "table") then return nil end
+    return defs
+end
+
+local function probe_shader_api(obj)
+    if api_probed then return api_supported end
+    api_probed = true
+
+    if not (obj and obj.set_shader and obj.reset_shader) then
+        api_supported = false
+        zftl_events.log("rim", "set_shader/reset_shader not exposed on game_object; 3D rim outlines disabled.")
+        return false
+    end
+
+    local defs = fetch_default_surfaces(obj)
+    if defs then
+        local cnt = 0
+        local sample = "empty"
+        for k, v in pairs(defs) do
+            cnt = cnt + 1
+            if cnt == 1 then
+                if type(v) == "table" then
+                    local parts = {}
+                    for tk, tv in pairs(v) do
+                        parts[#parts + 1] = tostring(tk) .. "=" .. tostring(tv)
+                    end
+                    sample = "[" .. tostring(k) .. "]={" .. table.concat(parts, ", ") .. "}"
+                else
+                    sample = "[" .. tostring(k) .. "]=" .. tostring(v)
+                end
+            end
+        end
+        zftl_events.log("rim", "Verified Modded Exes 4-arg shader API (%d surfaces, sample: %s).", cnt, sample)
+    else
+        zftl_events.log("rim", "get_default_shaders() returned nil; using fallback surface range 0..3.")
+    end
+
+    return true
+end
+
+local function apply_shader_to_obj(obj, shader_name)
+    if not probe_shader_api(obj) then return nil end
+
+    local defs = fetch_default_surfaces(obj)
+    local applied_ids = {}
+
+    if defs then
+        for raw_idx, val in pairs(defs) do
+            local idx = tonumber(raw_idx)
+            if idx ~= nil then
+                local _, tex = extract_surface_info(val)
+                local ok = pcall(function() obj:set_shader(idx, shader_name, tex, false) end)
+                if ok then
+                    applied_ids[#applied_ids + 1] = idx
+                end
+            end
+        end
+    else
+        for idx = 0, 3 do
+            local ok = pcall(function() obj:set_shader(idx, shader_name, FALLBACK_TEX, false) end)
+            if ok then
+                applied_ids[#applied_ids + 1] = idx
+            end
+        end
+    end
+
+    if #applied_ids == 0 then
+        api_supported = false
+        zftl_events.log("rim", "set_shader(id, '%s', tex, false) failed on all surfaces; disabling 3D rim.", tostring(shader_name))
+        return nil
+    end
+
+    if not logged_sample and obj.get_shaders then
+        logged_sample = true
+        local ok_g, cur = pcall(function() return obj:get_shaders(false) end)
+        if not ok_g then
+            ok_g, cur = pcall(function() return obj:get_shaders() end)
+        end
+        if ok_g and type(cur) == "table" then
+            local parts = {}
+            for k, v in pairs(cur) do
+                if type(v) == "table" then
+                    parts[#parts + 1] = tostring(k) .. ":" .. tostring(v.shader or v[1] or "?")
+                else
+                    parts[#parts + 1] = tostring(k) .. ":" .. tostring(v)
+                end
+            end
+            zftl_events.log("rim", "Applied '%s' to %d surfaces; get_shaders() -> %s",
+                tostring(shader_name), #applied_ids, table.concat(parts, " | "))
+        end
+    end
+
+    return applied_ids
+end
+
+local function reset_shader_on_obj(obj, ids)
+    if not (obj and obj.reset_shader) then return end
+    if type(ids) == "table" and #ids > 0 then
+        for i = 1, #ids do
+            pcall(function() obj:reset_shader(ids[i], false) end)
+        end
+        return
+    end
+    local defs = fetch_default_surfaces(obj)
+    if defs then
+        for raw_idx, _ in pairs(defs) do
+            local idx = tonumber(raw_idx)
+            if idx ~= nil then
+                pcall(function() obj:reset_shader(idx, false) end)
+            end
+        end
+    else
+        for idx = 0, 3 do
+            pcall(function() obj:reset_shader(idx, false) end)
+        end
+    end
+end
+
+function set_unit_occluded(npc_id, occluded, is_friendly, is_selected, is_worker)
+    if not api_supported or not npc_id then return end
+
+    local obj = level and level.object_by_id and level.object_by_id(npc_id) or nil
+    if not (obj and (IsStalker(obj) or IsMonster(obj)) and obj:alive()) then
+        active_rim[npc_id] = nil
+        return
+    end
+
+    if not occluded then
+        local rec = active_rim[npc_id]
+        if rec then
+            reset_shader_on_obj(obj, rec.ids)
+            active_rim[npc_id] = nil
+        end
+        return
+    end
+
+    local want = SHADER_HOSTILE
+    if is_friendly then
+        if is_selected then
+            want = SHADER_SEL
+        elseif is_worker then
+            want = SHADER_WORKER
+        else
+            want = SHADER_FRIEND
+        end
+    end
+
+    local rec = active_rim[npc_id]
+    if rec and rec.shader == want then
+        return
+    end
+
+    local ids = apply_shader_to_obj(obj, want)
+    if ids then
+        active_rim[npc_id] = { shader = want, ids = ids }
+    end
+end
+
+function clear_all()
+    if level and level.object_by_id then
+        for npc_id, rec in pairs(active_rim) do
+            local obj = level.object_by_id(npc_id)
+            if obj then
+                reset_shader_on_obj(obj, rec and rec.ids or nil)
+            end
+        end
+    end
+    active_rim = {}
+end
+
+local function on_entity_death(victim)
+    if not victim then return end
+    local id = victim:id()
+    local rec = active_rim[id]
+    if rec then
+        reset_shader_on_obj(victim, rec.ids)
+        active_rim[id] = nil
+    end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_mode_exit", clear_all)
+    RegisterScriptCallback("npc_on_death_callback", on_entity_death)
+    RegisterScriptCallback("monster_on_death_callback", on_entity_death)
+end

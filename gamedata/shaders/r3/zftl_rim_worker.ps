@@ -1,0 +1,21 @@
+#include "common.h"
+
+struct v2p_zftl_rim
+{
+	float2 tc0  : TEXCOORD0;
+	float3 Nv   : TEXCOORD1;
+	float3 Pv   : TEXCOORD2;
+	float4 hpos : SV_Position;
+};
+
+// Pass 2 (Depth-Fail): Friendly Worker Amber-Gold 3D Fresnel Rim Silhouette
+float4 main(v2p_zftl_rim I) : SV_Target
+{
+	float3 N = normalize(I.Nv);
+	float3 V = normalize(-I.Pv);
+	float fresnel = pow(1.0 - saturate(abs(dot(N, V))), 2.0);
+	float3 col = float3(0.98, 0.78, 0.24);
+	float alpha = saturate(0.16 + 0.82 * fresnel);
+	return float4(col * (0.70 + 0.85 * fresnel), alpha);
+}
+

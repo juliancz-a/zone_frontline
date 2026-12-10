@@ -248,6 +248,64 @@ end
 -- ---------------------------------------------------------------------------
 -- Live Online Snapshot (Refreshed at 10 Hz for HUD & Selection)
 -- ---------------------------------------------------------------------------
+-- Enforce distinct Worker loadout: strip rifles/shotguns, leave Makarov PM + Knife only (#8)
+local WORKER_ROLE_SET = {
+    worker          = true,
+    engineer        = true,
+    food_hunter     = true,
+    artifact_hunter = true,
+    trader          = true,
+}
+
+local function enforce_worker_loadout(obj, handle)
+    if not (obj and obj:alive() and handle and not handle.worker_geared) then return end
+    if not WORKER_ROLE_SET[handle.role] then return end
+    handle.worker_geared = true
+
+    local has_pm    = false
+    local has_knife = false
+    local to_strip  = {}
+
+    pcall(function()
+        obj:iterate_inventory(function(_, item)
+            if not item then return end
+            local sec = item:section() or ""
+            if string.find(sec, "wpn_pm", 1, true) then
+                has_pm = true
+            elseif string.find(sec, "wpn_knife", 1, true) then
+                has_knife = true
+            elseif IsWeapon and IsWeapon(item)
+                and (not string.find(sec, "bolt", 1, true))
+                and (not string.find(sec, "binoc", 1, true))
+                and (not string.find(sec, "pda", 1, true))
+                and (not string.find(sec, "detector", 1, true)) then
+                to_strip[#to_strip + 1] = item:id()
+            end
+        end, obj)
+    end)
+
+    for i = 1, #to_strip do
+        if alife_release_id then
+            pcall(alife_release_id, to_strip[i])
+        elseif alife_object and alife_release then
+            local se = alife_object(to_strip[i])
+            if se then pcall(alife_release, se) end
+        end
+    end
+
+    if alife_create_item and ini_sys then
+        if not has_pm and ini_sys:section_exist("wpn_pm") then
+            pcall(alife_create_item, "wpn_pm", obj)
+            if ini_sys:section_exist("ammo_9x18_fmj") then
+                pcall(alife_create_item, "ammo_9x18_fmj", obj)
+            end
+        end
+        if not has_knife and ini_sys:section_exist("wpn_knife") then
+            pcall(alife_create_item, "wpn_knife", obj)
+        end
+    end
+end
+
 function refresh_tracked_units()
     local list = {}
     local by_id = {}
@@ -263,6 +321,9 @@ function refresh_tracked_units()
                 local is_stk   = IsStalker(obj)
                 local sq       = friendly and get_object_squad and get_object_squad(obj) or nil
                 local handle   = get_handle_by_npc(id)
+                if is_stk and handle and not handle.worker_geared and WORKER_ROLE_SET[handle.role] then
+                    enforce_worker_loadout(obj, handle)
+                end
                 local p        = obj:position()
                 local is_mut   = IsMonster(obj)
                 local head_off = is_mut and 0.85 or 1.95
@@ -480,6 +541,8 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
         end
     end
 
+    local is_wrk = (tpl.role == "worker" or tpl.role == "engineer" or tpl.role == "food_hunter"
+        or tpl.role == "artifact_hunter" or tpl.role == "trader")
     local handle = register_handle({
         kind        = kind,
         squad_id    = se_squad.id,
@@ -487,7 +550,7 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
         template_id = template_id or sec,
         faction_id  = resolved_faction,
         role        = tpl.role or "combat",
-        stance      = tpl.stance or "aggressive",
+        stance      = tpl.stance or (is_wrk and "passive" or "aggressive"),
         rank_tier   = tpl.rank_tier or 1,
     })
 

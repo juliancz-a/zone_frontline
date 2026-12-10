@@ -137,6 +137,7 @@ local function spawn_node_props(node_type, pos, lvid)
     if node_type == "salvage" then
         place_one("zftl_sub_barrel", 1.3, 0.6)
         place_one("zftl_sub_crate_metal", -1.2, -0.5)
+        place_one("zftl_sub_crate_wood", 0.5, -1.3)
     elseif node_type == "hunting_ground" then
         place_one("zftl_sub_crate_wood", 1.1, -0.6)
         place_one("zftl_sub_barrel", -1.1, 0.7)
@@ -146,8 +147,31 @@ local function spawn_node_props(node_type, pos, lvid)
     return spawned
 end
 
+-- Physically remove Salvage/Resource props piece-by-piece as stock depletes (#10B)
+local function sync_node_depletion_props(node)
+    if not (node and type(node.prop_ids) == "table" and #node.prop_ids > 0) then return end
+    local max_s = math_max(1, node.max_stock or 1)
+    local ratio = math_max(0, (node.stock or 0) / max_s)
+    local total_orig = node.orig_prop_count or #node.prop_ids
+    node.orig_prop_count = total_orig
+
+    local want_alive = 0
+    if ratio > 0.01 then
+        want_alive = math_max(1, math.ceil(ratio * total_orig))
+    end
+
+    while #node.prop_ids > want_alive do
+        local pid = node.prop_ids[#node.prop_ids]
+        node.prop_ids[#node.prop_ids] = nil
+        if pid and alife_object and alife_release then
+            local se = alife_object(pid)
+            if se then pcall(alife_release, se) end
+        end
+    end
+end
+
 -- Internal guard so our own issue_order() calls don't cancel the worker's task
-local issuing_internal_order    = false
+local issuing_internal_order = false
 
 -- ---------------------------------------------------------------------------
 -- Geometry & Vector Helpers (No userdata persisted)
@@ -203,6 +227,58 @@ local function resolve_walkable_lvid(pos, radius)
     end
 
     return nil, to_plain_pos(vec)
+end
+
+-- ---------------------------------------------------------------------------
+-- Harvestable Mutant Carcass Nodes (#9: Food from Slain Mutants)
+-- ---------------------------------------------------------------------------
+local function compute_mutant_food_yield(sec)
+    local s = string.lower(tostring(sec or ""))
+    if string.find(s, "boar", 1, true) or string.find(s, "flesh", 1, true) then
+        return 18
+    elseif string.find(s, "snork", 1, true) or string.find(s, "bloodsucker", 1, true)
+        or string.find(s, "chimera", 1, true) or string.find(s, "gigant", 1, true) then
+        return 26
+    elseif string.find(s, "pseudodog", 1, true) or string.find(s, "psy_dog", 1, true) then
+        return 14
+    end
+    return 10
+end
+
+local function spawn_carcass_node(victim)
+    if not victim then return nil end
+    local vpos = victim:position()
+    if not vpos then return nil end
+    local lvid, snapped = resolve_walkable_lvid(vpos, 10.0)
+    if not (lvid and lvid < INVALID_LVID) then return nil end
+
+    local food_amt = compute_mutant_food_yield(victim:section())
+    local nid = "carcass_" .. tostring(victim:id())
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local disc = {}
+    if not (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled())
+        or (zftl_fog.is_pos_explored and zftl_fog.is_pos_explored(p_fac, snapped or vpos)) then
+        disc[p_fac] = true
+    end
+
+    nodes_by_id[nid] = {
+        id              = nid,
+        display_name    = "Mutant Carcass",
+        node_type       = "carcass",
+        pos             = snapped or to_plain_pos(vpos),
+        lvid            = lvid,
+        prop_ids        = {},
+        discovered_by   = disc,
+        resource        = "food",
+        yield_per_trip  = food_amt,
+        gather_time_sec = 4.5,
+        stock           = food_amt,
+        max_stock       = food_amt,
+        regen_per_min   = 0,
+        expires_tg      = (time_global and time_global() or 0) + 240000,
+    }
+    zftl_events.debug_log("workers", "Spawned harvestable mutant carcass '%s' (+%d food).", nid, food_amt)
+    return nodes_by_id[nid]
 end
 
 -- ---------------------------------------------------------------------------
@@ -410,7 +486,8 @@ function is_node_discovered(faction_id, node_id)
     if not (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) then
         return true
     end
-    local fac = faction_id or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local fac = faction_id or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or
+    "stalker"
     if node.discovered_by and node.discovered_by[fac] then
         return true
     end
@@ -427,7 +504,8 @@ function find_node_near_cursor(ui_x, ui_y, faction_id, require_discovered)
     if not (ui_x and ui_y and zftl_raycast and zftl_raycast.world_to_ui_many) then
         return nil
     end
-    local fac = faction_id or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local fac = faction_id or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or
+    "stalker"
     local cands = {}
     local positions = {}
     for _, node in pairs(nodes_by_id) do
@@ -503,12 +581,12 @@ local function find_best_node_for_role(role, from_pos, preferred_type)
             or find_node_near(p, nil, "anomaly_field", false)
     end
 
-    -- Unified worker: salvage first, then hunting_ground, then anomaly_field
-    return find_node_near(p, nil, "salvage", true)
-        or find_node_near(p, nil, "hunting_ground", true)
+    -- Unified worker: nearby carcass first, then salvage, then anomaly_field
+    return find_node_near(p, 55.0, "carcass", true)
+        or find_node_near(p, nil, "salvage", true)
         or find_node_near(p, nil, "anomaly_field", true)
+        or find_node_near(p, nil, "carcass", true)
         or find_node_near(p, nil, "salvage", false)
-        or find_node_near(p, nil, "hunting_ground", false)
         or find_node_near(p, nil, "anomaly_field", false)
 end
 
@@ -554,11 +632,11 @@ local function resolve_dropoff(faction_id, from_pos)
             if type(bldgs) == "table" then
                 for _, b in pairs(bldgs) do
                     local done = (b.completed == true) or (b.state == "completed") or
-                    (b.progress == nil or b.progress >= 1.0)
+                        (b.progress == nil or b.progress >= 1.0)
                     local btype = b.building_type or b.type or b.template_id
                     local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or nil
                     local is_drop = b.is_dropoff or (tpl and tpl.is_dropoff) or (btype == "hq") or
-                    (btype == "trader_post") or (btype == "supply_crate")
+                        (btype == "trader_post") or (btype == "supply_crate")
                     if done and is_drop then
                         local bp = to_plain_pos(b.rally_pos or b.pos)
                         if bp then
@@ -722,7 +800,7 @@ local function collect_friendly_trade_stops(faction_id)
         if type(bldgs) == "table" then
             for _, b in pairs(bldgs) do
                 local done = (b.completed == true) or (b.state == "completed") or
-                (b.progress == nil or b.progress >= 1.0)
+                    (b.progress == nil or b.progress >= 1.0)
                 local btype = b.building_type or b.type or b.template_id
                 if done and (btype == "trader_post" or btype == "hq" or btype == "supply_crate") then
                     add_stop(b.uid or btype, b.rally_pos or b.pos, b.rally_lvid or b.lvid, btype == "trader_post")
@@ -967,7 +1045,7 @@ local function tick_gather_task(npc, npc_id, task, dt)
                 task.harvest_elapsed = 0
                 task.prey_id = nil
                 task.state = is_food_hunter and "SEEK_PREY" or
-                (is_artifact_hunter and "MOVE_TO_ANOMALY" or "MOVE_TO_NODE")
+                    (is_artifact_hunter and "MOVE_TO_ANOMALY" or "MOVE_TO_NODE")
             else
                 clear_task(npc_id)
                 return
@@ -1043,11 +1121,31 @@ local function tick_gather_task(npc, npc_id, task, dt)
         end
 
         if (node.stock or 0) < 1 then
-            return -- Wait for node stock regen
+            if node.node_type == "carcass" then
+                nodes_by_id[node.id] = nil
+                clear_task(npc_id)
+                if zftl_ai_scheme and zftl_ai_scheme.clear_npc_order then
+                    zftl_ai_scheme.clear_npc_order(npc_id)
+                end
+            end
+            return
+        end
+
+        -- Play task-locked S.T.A.L.K.E.R. work animation facing the resource!
+        if zftl_ai_scheme and zftl_ai_scheme.set_work_state then
+            local anim = "pickup_crouch"
+            if node.node_type == "anomaly_field" then
+                anim = "probe_crouch"
+            elseif node.node_type == "carcass" then
+                anim = "search_corpse"
+            end
+            issuing_internal_order = true
+            zftl_ai_scheme.set_work_state(npc_id, anim, node.pos)
+            issuing_internal_order = false
         end
 
         local speed_mult = 1.0
-        if is_artifact_hunter and zftl_tech and zftl_tech.get_detector_speed_mult then
+        if (is_artifact_hunter or node.node_type == "anomaly_field") and zftl_tech and zftl_tech.get_detector_speed_mult then
             local ok, mult = pcall(zftl_tech.get_detector_speed_mult, faction_id)
             if ok and tonumber(mult) and tonumber(mult) > 0 then
                 speed_mult = tonumber(mult)
@@ -1060,7 +1158,13 @@ local function tick_gather_task(npc, npc_id, task, dt)
             local yield_mult = is_food_hunter and 1.5 or 1.0
             local base_take = math_min(math_floor(node.stock or 0), node.yield_per_trip or 10)
             if base_take < 1 then base_take = 1 end
-            node.stock          = math_max(0, (node.stock or 0) - base_take)
+            node.stock = math_max(0, (node.stock or 0) - base_take)
+
+            -- Shrink salvage pile props physically as stock depletes
+            sync_node_depletion_props(node)
+            if node.node_type == "carcass" and node.stock <= 0 then
+                nodes_by_id[node.id] = nil
+            end
 
             task.carry_resource = node.resource or "supplies"
             task.carry_amount   = math_max(1, math_floor(base_take * yield_mult + 0.5))
@@ -1157,6 +1261,13 @@ local function tick_build_task(npc, npc_id, task, dt)
             return
         end
 
+        -- Lock worker into kneeling/working animation facing the construction site
+        if zftl_ai_scheme and zftl_ai_scheme.set_work_state then
+            issuing_internal_order = true
+            zftl_ai_scheme.set_work_state(npc_id, "sit_knee", b.pos or bp)
+            issuing_internal_order = false
+        end
+
         local mult = (role == "engineer") and 1.5 or 1.0
         if unfinished and zftl_building and zftl_building.advance_construction then
             zftl_building.advance_construction(task.building_uid, dt * mult)
@@ -1199,7 +1310,7 @@ local function tick_bounty_task(npc, npc_id, task, dt)
     if task.state == "CLAIM_BOUNTY" then
         if not task.bounty_awarded then
             local econ_gen = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or
-            {}
+                {}
             local reward = tonumber(econ_gen.bounty_base_reward) or 850
             if zftl_economy and zftl_economy.add_resource then
                 zftl_economy.add_resource(faction_id, "rubles", reward, "bounty_claim")
@@ -1525,6 +1636,44 @@ function get_task(npc_id)
     return npc_id and tasks_by_npc[npc_id] or nil
 end
 
+-- Crisp floating world status label for active worker/task feedback (#4)
+function get_task_status_label(npc_id)
+    local t = npc_id and tasks_by_npc[npc_id] or nil
+    if not t then return nil end
+
+    if t.task_type == "build" then
+        local b = t.building_uid and zftl_building and zftl_building.get_building
+            and zftl_building.get_building(t.building_uid) or nil
+        if t.state == "CONSTRUCT_OR_REPAIR" then
+            if b and not b.completed then
+                return string.format("BUILDING %d%%", math_floor(b.progress or 0))
+            end
+            return "REPAIRING"
+        end
+        return "TO BUILD SITE"
+    elseif t.task_type == "gather" then
+        if t.state == "RETURN_DROPOFF" then
+            return string.format("HAULING +%d", math_floor(t.carry_amount or 0))
+        elseif t.state == "ENGAGE_HARVEST" or t.state == "SCAN_EXTRACT" then
+            local node = t.node_id and nodes_by_id[t.node_id] or nil
+            local req = (node and node.gather_time_sec) or 10
+            local pct = math_min(100, math_floor(((t.harvest_elapsed or 0) / math_max(0.5, req)) * 100))
+            if node and node.node_type == "carcass" then
+                return string.format("BUTCHERING %d%%", pct)
+            elseif node and node.node_type == "anomaly_field" then
+                return string.format("SCANNING %d%%", pct)
+            end
+            return string.format("SALVAGING %d%%", pct)
+        end
+        return "TO RESOURCE"
+    elseif t.task_type == "bounty" then
+        return "HUNTING BOUNTY"
+    elseif t.task_type == "trade" then
+        return "TRADING"
+    end
+    return nil
+end
+
 function get_trader_bonus(faction_id)
     local bonus = 1.0
     for npc_id, task in pairs(tasks_by_npc) do
@@ -1611,21 +1760,33 @@ function on_medium_tick(dt)
     local step = (dt and dt > 0) and dt or 0.5
     ensure_level_nodes()
 
-    -- 1. Regenerate resource node stocks slowly & update scout-to-discover FoW flags
+    -- 1. Regenerate non-carcass node stocks, expire old carcasses & update FoW discovery
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    for _, node in pairs(nodes_by_id) do
-        local cur = node.stock or 0
-        local max_s = node.max_stock or cur
-        if cur < max_s and (node.regen_per_min or 0) > 0 then
-            node.stock = math_min(max_s, cur + (node.regen_per_min / 60.0) * step)
+    local now_tg = time_global and time_global() or 0
+    local expired_ids = {}
+    for nid, node in pairs(nodes_by_id) do
+        if node.node_type == "carcass" then
+            if (node.stock or 0) <= 0 or (node.expires_tg and now_tg >= node.expires_tg) then
+                expired_ids[#expired_ids + 1] = nid
+            end
+        else
+            local cur = node.stock or 0
+            local max_s = node.max_stock or cur
+            if cur < max_s and (node.regen_per_min or 0) > 0 then
+                node.stock = math_min(max_s, cur + (node.regen_per_min / 60.0) * step)
+            end
         end
         if node.pos and zftl_fog and zftl_fog.is_pos_explored then
             node.discovered_by = node.discovered_by or {}
             if not node.discovered_by[p_fac] and zftl_fog.is_pos_explored(p_fac, node.pos) then
                 node.discovered_by[p_fac] = true
-                zftl_events.debug_log("workers", "Discovered resource node '%s' (%s).", tostring(node.id), tostring(node.resource))
+                zftl_events.debug_log("workers", "Discovered resource node '%s' (%s).", tostring(node.id),
+                    tostring(node.resource))
             end
         end
+    end
+    for i = 1, #expired_ids do
+        nodes_by_id[expired_ids[i]] = nil
     end
 
     -- 2. Advance active worker FSMs
@@ -1697,7 +1858,7 @@ local function handle_bounty_kill(victim, killer)
 
     local victim_id    = victim:id()
     local econ_gen     = zftl_registry and zftl_registry.get_economy_cfg and zftl_registry.get_economy_cfg().general or
-    {}
+        {}
     local base_rwd     = tonumber(econ_gen.bounty_base_reward) or 850
     local elite_rwd    = tonumber(econ_gen.bounty_elite_reward) or 1800
 
@@ -1739,6 +1900,9 @@ end
 local function on_monster_death(victim, killer)
     if not victim then return end
     handle_bounty_kill(victim, killer)
+    if zftl_core and zftl_core.is_active and zftl_core.is_active() then
+        spawn_carcass_node(victim)
+    end
 end
 
 -- ---------------------------------------------------------------------------

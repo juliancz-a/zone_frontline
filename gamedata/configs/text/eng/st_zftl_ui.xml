@@ -290,5 +290,26 @@
 	<string id="st_zftl_panel_campaign">
 		<text>ZONE CAMPAIGN &amp; COMMAND MODE</text>
 	</string>
+	<string id="st_zftl_zone_rookie_village">
+		<text>Rookie Village</text>
+	</string>
+	<string id="st_zftl_zone_car_park">
+		<text>Car Park</text>
+	</string>
+	<string id="st_zftl_zone_grain_mill">
+		<text>Grain Mill</text>
+	</string>
+	<string id="st_zftl_zone_rail_bridge">
+		<text>Rail Bridge</text>
+	</string>
+	<string id="st_zftl_zone_farmstead">
+		<text>Farmstead</text>
+	</string>
+	<string id="st_zftl_zone_north_outpost">
+		<text>North Outpost</text>
+	</string>
+	<string id="st_zftl_zone_south_checkpoint">
+		<text>South Outpost</text>
+	</string>
 </string_table>
 

@@ -204,6 +204,7 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
                 end
             end
             if #combat_ids > 0 then
+                if zftl_audio and zftl_audio.play_attack then zftl_audio.play_attack(combat_ids[1]) end
                 return issue_order(combat_ids, "attack_target", elvid, epos, enemy_id)
             end
             return assigned_bounty
@@ -281,6 +282,9 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
                     end
                 end
                 if handled_any then
+                    if zftl_audio and zftl_audio.play_task and worker_ids[1] then
+                        zftl_audio.play_task(worker_ids[1].id)
+                    end
                     if zftl_input and zftl_input.trigger_ping then
                         zftl_input.trigger_ping(click_pos, "move")
                     end
@@ -296,6 +300,13 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y)
     -- Terrain order: Move (default) or Attack-Move
     local mode = explicit_mode or "move"
     local ping_mode = (mode == "attack_move") and "attack" or "move"
+    if zftl_audio then
+        if mode == "attack_move" and zftl_audio.play_attack then
+            zftl_audio.play_attack(selected[1])
+        elseif zftl_audio.play_move then
+            zftl_audio.play_move(selected[1])
+        end
+    end
     if zftl_input and zftl_input.trigger_ping then
         zftl_input.trigger_ping(hit.snapped_pos or hit.pos, ping_mode)
     end

@@ -81,8 +81,8 @@ function get_armed_command()
 end
 
 function trigger_ping(world_pos, mode)
-    if not world_pos then return end
-    ping_world_pos  = vector():set(world_pos)
+    if not (world_pos and world_pos.x and world_pos.y and world_pos.z) then return end
+    ping_world_pos  = vector():set(world_pos.x, world_pos.y, world_pos.z)
     ping_color_mode = mode or "move"
     ping_timer      = zftl_config.get_number("zftl_input", "click_marker_duration", 1.25)
 end

@@ -1,0 +1,185 @@
+--[[
+    Zone Frontline — Authentic S.T.A.L.K.E.R. Voice & RTS Audio Feedback (zftl_audio.script)
+
+    Plays faction-matched S.T.A.L.K.E.R. stalker voice acknowledgments on unit
+    selection, move, attack, and worker task orders in crisp 2D camera-independent
+    audio (audible at any RTS zoom height), with VFS existence checks and cooldown
+    throttling so rapid clicks never spam overlapping voices.
+--]]
+
+local level       = level
+local time_global = time_global
+local math_random = math.random
+local sound_object = sound_object
+local pcall       = pcall
+local getFS       = getFS
+
+local VOICE_COOLDOWN_MS = 650
+local UI_COOLDOWN_MS    = 120
+
+local last_voice_tg     = 0
+local last_ui_tg        = 0
+local cached_valid_ogg  = {} -- { [path] = true|false }
+
+-- Candidate relative paths under each NPC's `sound_prefix()` (verified Anomaly layout)
+local VOICE_CANDIDATES  = {
+    select = {
+        "talk\\use\\yes_default_1",
+        "talk\\use\\yes_default_2",
+        "talk\\use\\yes_default_3",
+        "states\\meet\\meet_hello_1",
+        "states\\meet\\meet_hello_2",
+        "states\\meet\\meet_hello_3",
+        "states\\meet\\meet_general_start_1",
+        "states\\meet\\meet_general_start_2",
+    },
+    move = {
+        "fight\\searching_enemy\\search_1",
+        "fight\\searching_enemy\\search_2",
+        "fight\\searching_enemy\\search_3",
+        "talk\\use\\yes_default_1",
+        "talk\\use\\yes_default_2",
+        "states\\meet\\meet_wait_1",
+        "states\\meet\\meet_wait_2",
+    },
+    attack = {
+        "fight\\attack\\attack_1",
+        "fight\\attack\\attack_2",
+        "fight\\attack\\attack_3",
+        "fight\\attack\\attack_4",
+        "fight\\attack\\attack_5",
+        "fight\\backup\\backup_1",
+        "fight\\backup\\backup_2",
+        "fight\\backup\\backup_3",
+    },
+    task = {
+        "help\\wounded_thanx\\thanx_1",
+        "help\\wounded_thanx\\thanx_2",
+        "help\\wounded_thanx\\thanx_3",
+        "talk\\use\\yes_default_1",
+        "talk\\use\\yes_default_2",
+        "talk\\use\\yes_default_3",
+    },
+}
+
+local FALLBACK_THEMES = {
+    select = "meet_hello",
+    move   = "search",
+    attack = "fight_attack",
+    task   = "help_thanks",
+}
+
+local UI_CLICK_CANDIDATES = {
+    "device\\pda\\pda_tip",
+    "interface\\inv_slot",
+    "interface\\inv_properties",
+}
+
+local function sound_exists(rel_path)
+    if not rel_path or rel_path == "" then return false end
+    local cached = cached_valid_ogg[rel_path]
+    if cached ~= nil then return cached end
+
+    local ok = false
+    if getFS then
+        local fs = getFS()
+        if fs and fs.exist then
+            local p = rel_path .. ".ogg"
+            ok = (fs:exist("$game_sounds$", p) ~= nil)
+        end
+    end
+    cached_valid_ogg[rel_path] = ok
+    return ok
+end
+
+local function play_2d_ogg(rel_path, vol)
+    if not (sound_object and db and db.actor and sound_exists(rel_path)) then
+        return false
+    end
+    local ok = pcall(function()
+        local snd = sound_object(rel_path)
+        if snd then
+            snd:play(db.actor, 0, sound_object.s2d)
+            if vol then
+                snd.volume = vol
+            end
+        end
+    end)
+    return ok
+end
+
+function play_ui_click()
+    local tg = time_global and time_global() or 0
+    if (tg - last_ui_tg) < UI_COOLDOWN_MS then return false end
+    for i = 1, #UI_CLICK_CANDIDATES do
+        if play_2d_ogg(UI_CLICK_CANDIDATES[i], 0.45) then
+            last_ui_tg = tg
+            return true
+        end
+    end
+    return false
+end
+
+local function play_npc_voice(npc_id, category)
+    local tg = time_global and time_global() or 0
+    if (tg - last_voice_tg) < VOICE_COOLDOWN_MS then return false end
+
+    local npc = npc_id and level and level.object_by_id and level.object_by_id(npc_id) or nil
+    if not (npc and npc:alive() and IsStalker and IsStalker(npc)) then
+        return false
+    end
+
+    local prefix = nil
+    pcall(function()
+        if npc.sound_prefix then
+            prefix = npc:sound_prefix()
+        end
+    end)
+
+    if type(prefix) == "string" and prefix ~= "" then
+        local list = VOICE_CANDIDATES[category] or VOICE_CANDIDATES.select
+        local valid = {}
+        for i = 1, #list do
+            local full = prefix .. list[i]
+            if sound_exists(full) then
+                valid[#valid + 1] = full
+            end
+        end
+        if #valid > 0 then
+            local pick = valid[math_random(1, #valid)]
+            if play_2d_ogg(pick, 0.85) then
+                last_voice_tg = tg
+                return true
+            end
+        end
+    end
+
+    -- Fallback to Anomaly's native xr_sound theme player
+    local theme = FALLBACK_THEMES[category]
+    if theme and xr_sound and xr_sound.set_sound_play then
+        pcall(xr_sound.set_sound_play, npc_id, theme)
+        last_voice_tg = tg
+        return true
+    end
+    return false
+end
+
+function play_select(npc_id)
+    return play_npc_voice(npc_id, "select")
+end
+
+function play_move(npc_id)
+    play_ui_click()
+    return play_npc_voice(npc_id, "move")
+end
+
+function play_attack(npc_id)
+    play_ui_click()
+    return play_npc_voice(npc_id, "attack")
+end
+
+function play_task(npc_id)
+    play_ui_click()
+    return play_npc_voice(npc_id, "task")
+end
+

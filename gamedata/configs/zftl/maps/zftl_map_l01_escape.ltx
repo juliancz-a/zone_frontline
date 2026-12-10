@@ -11,7 +11,7 @@ minimap_texture     = map\map_escape
 minimap_bound_rect  = -317.164, -633.718, 404.880, 811.627
 default_cam_pos     = -195, 45, -135
 zones               = zone_rookie_village, zone_car_park, zone_grain_mill, zone_rail_bridge, zone_farmstead, zone_north_outpost, zone_south_checkpoint
-nodes               = node_rv_salvage, node_rv_hunting, node_underpass_salvage, node_abandoned_salvage, node_anom_trash, node_anom_crusher, node_anom_eater
+nodes               = node_rv_salvage, node_underpass_salvage, node_abandoned_salvage, node_anom_trash, node_anom_crusher, node_anom_eater
 faction_starts      = stalker:zone_rookie_village, bandit:zone_north_outpost, army:zone_south_checkpoint
 
 ; -----------------------------------------------------------------------------
@@ -96,22 +96,22 @@ dir                 = 0.0, 0.0, 1.0
 allowed_types       = hq
 
 [sock_rv_barracks]
-offset              = -8.0, 0.0, 6.0
+offset              = -10.5, 0.0, 3.5
 dir                 = 0.7, 0.0, 0.7
 allowed_types       = barracks, workshop
 
 [sock_rv_workshop]
-offset              = 8.0, 0.0, 6.0
+offset              = 10.0, 0.0, -3.5
 dir                 = -0.7, 0.0, 0.7
 allowed_types       = workshop, barracks
 
 [sock_rv_trader]
-offset              = -6.0, 0.0, -7.0
+offset              = -5.5, 0.0, -9.5
 dir                 = 0.0, 0.0, 1.0
 allowed_types       = trader_post
 
 [sock_rv_watchtower]
-offset              = 7.0, 0.0, -7.0
+offset              = 11.5, 0.0, 7.5
 dir                 = 0.0, 0.0, 1.0
 allowed_types       = watchtower
 
@@ -222,12 +222,6 @@ allowed_types       = watchtower
 display_name        = st_zftl_node_rv_salvage
 node_type           = salvage
 center              = -155.0, -19.5, -110.0
-
-[node_rv_hunting]
-display_name        = st_zftl_node_rv_hunting
-smart_terrain       = esc_smart_terrain_2_14
-node_type           = hunting_ground
-center              = -205.0, -19.0, -45.0
 
 [node_underpass_salvage]
 display_name        = st_zftl_node_underpass_salvage

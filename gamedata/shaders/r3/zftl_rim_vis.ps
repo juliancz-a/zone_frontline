@@ -1,0 +1,20 @@
+#include "common.h"
+
+struct v2p_zftl_rim
+{
+	float2 tc0  : TEXCOORD0;
+	float3 Nv   : TEXCOORD1;
+	float3 Pv   : TEXCOORD2;
+	float4 hpos : SV_Position;
+};
+
+// Pass 1: Renders any UNOCCLUDED portion of a partially hidden stalker using real outfit texture
+float4 main(v2p_zftl_rim I) : SV_Target
+{
+	float4 base = s_base.Sample(smp_base, I.tc0);
+	float3 N = normalize(I.Nv);
+	float3 L = normalize(float3(0.35, 0.85, -0.4));
+	float ndl = saturate(dot(N, L)) * 0.55 + 0.45;
+	return float4(base.rgb * ndl, 1.0);
+}
+

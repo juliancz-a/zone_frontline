@@ -184,6 +184,111 @@ local function resolve_lvid_and_ground(pos)
     return (lvid and lvid < INVALID_LVID) and lvid or nil, final_pos, to_plain_pos(snapped)
 end
 
+-- Check if a spot has clear open sky (not under a tree trunk/canopy or house roof)
+local function has_clear_sky(pos)
+    if not (pos and ray_pick and db and db.actor) then return true end
+    local flags = (rq_target and rq_target.rqtStatic) or 2
+    local up = vector():set(0, 1, 0)
+    local orig = vector():set(pos.x, pos.y + 0.8, pos.z)
+    local rp = ray_pick(orig, up, 12.0, flags, db.actor)
+    if rp and rp:query() then
+        return false
+    end
+    -- Also check 1.2m ring horizontally for tree trunks/fences
+    local dirs = {
+        vector():set(1, 0, 0), vector():set(-1, 0, 0),
+        vector():set(0, 0, 1), vector():set(0, 0, -1),
+    }
+    local mid = vector():set(pos.x, pos.y + 1.1, pos.z)
+    for i = 1, 4 do
+        local r = ray_pick(mid, dirs[i], 1.6, flags, db.actor)
+        if r and r:query() then
+            return false
+        end
+    end
+    return true
+end
+
+-- Find a clear, tree-free walkable spot near raw_pos (and >= min_sep from existing sockets)
+local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq)
+    local lvid, final_pos, snapped = resolve_lvid_and_ground(raw_pos)
+    if is_hq or (final_pos and has_clear_sky(final_pos)) then
+        return lvid, final_pos, snapped
+    end
+
+    if level and level.get_nearby_vertices and final_pos then
+        local verts = level.get_nearby_vertices(vector():set(final_pos.x, final_pos.y, final_pos.z), 11.0)
+        if type(verts) == "table" then
+            local best_lvid, best_pos, best_d2 = nil, nil, math_huge
+            local ref = to_plain_pos(raw_pos)
+            for v_id, _ in pairs(verts) do
+                if v_id and v_id < INVALID_LVID then
+                    local vp = level.vertex_position(v_id)
+                    if vp then
+                        local plain = { x = vp.x, y = vp.y, z = vp.z }
+                        local far_enough = true
+                        for _, es in pairs(existing_sockets) do
+                            if es.pos and dist_2d_sqr(plain, es.pos) < (5.0 * 5.0) then
+                                far_enough = false
+                                break
+                            end
+                        end
+                        if far_enough and has_clear_sky(plain) then
+                            local d2 = dist_2d_sqr(plain, ref)
+                            if d2 < best_d2 then
+                                best_d2 = d2
+                                best_lvid = v_id
+                                best_pos = plain
+                            end
+                        end
+                    end
+                end
+            end
+            if best_lvid and best_pos then
+                return best_lvid, best_pos, best_pos
+            end
+        end
+    end
+    return lvid, final_pos, snapped
+end
+
+-- Pick an unobstructed rally/spawn vertex 5.5m outside a building's props so units never wedge!
+local function resolve_clear_rally_point(bldg_pos, fallback_lvid)
+    if not (bldg_pos and level and level.get_nearby_vertices) then
+        return fallback_lvid, bldg_pos
+    end
+    local verts = level.get_nearby_vertices(vector():set(bldg_pos.x, bldg_pos.y, bldg_pos.z), 9.0)
+    if type(verts) ~= "table" then
+        return fallback_lvid, bldg_pos
+    end
+    local best_lvid, best_pos, best_score = nil, nil, math_huge
+    for v_id, _ in pairs(verts) do
+        if v_id and v_id < INVALID_LVID then
+            local vp = level.vertex_position(v_id)
+            if vp then
+                local plain = { x = vp.x, y = vp.y, z = vp.z }
+                local d2 = dist_2d_sqr(plain, bldg_pos)
+                -- Ideal ring: 4.8m to 8.0m away from building center props
+                if d2 >= (4.8 * 4.8) and d2 <= (8.5 * 8.5) and math_abs(plain.y - bldg_pos.y) <= 2.5 then
+                    local score = math_abs(math.sqrt(d2) - 6.0)
+                    if not has_clear_sky(plain) then
+                        score = score + 10.0
+                    end
+                    if score < best_score then
+                        best_score = score
+                        best_lvid  = v_id
+                        best_pos   = plain
+                    end
+                end
+            end
+        end
+    end
+    if best_lvid and best_pos then
+        return best_lvid, best_pos
+    end
+    return fallback_lvid, bldg_pos
+end
+
 local function spawn_single_prop(sec, spawn_vec, lvid, gvid)
     if not (sec and ini_sys and ini_sys:section_exist(sec)) then
         return nil
@@ -473,7 +578,14 @@ function init_level(level_name)
             z = zcenter.z + offset.z,
         } or to_plain_pos(sock.pos) or { x = 0, y = 0, z = 0 }
 
-        local rally_lvid, final_pos, rally_pos = resolve_lvid_and_ground(raw_pos)
+        local is_hq_sock = false
+        if type(sock.allowed_types) == "table" then
+            for i = 1, #sock.allowed_types do
+                if sock.allowed_types[i] == "hq" then is_hq_sock = true; break end
+            end
+        end
+        local base_lvid, final_pos, snapped = resolve_clear_socket_spot(raw_pos, sockets_by_id, is_hq_sock)
+        local rally_lvid, rally_pos = resolve_clear_rally_point(final_pos or raw_pos, base_lvid)
         local allowed_types                    = {}
         local allowed_map                      = {}
         if type(sock.allowed_types) == "table" then

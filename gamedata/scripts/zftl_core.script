@@ -343,19 +343,28 @@ local function spawn_faction_starter_forces(fac_id, map_cfg)
     if zftl_territory and zftl_territory.set_zone_owner and start_zone_id then
         zftl_territory.set_zone_owner(start_zone_id, fac_id)
     end
+    local hq_handle = nil
     if zftl_building and zftl_building.place_starting_hq and zone then
-        zftl_building.place_starting_hq(fac_id, start_zone_id)
+        hq_handle = zftl_building.place_starting_hq(fac_id, start_zone_id)
+    end
+
+    -- Spawn starter units at HQ's clear rally vertex (5-6m clear of tent/generator props!)
+    local spawn_pos = center_pos
+    local spawn_lvid = nil
+    if hq_handle and hq_handle.rally_pos then
+        spawn_pos  = vector():set(hq_handle.rally_pos.x, hq_handle.rally_pos.y, hq_handle.rally_pos.z)
+        spawn_lvid = hq_handle.rally_lvid
     end
 
     if zftl_units and zftl_units.spawn_unit_template and fac_cfg then
         if type(fac_cfg.starter_squads) == "table" then
             for i = 1, #fac_cfg.starter_squads do
-                zftl_units.spawn_unit_template(fac_cfg.starter_squads[i], fac_id, center_pos)
+                zftl_units.spawn_unit_template(fac_cfg.starter_squads[i], fac_id, spawn_pos, spawn_lvid)
             end
         end
         if type(fac_cfg.starter_workers) == "table" then
             for i = 1, #fac_cfg.starter_workers do
-                zftl_units.spawn_unit_template(fac_cfg.starter_workers[i], fac_id, center_pos)
+                zftl_units.spawn_unit_template(fac_cfg.starter_workers[i], fac_id, spawn_pos, spawn_lvid)
             end
         end
     end
