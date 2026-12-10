@@ -1,0 +1,72 @@
+; =============================================================================
+; Zone Frontline — Manual UI Art, Icon & Background Registry
+; File: gamedata/configs/zftl/zftl_ui_assets.ltx
+;
+; Zero-code art swapping workflow (No Generative AI):
+;   1. By default, every logical key below resolves to a verified vanilla
+;      S.T.A.L.K.E.R. Anomaly texture ID (100% lore-consistent).
+;   2. To replace any icon, portrait, or panel background with your own manual
+;      art (from GIMP / Photoshop / Paint.NET / CC0 tactical icon packs):
+;      - Place your sprite atlas at `gamedata/textures/ui/ui_zftl_atlas.dds`
+;        (save as uncompressed A8R8G8B8 or DXT5/BC3 for crisp UI edges).
+;      - Register its crop rect in `gamedata/configs/ui/textures_descr/ui_zftl_atlas.xml`.
+;      - Point the logical key below to your new texture ID!
+;   3. Supports DLTX overrides (`mod_zftl_ui_assets_*.ltx`) for UI skin packs.
+; =============================================================================
+
+[zftl_ui_backgrounds]
+top_bar             = ui_icons_PDA_tooltips
+command_card        = ui_icons_PDA_tooltips
+selection_panel     = ui_icons_PDA_tooltips
+pda_frame           = ui_icons_PDA_tooltips
+minimap_frame       = ui_icons_PDA_tooltips
+scoreboard          = ui_icons_PDA_tooltips
+
+[zftl_ui_buttons]
+default             = ui_button_ordinary
+move                = ui_button_ordinary
+attack_move         = ui_button_ordinary
+hold                = ui_button_ordinary
+stop                = ui_button_ordinary
+build               = ui_button_ordinary
+gather              = ui_button_ordinary
+stance_aggressive   = ui_button_ordinary
+stance_defensive    = ui_button_ordinary
+stance_stand        = ui_button_ordinary
+stance_passive      = ui_button_ordinary
+
+[zftl_ui_resources]
+rubles              = ui_inGame2_white_rect
+supplies            = ui_inGame2_white_rect
+food                = ui_inGame2_white_rect
+artifacts           = ui_inGame2_white_rect
+
+[zftl_ui_units]
+combat              = ui_inGame2_white_rect
+worker              = ui_inGame2_white_rect
+engineer            = ui_inGame2_white_rect
+food_hunter         = ui_inGame2_white_rect
+artifact_hunter     = ui_inGame2_white_rect
+bounty_hunter       = ui_inGame2_white_rect
+trader              = ui_inGame2_white_rect
+leader              = ui_inGame2_white_rect
+
+[zftl_ui_buildings]
+hq                  = ui_inGame2_white_rect
+barracks            = ui_inGame2_white_rect
+workshop            = ui_inGame2_white_rect
+trader_post         = ui_inGame2_white_rect
+watchtower          = ui_inGame2_white_rect
+sandbag_wall        = ui_inGame2_white_rect
+turret_post         = ui_inGame2_white_rect
+minefield           = ui_inGame2_white_rect
+supply_crate        = ui_inGame2_white_rect
+barbed_wire         = ui_inGame2_white_rect
+
+[zftl_ui_minimap]
+unit_friend         = ui_inGame2_white_rect
+unit_worker         = ui_inGame2_white_rect
+unit_hostile        = ui_inGame2_white_rect
+zone_marker         = ui_inGame2_white_rect
+node_marker         = ui_inGame2_white_rect
+bldg_marker         = ui_inGame2_white_rect

@@ -1,0 +1,50 @@
+--[[
+    Zone Frontline — Config-Driven UI Art & Icon Resolver (zftl_ui_assets.script)
+
+    Reads `gamedata/configs/zftl/zftl_ui_assets.ltx` so UI buttons, portraits,
+    panel backgrounds, and minimap markers can be skinned manually via `.ltx`
+    + `.dds` sprite atlases without editing Lua scripts.
+--]]
+
+local ASSETS_PATH = "zftl\\zftl_ui_assets.ltx"
+
+local ini   = nil
+local cache = {}
+
+local function ensure_ini()
+    if not ini then
+        ini = ini_file(ASSETS_PATH)
+    end
+    return ini
+end
+
+function reload()
+    ini   = ini_file(ASSETS_PATH)
+    cache = {}
+end
+
+function get_texture(category, key, fallback)
+    local sec = "zftl_ui_" .. tostring(category or "buttons")
+    local k   = tostring(key or "default")
+    local ck  = sec .. ":" .. k
+    if cache[ck] ~= nil then
+        return cache[ck]
+    end
+
+    local cfg = ensure_ini()
+    local tex = fallback or "ui_inGame2_white_rect"
+    if cfg and cfg:section_exist(sec) and cfg:line_exist(sec, k) then
+        local v = cfg:r_string_ex(sec, k)
+        if v and v ~= "" then
+            tex = v
+        end
+    end
+    cache[ck] = tex
+    return tex
+end
+
+function apply_texture(ctrl, category, key, fallback)
+    if not (ctrl and ctrl.InitTexture) then return false end
+    local tex = get_texture(category, key, fallback)
+    return pcall(function() ctrl:InitTexture(tex) end)
+end

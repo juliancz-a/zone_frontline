@@ -1,0 +1,19 @@
+<w>
+	<!--
+		Zone Frontline — Custom Manual Sprite Atlas Descriptor
+		Place your manually authored sprite sheet at:
+			gamedata/textures/ui/ui_zftl_atlas.dds  (A8R8G8B8 or BC3/DXT5, power-of-2 e.g. 1024x1024)
+		Then uncomment / add <texture> entries below and reference their IDs in:
+			gamedata/configs/zftl/zftl_ui_assets.ltx
+	-->
+	<file name="ui\ui_zftl_atlas">
+		<!-- Example 64x64 Command Card & Minimap Icon Slots:
+		<texture id="zftl_ico_move"          x="0"   y="0"  width="64" height="64"/>
+		<texture id="zftl_ico_attack"        x="64"  y="0"  width="64" height="64"/>
+		<texture id="zftl_ico_hold"          x="128" y="0"  width="64" height="64"/>
+		<texture id="zftl_ico_build"         x="192" y="0"  width="64" height="64"/>
+		<texture id="zftl_ico_worker"        x="256" y="0"  width="64" height="64"/>
+		<texture id="zftl_ico_hq"            x="320" y="0"  width="64" height="64"/>
+		-->
+	</file>
+</w>
