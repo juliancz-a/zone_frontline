@@ -100,7 +100,21 @@
 		<text>How far the camera focus moves before the invisible commander anchor relocates to keep the area online.</text>
 	</string>
 
-	<!-- General Options -->
+	<!-- General & Combat Options -->
+	<string id="ui_mcm_zftl_npc_dispersion_mult">
+		<text>RTS NPC Aim Dispersion Multiplier</text>
+	</string>
+	<string id="ui_mcm_zftl_npc_dispersion_mult_desc">
+		<text>Tightens stalker aim accuracy during RTS mode (0.45 = sharper aim, 1.00 = vanilla Anomaly dispersion).</text>
+	</string>
+
+	<string id="ui_mcm_zftl_show_damage_numbers">
+		<text>Show Floating Damage Numbers</text>
+	</string>
+	<string id="ui_mcm_zftl_show_damage_numbers_desc">
+		<text>Display floating damage popups above stalkers and mutants when hit in RTS mode.</text>
+	</string>
+
 	<string id="ui_mcm_zftl_debug_log">
 		<text>Verbose Debug Logging</text>
 	</string>

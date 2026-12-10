@@ -14,6 +14,24 @@ local IsStalker           = IsStalker
 local IsMonster           = IsMonster
 
 local tracked_cache = {} -- refreshed on fast tick: array of descriptors
+local tracked_by_id = {} -- fast lookup by numeric id
+
+-- Map Anomaly rank names into 4 visual RTS tiers
+local RANK_TIER_MAP = {
+    novice       = { tier = 1, tag = "NOV", label = "Novice" },
+    trainee      = { tier = 1, tag = "TRN", label = "Trainee" },
+    experienced  = { tier = 2, tag = "EXP", label = "Experienced" },
+    professional = { tier = 2, tag = "PRO", label = "Professional" },
+    veteran      = { tier = 3, tag = "VET", label = "Veteran" },
+    expert       = { tier = 3, tag = "XPT", label = "Expert" },
+    master       = { tier = 4, tag = "MST", label = "Master" },
+    legend       = { tier = 4, tag = "LGD", label = "Legend" },
+}
+
+function get_unit_rank_info(obj)
+    local rname = (ranks and ranks.get_obj_rank_name and obj) and ranks.get_obj_rank_name(obj) or "novice"
+    return RANK_TIER_MAP[rname] or RANK_TIER_MAP.novice
+end
 
 -- ---------------------------------------------------------------------------
 -- Faction & Relation Helpers
@@ -93,6 +111,7 @@ end
 -- ---------------------------------------------------------------------------
 function refresh_tracked_units()
     local list = {}
+    local by_id = {}
     local n = 0
 
     for id, st in pairs(db.storage) do
@@ -104,26 +123,37 @@ function refresh_tracked_units()
                 n = n + 1
                 local sq = friendly and get_object_squad and get_object_squad(obj) or nil
                 local p = obj:position()
-                list[n] = {
+                local rinfo = IsStalker(obj) and get_unit_rank_info(obj) or { tier = 1, tag = "MUT", label = "Mutant" }
+                local rec = {
                     id          = id,
                     squad_id    = sq and sq.id or nil,
                     is_friendly = friendly,
                     is_hostile  = hostile,
                     hp          = obj.health or 1.0,
+                    rank_tier   = rinfo.tier,
+                    rank_tag    = rinfo.tag,
+                    rank_label  = rinfo.label,
                     pos         = vector():set(p.x, p.y + 1.95, p.z),
                     ground_pos  = vector():set(p.x, p.y, p.z),
                     name        = obj:character_name() or obj:section(),
                 }
+                list[n]   = rec
+                by_id[id] = rec
             end
         end
     end
 
     tracked_cache = list
+    tracked_by_id = by_id
     return list
 end
 
 function get_tracked_units()
     return tracked_cache
+end
+
+function get_tracked_by_id(id)
+    return tracked_by_id[id]
 end
 
 -- ---------------------------------------------------------------------------

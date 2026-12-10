@@ -1,26 +1,25 @@
 --[[
-    Zone Frontline — Custom X-Ray GOAP AI Scheme (zftl_ai_scheme.script)
+    Zone Frontline — Custom X-Ray GOAP AI Scheme & Combat Tuning (zftl_ai_scheme.script)
 
     Registers non-destructively via Anomaly's built-in LoadScheme() contract
     (zero edits to vanilla modules.script).
 
-    Dual-Mode Order Behavior:
-      - `move`: Strictly enforces locomotion to `target_lvid` (blocks combat,
-        danger, and smart-terrain wandering until arrival), then transitions
-        to `hold` so units stay where commanded.
-      - `attack_move`: Moves toward `target_lvid`, yielding cleanly to Anomaly's
-        native tactical combat AI whenever `npc:best_enemy()` is alive, then
-        resumes advancing once the firefight ends.
-      - `attack_target`: Advances toward a specific enemy's live position until
-        in combat / engagement range, yielding to native combat AI to eliminate it.
-      - `hold`: Holds assigned `target_lvid` in guard/threat stance (yields to
-        native combat AI if enemies appear).
+    Responsiveness optimizations:
+      - `set_npc_order()` immediately clears blocking idle/campfire animations
+        (`npc:clear_animations()`) and applies `state_mgr.set_state(..., { fast_set = true })`
+        plus `send_to_nearest_accessible_vertex` on the exact frame the order is clicked,
+        eliminating X-Ray's 2-4 second idle-blend exit delay.
+      - `attack_target` immediately calls `npc:make_object_visible_somewhen(target)` so
+        stalkers acquire clicked enemies/mutants instantly.
+      - Non-destructive `npc_shot_dispersion` callback tightens RTS aim accuracy
+        (especially against agile mutants like blind dogs), configurable in MCM.
 --]]
 
 local level        = level
 local time_global  = time_global
 local state_mgr    = state_mgr
 local utils_obj    = utils_obj
+local IsMonster    = IsMonster
 
 evaid = 198401
 actid = 198401
@@ -28,9 +27,65 @@ actid = 198401
 -- Active orders keyed by numeric npc_id (never stores userdata)
 local npc_orders = {}
 
-local ARRIVAL_DIST_SQR      = 2.25 * 2.25
-local ATTACK_ENGAGE_D2      = 26.0 * 26.0
-local REPATH_INTERVAL_MS    = 800
+local ARRIVAL_DIST_SQR   = 2.25 * 2.25
+local ATTACK_ENGAGE_D2   = 28.0 * 28.0
+local REPATH_INTERVAL_MS = 350
+
+local FAST_SET_EXTRA = { fast_set = true }
+
+-- ---------------------------------------------------------------------------
+-- Instant Animation Break & Locomotion Kick
+-- ---------------------------------------------------------------------------
+local function pick_move_state(mode, dist_sqr)
+    if mode == "move" then
+        return (dist_sqr > 9.0) and "sprint" or "assault"
+    elseif mode == "attack_move" or mode == "attack_target" then
+        return (dist_sqr > 36.0) and "rush" or "assault"
+    elseif mode == "hold" then
+        return "patrol"
+    end
+    return "rush"
+end
+
+local function kick_npc_immediately(npc, ord)
+    if not (npc and npc:alive() and ord) then return end
+    if IsWounded(npc) then return end
+
+    -- Break out of campfire / sitting / leaning / animpoint loops immediately!
+    pcall(function()
+        npc:clear_animations()
+    end)
+
+    if ord.mode == "attack_target" and ord.target_id then
+        local target = level.object_by_id(ord.target_id)
+        if target and target:alive() then
+            pcall(function()
+                npc:make_object_visible_somewhen(target)
+            end)
+            ord.target_lvid = target:level_vertex_id()
+            ord.target_pos  = vector():set(target:position())
+        end
+    end
+
+    if ord.mode == "hold" then
+        state_mgr.set_state(npc, "guard", nil, nil, nil, FAST_SET_EXTRA)
+        return
+    end
+
+    local dest_lvid = ord.target_lvid
+    if dest_lvid and dest_lvid < 4294967295 then
+        npc:set_desired_position()
+        npc:set_desired_direction()
+        npc:set_path_type(game_object.level_path)
+        local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, dest_lvid, "zftl_order")
+        if resolved and resolved < 4294967295 then
+            ord.target_lvid = resolved
+            ord.target_pos  = level.vertex_position(resolved)
+        end
+        local dist_sqr = ord.target_pos and npc:position():distance_to_sqr(ord.target_pos) or 100.0
+        state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr), nil, nil, nil, FAST_SET_EXTRA)
+    end
+end
 
 -- ---------------------------------------------------------------------------
 -- Public Order State API (Used by zftl_orders.script)
@@ -38,6 +93,15 @@ local REPATH_INTERVAL_MS    = 800
 function set_npc_order(npc_id, order)
     if not npc_id then return end
     npc_orders[npc_id] = order
+
+    -- Kick movement IMMEDIATELY on click frame (do not wait for next GOAP cycle!)
+    if order then
+        order.needs_kick = true
+        local npc = level.object_by_id(npc_id)
+        if npc and npc:alive() then
+            kick_npc_immediately(npc, order)
+        end
+    end
 end
 
 function get_npc_order(npc_id)
@@ -75,7 +139,7 @@ function eva_zftl_order:evaluate()
 
     local mode = ord.mode
 
-    -- Strict Move: always overrides combat/danger/alife until arrived
+    -- Strict Move: overrides combat/danger/alife/campfire until arrived
     if mode == "move" then
         return true
     end
@@ -93,11 +157,10 @@ function eva_zftl_order:evaluate()
     if mode == "attack_target" then
         local target = ord.target_id and level.object_by_id(ord.target_id) or nil
         if not (target and target:alive()) then
-            -- Target eliminated -> switch to hold at current spot
-            ord.mode       = "hold"
-            ord.target_id  = nil
+            ord.mode        = "hold"
+            ord.target_id   = nil
             ord.target_lvid = npc:level_vertex_id()
-            ord.target_pos = vector():set(npc:position())
+            ord.target_pos  = vector():set(npc:position())
             return false
         end
 
@@ -135,10 +198,16 @@ end
 function act_zftl_order:initialize()
     action_base.initialize(self)
     local npc = self.object
-    npc:set_desired_position()
-    npc:set_desired_direction()
-    npc:set_path_type(game_object.level_path)
-    self.next_repath_tg = 0
+    local ord = npc_orders[npc:id()]
+    if ord then
+        kick_npc_immediately(npc, ord)
+        ord.needs_kick = false
+    else
+        npc:set_desired_position()
+        npc:set_desired_direction()
+        npc:set_path_type(game_object.level_path)
+    end
+    self.next_repath_tg = time_global() + REPATH_INTERVAL_MS
 end
 
 function act_zftl_order:execute()
@@ -151,12 +220,22 @@ function act_zftl_order:execute()
 
     local tg = time_global()
 
+    if ord.needs_kick then
+        kick_npc_immediately(npc, ord)
+        ord.needs_kick = false
+        self.next_repath_tg = tg + REPATH_INTERVAL_MS
+        return
+    end
+
     -- Dynamic target tracking for attack_target
     if ord.mode == "attack_target" and ord.target_id then
         local target = level.object_by_id(ord.target_id)
         if target and target:alive() then
             ord.target_lvid = target:level_vertex_id()
             ord.target_pos  = target:position()
+            if tg >= (self.next_repath_tg or 0) then
+                pcall(function() npc:make_object_visible_somewhen(target) end)
+            end
         end
     end
 
@@ -178,7 +257,6 @@ function act_zftl_order:execute()
 
     if at_dest then
         if ord.mode == "move" or ord.mode == "attack_move" then
-            -- Arrived cleanly: transition to Hold so unit stays stationed
             ord.mode = "hold"
             ord.arrived = true
             zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "done")
@@ -187,21 +265,11 @@ function act_zftl_order:execute()
         return
     end
 
-    -- Still moving toward destination
     if npc:path_type() ~= game_object.level_path then
         npc:set_path_type(game_object.level_path)
     end
 
-    local anim_state = "assault"
-    if ord.mode == "move" then
-        anim_state = (dist_sqr > 16.0) and "rush" or "patrol"
-    elseif ord.mode == "attack_move" or ord.mode == "attack_target" then
-        anim_state = "assault"
-    elseif ord.mode == "hold" then
-        anim_state = "patrol"
-    end
-
-    state_mgr.set_state(npc, anim_state)
+    state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr))
 
     if tg >= (self.next_repath_tg or 0) then
         self.next_repath_tg = tg + REPATH_INTERVAL_MS
@@ -215,6 +283,27 @@ end
 
 function act_zftl_order:finalize()
     action_base.finalize(self)
+end
+
+-- ---------------------------------------------------------------------------
+-- Non-Destructive RTS Combat Aim Tuning (npc_shot_dispersion callback)
+-- ---------------------------------------------------------------------------
+local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        return
+    end
+    if not (disp_tbl and disp_tbl.dispersion) then return end
+
+    local mult = zftl_config.get_number("zftl_combat", "npc_dispersion_mult", 0.45)
+    if npc then
+        local be = npc:best_enemy()
+        if be and IsMonster(be) then
+            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.70)
+            mult = mult * mmult
+        end
+    end
+
+    disp_tbl.dispersion = disp_tbl.dispersion * mult
 end
 
 -- ---------------------------------------------------------------------------
@@ -274,7 +363,6 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
 end
 
 function reset_generic_scheme(npc, scheme, section, stype, st)
-    -- Keep active RTS orders intact across minor logic resets
 end
 
 -- ---------------------------------------------------------------------------
@@ -303,6 +391,6 @@ function on_game_start()
     register_scheme()
     RegisterScriptCallback("npc_on_death_callback", on_npc_death)
     RegisterScriptCallback("npc_on_net_destroy", on_npc_destroy)
-    zftl_events.debug_log("ai_scheme", "Registered generic stalker GOAP scheme 'zftl_order' (evaid=%d).", evaid)
+    RegisterScriptCallback("npc_shot_dispersion", on_npc_shot_dispersion)
+    zftl_events.debug_log("ai_scheme", "Registered generic stalker GOAP scheme 'zftl_order' + RTS aim tuning.")
 end
-

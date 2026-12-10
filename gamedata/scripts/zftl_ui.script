@@ -4,18 +4,22 @@
     Built on X-Ray's native CUIScriptWnd + ui_zftl_hud[_16].xml:
       - Native unlocked cursor in 1024x768 UI space (1:1 with `game.ui2world`
         and `game.world2ui_many`) while keeping the 3D world running live.
-      - Offscreen-scrollbar CUIScrollView (`wheel_catcher`) for smooth,
-        click-safe mouse-wheel zooming (1 normalized step per wheel notch).
-      - Pooled 2D world-projected unit health bars & selection brackets
-        (visible through roofs/trees; zero per-frame widget allocations).
-      - Crisp 4-edge solid marquee box (`ui_inGame2_white_rect`) and
-        color-coded RMB ground ping crosshair (amber = Move, red = Attack).
+      - Click-safe offscreen-scrollbar CUIScrollView (`wheel_catcher`) for
+        smooth mouse-wheel zooming (1 normalized step per wheel notch).
+      - Pooled 2D world-projected unit health bars, selection brackets, and
+        rank-tier pips (visible through roofs/trees; zero per-frame allocations).
+      - AoE2-style bottom selection bar showing group composition, average HP,
+        and up to 10 clickable individual unit cards with rank strips & HP bars.
+      - Floating 3D-projected damage numbers on stalker & mutant hits.
 --]]
 
 local string_format = string.format
 local math_max      = math.max
 local math_min      = math.min
 local math_abs      = math.abs
+local math_floor    = math.floor
+local math_random   = math.random
+local vector        = vector
 local vector2       = vector2
 local Frect         = Frect
 local GetARGB       = GetARGB
@@ -25,22 +29,69 @@ local opened_tg = 0
 local WHEEL_MID = 400
 local MAX_UNIT_MARKERS = 48
 local MAX_MARKER_DEPTH = 180.0
+local MAX_SEL_CARDS    = 10
+local MAX_DMG_POPUPS   = 16
+local DMG_DURATION     = 0.85
 
 -- Pre-computed ARGB colors
 local CLR_FRIEND_SEL   = GetARGB(245,  95, 255, 130)
 local CLR_FRIEND_IDLE  = GetARGB(190, 105, 195, 115)
 local CLR_HOSTILE      = GetARGB(225, 235,  70,  65)
+local CLR_HP_MED       = GetARGB(235, 235, 190,  65)
+local CLR_HP_LOW       = GetARGB(240, 235,  75,  65)
 local CLR_PING_MOVE    = GetARGB(235, 245, 195,  65)
 local CLR_PING_ATTACK  = GetARGB(245, 245,  80,  65)
+local CLR_DMG_ENEMY    = GetARGB(255, 255,  95,  80)
+local CLR_DMG_FRIENDLY = GetARGB(255, 250, 195,  75)
+
+-- Rank tier badge colors (Novice / Experienced / Veteran / Master)
+local RANK_COLORS = {
+    [1] = GetARGB(235, 165, 180, 160), -- Tier 1: Novice / Trainee
+    [2] = GetARGB(240,  95, 200, 225), -- Tier 2: Experienced / Pro
+    [3] = GetARGB(245, 245, 195,  70), -- Tier 3: Veteran / Expert
+    [4] = GetARGB(250, 245, 110,  75), -- Tier 4: Master / Legend
+}
 
 -- Reusable scratch objects (zero per-frame allocations)
-local scratch_pos  = vector2()
-local scratch_size = vector2()
+local scratch_pos       = vector2()
+local scratch_size      = vector2()
 local scratch_positions = {}
 
--- Cached UI header state
+-- Cached UI state
 local cur_selected_count = 0
 local cur_armed_cmd      = nil
+
+-- Floating damage popup pool (world-space entries)
+local dmg_entries = {}
+local dmg_next_idx = 1
+
+-- ---------------------------------------------------------------------------
+-- Damage Popup Spawner (Hooked to npc_on_hit_callback & monster_on_hit_callback)
+-- ---------------------------------------------------------------------------
+local function on_entity_hit(obj, amount, local_dir, who, bone_index)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        return
+    end
+    if not zftl_config.get_bool("zftl_combat", "show_damage_numbers", true) then
+        return
+    end
+    if not (obj and amount and amount > 0.01) then return end
+    if bone_index == "from_death_callback" then return end
+
+    local val = math_max(1, math_floor(amount * 100.0 + 0.5))
+    local p = obj:position()
+    local jx = (math_random() - 0.5) * 0.6
+    local jz = (math_random() - 0.5) * 0.6
+    local is_friendly = zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(obj)
+
+    dmg_entries[dmg_next_idx] = {
+        pos         = vector():set(p.x + jx, p.y + 2.0, p.z + jz),
+        text        = "-" .. tostring(val),
+        age         = 0.0,
+        is_friendly = is_friendly,
+    }
+    dmg_next_idx = (dmg_next_idx % MAX_DMG_POPUPS) + 1
+end
 
 -- ---------------------------------------------------------------------------
 -- CUIScriptWnd Implementation
@@ -86,10 +137,20 @@ function ZFTL_HudWnd:InitControls()
         local bg   = xml:InitStatic("unit_hp_bg", self)
         local fill = xml:InitStatic("unit_hp_fill", self)
         local sel  = xml:InitStatic("unit_sel_bar", self)
+        local pip  = xml:InitStatic("unit_rank_pip", self)
         bg:Show(false)
         fill:Show(false)
         sel:Show(false)
-        self.markers[i] = { bg = bg, fill = fill, sel = sel }
+        pip:Show(false)
+        self.markers[i] = { bg = bg, fill = fill, sel = sel, pip = pip }
+    end
+
+    -- Pre-allocated Floating Damage Number Pool
+    self.dmg_widgets = {}
+    for i = 1, MAX_DMG_POPUPS do
+        local w = xml:InitTextWnd("dmg_popup", self)
+        w:Show(false)
+        self.dmg_widgets[i] = w
     end
 
     -- Crisp solid marquee selection box (translucent fill + 4 border edges)
@@ -118,18 +179,47 @@ function ZFTL_HudWnd:InitControls()
     self.btn_exit = xml:Init3tButton("top_bar:btn_exit", self.top_bar)
     self:Register(self.btn_exit, "zftl_btn_exit")
 
-    -- Bottom-Left Controls Hint
-    self.bottom_hint = xml:InitStatic("bottom_hint", self)
-    xml:InitStatic("bottom_hint:bg", self.bottom_hint)
-    xml:InitTextWnd("bottom_hint:txt", self.bottom_hint)
+    -- AoE2-Style Bottom Selection Panel
+    self.sel_panel = xml:InitStatic("sel_panel", self)
+    xml:InitStatic("sel_panel:bg", self.sel_panel)
+    self.txt_sel_summary = xml:InitTextWnd("sel_panel:summary", self.sel_panel)
+    self.sel_cards = {}
 
-    -- Bottom-Right Command Card
+    for i = 1, MAX_SEL_CARDS do
+        local cx = 10 + (i - 1) * 69
+        local cy = 24
+
+        local btn = xml:Init3tButton("sel_panel:card_btn", self.sel_panel)
+        btn:SetWndPos(vector2():set(cx, cy))
+        self:Register(btn, "zftl_sel_card_" .. i)
+
+        local rbar = xml:InitStatic("sel_panel:card_rank", self.sel_panel)
+        rbar:SetWndPos(vector2():set(cx + 2, cy + 2))
+
+        local lbl = xml:InitTextWnd("sel_panel:card_label", self.sel_panel)
+        lbl:SetWndPos(vector2():set(cx + 2, cy + 6))
+
+        local hp_bg = xml:InitStatic("sel_panel:card_hp_bg", self.sel_panel)
+        hp_bg:SetWndPos(vector2():set(cx + 5, cy + 29))
+
+        local hp_fill = xml:InitStatic("sel_panel:card_hp_fill", self.sel_panel)
+        hp_fill:SetWndPos(vector2():set(cx + 6, cy + 30))
+
+        self.sel_cards[i] = {
+            btn     = btn,
+            rbar    = rbar,
+            lbl     = lbl,
+            hp_bg   = hp_bg,
+            hp_fill = hp_fill,
+            npc_id  = nil,
+        }
+    end
+    self.sel_panel:Show(false)
+
+    -- Streamlined Command Card (RMB handles Move & Attack AoE2-style)
     self.cmd_card = xml:InitStatic("cmd_card", self)
     xml:InitStatic("cmd_card:bg", self.cmd_card)
     self.txt_cmd_header = xml:InitTextWnd("cmd_card:header", self.cmd_card)
-
-    self.btn_move = xml:Init3tButton("cmd_card:btn_move", self.cmd_card)
-    self:Register(self.btn_move, "zftl_btn_move")
 
     self.btn_attack = xml:Init3tButton("cmd_card:btn_attack", self.cmd_card)
     self:Register(self.btn_attack, "zftl_btn_attack")
@@ -137,25 +227,39 @@ function ZFTL_HudWnd:InitControls()
     self.btn_hold = xml:Init3tButton("cmd_card:btn_hold", self.cmd_card)
     self:Register(self.btn_hold, "zftl_btn_hold")
 
-    self.btn_stop = xml:Init3tButton("cmd_card:btn_stop", self.cmd_card)
-    self:Register(self.btn_stop, "zftl_btn_stop")
-
     self.btn_spawn_ally = xml:Init3tButton("cmd_card:btn_spawn_ally", self.cmd_card)
     self:Register(self.btn_spawn_ally, "zftl_btn_spawn_ally")
 
     self.btn_spawn_enemy = xml:Init3tButton("cmd_card:btn_spawn_enemy", self.cmd_card)
     self:Register(self.btn_spawn_enemy, "zftl_btn_spawn_enemy")
+
+    -- Bottom Controls Strip
+    self.bottom_hint = xml:InitStatic("bottom_hint", self)
+    xml:InitStatic("bottom_hint:bg", self.bottom_hint)
+    xml:InitTextWnd("bottom_hint:txt", self.bottom_hint)
 end
 
 function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_reset",       ui_events.BUTTON_CLICKED, self.OnBtnReset,      self)
     self:AddCallback("zftl_btn_exit",        ui_events.BUTTON_CLICKED, self.OnBtnExit,       self)
-    self:AddCallback("zftl_btn_move",        ui_events.BUTTON_CLICKED, self.OnBtnMove,       self)
     self:AddCallback("zftl_btn_attack",      ui_events.BUTTON_CLICKED, self.OnBtnAttack,     self)
     self:AddCallback("zftl_btn_hold",        ui_events.BUTTON_CLICKED, self.OnBtnHold,       self)
-    self:AddCallback("zftl_btn_stop",        ui_events.BUTTON_CLICKED, self.OnBtnStop,       self)
     self:AddCallback("zftl_btn_spawn_ally",  ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly,  self)
     self:AddCallback("zftl_btn_spawn_enemy", ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy, self)
+
+    for i = 1, MAX_SEL_CARDS do
+        local idx = i
+        self:AddCallback("zftl_sel_card_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnSelCardClicked(idx)
+        end, self)
+    end
+end
+
+function ZFTL_HudWnd:OnSelCardClicked(idx)
+    local card = self.sel_cards and self.sel_cards[idx]
+    if card and card.npc_id and zftl_selection and zftl_selection.select_single_by_id then
+        zftl_selection.select_single_by_id(card.npc_id, true)
+    end
 end
 
 function ZFTL_HudWnd:HideMarquee()
@@ -178,6 +282,14 @@ function ZFTL_HudWnd:HideAllMarkers()
         m.bg:Show(false)
         m.fill:Show(false)
         m.sel:Show(false)
+        m.pip:Show(false)
+    end
+end
+
+function ZFTL_HudWnd:HideAllDamagePopups()
+    if not self.dmg_widgets then return end
+    for i = 1, #self.dmg_widgets do
+        self.dmg_widgets[i]:Show(false)
     end
 end
 
@@ -185,17 +297,18 @@ function ZFTL_HudWnd:RefreshCmdHeader()
     if not self.txt_cmd_header then return end
     if cur_armed_cmd == "attack_move" then
         self.txt_cmd_header:SetText(string_format("ATTACK-MOVE [LMB]  [Sel: %d]", cur_selected_count))
-    elseif cur_armed_cmd == "move" then
-        self.txt_cmd_header:SetText(string_format("MOVE TARGET [LMB]  [Sel: %d]", cur_selected_count))
     else
         self.txt_cmd_header:SetText(string_format("COMMANDS  [Selected: %d]", cur_selected_count))
     end
 end
 
 function ZFTL_HudWnd:IsCursorOverHud()
-    if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
-    if self.cmd_card and self.cmd_card:IsCursorOverWindow() then return true end
+    if self.top_bar     and self.top_bar:IsCursorOverWindow()     then return true end
+    if self.cmd_card    and self.cmd_card:IsCursorOverWindow()    then return true end
     if self.bottom_hint and self.bottom_hint:IsCursorOverWindow() then return true end
+    if self.sel_panel   and self.sel_panel:IsShown() and self.sel_panel:IsCursorOverWindow() then
+        return true
+    end
     return false
 end
 
@@ -211,12 +324,6 @@ function ZFTL_HudWnd:OnBtnExit()
     end
 end
 
-function ZFTL_HudWnd:OnBtnMove()
-    if zftl_input and zftl_input.set_armed_command then
-        zftl_input.set_armed_command("move")
-    end
-end
-
 function ZFTL_HudWnd:OnBtnAttack()
     if zftl_input and zftl_input.set_armed_command then
         zftl_input.set_armed_command("attack_move")
@@ -229,15 +336,6 @@ function ZFTL_HudWnd:OnBtnHold()
     end
     if zftl_orders and zftl_orders.issue_hold_selected then
         zftl_orders.issue_hold_selected()
-    end
-end
-
-function ZFTL_HudWnd:OnBtnStop()
-    if zftl_input and zftl_input.set_armed_command then
-        zftl_input.set_armed_command(nil)
-    end
-    if zftl_orders and zftl_orders.issue_stop_selected then
-        zftl_orders.issue_stop_selected()
     end
 end
 
@@ -263,18 +361,13 @@ function ZFTL_HudWnd:PollMouseWheel()
     if math_abs(diff) > 0.5 then
         self.wheel_catcher:SetScrollPos(WHEEL_MID)
 
-        -- Guard 1: Clicking/dragging LMB on CUIScrollView triggers ScrollToBegin (jump to 0).
-        -- Ignore scroll deltas while LMB is active or immediately after an LMB click.
         if zftl_input and zftl_input.is_lmb_or_recent and zftl_input.is_lmb_or_recent() then
             return
         end
-
-        -- Guard 2: Reject sudden full-range jumps (> 200 scroll units)
         if math_abs(diff) > 200 then
             return
         end
 
-        -- Normalize every wheel notch strictly to +/-1 step (scaled cleanly by MCM zoom_step)
         if not self:IsCursorOverHud() and zftl_input and zftl_input.on_mouse_wheel then
             zftl_input.on_mouse_wheel(diff > 0 and 1 or -1)
         end
@@ -290,7 +383,6 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
     if is_pressed then
         local toggle_dik = zftl_config.get_dik("zftl_general", "toggle_key", DIK_keys.DIK_F8)
         if (dik == toggle_dik or dik == DIK_keys.DIK_ESCAPE) and (time_global() - opened_tg > 200) then
-            -- Escape cancels armed command first before exiting RTS mode
             if dik == DIK_keys.DIK_ESCAPE and cur_armed_cmd and zftl_input and zftl_input.set_armed_command then
                 zftl_input.set_armed_command(nil)
                 return true
@@ -319,7 +411,6 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
         return
     end
 
-    -- Populate reusable position array for single batch C++ projection
     for i = 1, ucount do
         scratch_positions[i] = units[i].pos
     end
@@ -334,7 +425,7 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
         if slot >= MAX_UNIT_MARKERS then break end
         local p = projected[i]
         if p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
-           and p.x >= 4 and p.x <= 1020 and p.y >= 46 and p.y <= 760 then
+           and p.x >= 4 and p.x <= 1020 and p.y >= 46 and p.y <= 648 then
 
             local u = units[i]
             slot = slot + 1
@@ -367,6 +458,16 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
             end
             m.fill:Show(true)
 
+            -- Rank Pip (left of friendly HP bar for Tier 2+ or selected units)
+            if u.is_friendly and (is_sel or (u.rank_tier and u.rank_tier >= 2)) then
+                scratch_pos:set(p.x - bar_w * 0.5 - 5, p.y - 6)
+                m.pip:SetWndPos(scratch_pos)
+                m.pip:SetTextureColor(RANK_COLORS[u.rank_tier or 1] or RANK_COLORS[1])
+                m.pip:Show(true)
+            else
+                m.pip:Show(false)
+            end
+
             -- Bright Selection Underline Bracket
             if is_sel then
                 scratch_pos:set(p.x - (bar_w + 4) * 0.5, p.y + 1)
@@ -380,20 +481,129 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
         end
     end
 
-    -- Hide remaining unused pool slots
     for i = slot + 1, MAX_UNIT_MARKERS do
         local m = self.markers[i]
         m.bg:Show(false)
         m.fill:Show(false)
         m.sel:Show(false)
+        m.pip:Show(false)
     end
 end
 
-function ZFTL_HudWnd:UpdateOverlays()
-    -- 1. 2D world-projected unit markers
-    self:UpdateUnitMarkers()
+function ZFTL_HudWnd:UpdateDamagePopups(dt)
+    if not self.dmg_widgets then return end
+    for i = 1, MAX_DMG_POPUPS do
+        local entry = dmg_entries[i]
+        local w = self.dmg_widgets[i]
+        if entry and entry.age < DMG_DURATION then
+            entry.age = entry.age + dt
+            entry.pos.y = entry.pos.y + dt * 1.65
+            local ui = zftl_raycast and zftl_raycast.world_to_ui(entry.pos, false) or nil
+            if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 46 and ui.y <= 650 then
+                scratch_pos:set(ui.x - 22, ui.y - 9)
+                w:SetWndPos(scratch_pos)
+                w:SetText(entry.text)
+                w:SetTextColor(entry.is_friendly and CLR_DMG_FRIENDLY or CLR_DMG_ENEMY)
+                w:Show(true)
+            else
+                w:Show(false)
+            end
+        else
+            dmg_entries[i] = nil
+            w:Show(false)
+        end
+    end
+end
 
-    -- 2. Marquee drag rectangle (translucent fill + 4 crisp edges)
+function ZFTL_HudWnd:UpdateSelectionPanel()
+    if not (self.sel_panel and zftl_selection and zftl_units) then return end
+
+    local ids = zftl_selection.get_selected_ids()
+    local total = #ids
+    if total == 0 then
+        self.sel_panel:Show(false)
+        return
+    end
+
+    self.sel_panel:Show(true)
+
+    local hp_sum = 0
+    local tier_counts = { [1] = 0, [2] = 0, [3] = 0, [4] = 0 }
+
+    for i = 1, total do
+        local id = ids[i]
+        local u = zftl_units.get_tracked_by_id(id)
+        local obj = level.object_by_id(id)
+        local hp = (obj and obj.health) or (u and u.hp) or 1.0
+        hp = math_max(0.0, math_min(1.0, hp))
+        hp_sum = hp_sum + hp
+
+        local tier = (u and u.rank_tier) or 1
+        tier_counts[tier] = (tier_counts[tier] or 0) + 1
+
+        if i <= MAX_SEL_CARDS then
+            local card = self.sel_cards[i]
+            card.npc_id = id
+
+            local tag = (u and u.rank_tag) or "NOV"
+            local short_name = (u and u.name) or "Stalker"
+            -- Keep first word/short label readable inside 62px card
+            local first_word = string.match(short_name, "^(%S+)") or short_name
+            if #first_word > 7 then
+                first_word = string.sub(first_word, 1, 7)
+            end
+
+            card.btn:Show(true)
+            card.rbar:SetTextureColor(RANK_COLORS[tier] or RANK_COLORS[1])
+            card.rbar:Show(true)
+
+            card.lbl:SetText(tag .. " " .. first_word)
+            card.lbl:Show(true)
+
+            card.hp_bg:Show(true)
+            scratch_size:set(math_max(1, 54 * hp), 3)
+            card.hp_fill:SetWndSize(scratch_size)
+            if hp < 0.35 then
+                card.hp_fill:SetTextureColor(CLR_HP_LOW)
+            elseif hp < 0.65 then
+                card.hp_fill:SetTextureColor(CLR_HP_MED)
+            else
+                card.hp_fill:SetTextureColor(CLR_FRIEND_SEL)
+            end
+            card.hp_fill:Show(true)
+        end
+    end
+
+    -- Hide unused cards
+    for i = total + 1, MAX_SEL_CARDS do
+        local card = self.sel_cards[i]
+        card.npc_id = nil
+        card.btn:Show(false)
+        card.rbar:Show(false)
+        card.lbl:Show(false)
+        card.hp_bg:Show(false)
+        card.hp_fill:Show(false)
+    end
+
+    -- Build clean AoE2-style summary header
+    local parts = {}
+    if tier_counts[1] > 0 then parts[#parts + 1] = "Nov:" .. tier_counts[1] end
+    if tier_counts[2] > 0 then parts[#parts + 1] = "Exp:" .. tier_counts[2] end
+    if tier_counts[3] > 0 then parts[#parts + 1] = "Vet:" .. tier_counts[3] end
+    if tier_counts[4] > 0 then parts[#parts + 1] = "Mst:" .. tier_counts[4] end
+    local rank_str = (#parts > 0) and ("  |  " .. table.concat(parts, " ")) or ""
+    local avg_hp = math_floor((hp_sum / total) * 100.0 + 0.5)
+    local overflow = (total > MAX_SEL_CARDS) and string_format("  (+%d more)", total - MAX_SEL_CARDS) or ""
+
+    self.txt_sel_summary:SetText(string_format("GROUP [%d]%s  |  Avg HP: %d%%%s",
+        total, rank_str, avg_hp, overflow))
+end
+
+function ZFTL_HudWnd:UpdateOverlays(dt)
+    self:UpdateUnitMarkers()
+    self:UpdateDamagePopups(dt or 0.016)
+
+    -- Marquee drag rectangle
     if self.marquee_fill and zftl_input and zftl_input.get_marquee_rect then
         local x1, y1, x2, y2 = zftl_input.get_marquee_rect()
         if x1 then
@@ -435,7 +645,7 @@ function ZFTL_HudWnd:UpdateOverlays()
         end
     end
 
-    -- 3. Ground right-click ping crosshair (color-coded by Move vs Attack)
+    -- Ground right-click ping crosshair
     if self.ping_h and self.ping_v and zftl_input and zftl_input.get_ping_pos then
         local ppos, _, pmode = zftl_input.get_ping_pos()
         if ppos and zftl_raycast and zftl_raycast.world_to_ui then
@@ -479,6 +689,8 @@ function ZFTL_HudWnd:UpdateTelemetry()
             self.txt_hover:SetText("POS: -- (sky)")
         end
     end
+
+    self:UpdateSelectionPanel()
 end
 
 function ZFTL_HudWnd:Update()
@@ -498,10 +710,12 @@ function open()
 
     if GUI and not GUI:IsShown() then
         opened_tg = time_global()
+        dmg_entries = {}
         if GUI.wheel_catcher then
             GUI.wheel_catcher:SetScrollPos(WHEEL_MID)
         end
         GUI:RefreshCmdHeader()
+        GUI:UpdateSelectionPanel()
         GUI:ShowDialog(true)
         Register_UI("ZFTL_HudWnd", "zftl_ui")
         zftl_events.debug_log("ui", "RTS HUD opened (CUIScriptWnd).")
@@ -510,7 +724,9 @@ end
 
 function close()
     if GUI and GUI:IsShown() then
+        dmg_entries = {}
         GUI:HideAllMarkers()
+        GUI:HideAllDamagePopups()
         GUI:HideMarquee()
         GUI:HidePing()
         GUI:HideDialog()
@@ -522,7 +738,7 @@ end
 
 function on_frame(dt)
     if GUI and GUI:IsShown() then
-        GUI:UpdateOverlays()
+        GUI:UpdateOverlays(dt)
         zftl_events.emit("zftl_on_ui_render", GUI)
     end
 end
@@ -537,6 +753,7 @@ function set_selected_count(count)
     cur_selected_count = count or 0
     if GUI then
         GUI:RefreshCmdHeader()
+        GUI:UpdateSelectionPanel()
     end
 end
 
@@ -545,4 +762,9 @@ function set_armed_command(cmd)
     if GUI then
         GUI:RefreshCmdHeader()
     end
+end
+
+function on_game_start()
+    RegisterScriptCallback("npc_on_hit_callback", on_entity_hit)
+    RegisterScriptCallback("monster_on_hit_callback", on_entity_hit)
 end

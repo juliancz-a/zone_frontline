@@ -80,6 +80,18 @@ function clear()
     notify_changed(prev)
 end
 
+function select_single_by_id(npc_id, center_camera)
+    if not npc_id then return end
+    local obj = level.object_by_id(npc_id)
+    if not (obj and obj:alive() and zftl_units.is_commandable_npc(obj)) then return end
+    local prev = collect_ids(selected_map)
+    selected_map = { [npc_id] = true }
+    notify_changed(prev)
+    if center_camera and zftl_camera and zftl_camera.focus_on then
+        zftl_camera.focus_on(obj:position())
+    end
+end
+
 -- ---------------------------------------------------------------------------
 -- Screen-Space Nearest Unit Picker (Works even through roofs/trees!)
 -- ---------------------------------------------------------------------------

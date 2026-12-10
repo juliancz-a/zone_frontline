@@ -13,6 +13,14 @@
 	<unit_sel_bar x="0" y="0" width="26" height="2" stretch="1">
 		<texture r="130" g="255" b="160" a="250">ui_inGame2_white_rect</texture>
 	</unit_sel_bar>
+	<unit_rank_pip x="0" y="0" width="4" height="5" stretch="1">
+		<texture r="235" g="195" b="75" a="240">ui_inGame2_white_rect</texture>
+	</unit_rank_pip>
+
+	<!-- Floating Damage Popup Template (pooled in zftl_ui.script) -->
+	<dmg_popup x="0" y="0" width="44" height="18" stretch="1">
+		<text r="255" g="95" b="80" font="letterica18" align="c" vert_align="c">-0</text>
+	</dmg_popup>
 
 	<!-- Marquee box-select overlay: solid translucent fill + 4 crisp border edges -->
 	<marquee_fill x="0" y="0" width="1" height="1" stretch="1">
@@ -39,7 +47,7 @@
 		<texture r="245" g="195" b="65" a="235">ui_inGame2_white_rect</texture>
 	</ping_v>
 
-	<!-- Top Tactical Status Bar (S.T.A.L.K.E.R. dark PDA aesthetic, 16:9 tuned) -->
+	<!-- Top Tactical Status Bar (16:9 tuned) -->
 	<top_bar x="12" y="8" width="1000" height="36" stretch="1">
 		<bg x="0" y="0" width="1000" height="36" stretch="1">
 			<texture r="20" g="24" b="22" a="205">ui_icons_PDA_tooltips</texture>
@@ -68,51 +76,64 @@
 		</btn_exit>
 	</top_bar>
 
-	<!-- Bottom-Left Controls Strip -->
-	<bottom_hint x="12" y="728" width="690" height="30" stretch="1">
-		<bg x="0" y="0" width="690" height="30" stretch="1">
-			<texture r="20" g="24" b="22" a="185">ui_icons_PDA_tooltips</texture>
-		</bg>
-		<txt x="10" y="3" width="670" height="24" stretch="1">
-			<text r="180" g="185" b="180" font="letterica16" align="l" vert_align="c">LMB/Drag: Select (+Alt Solo, +Shift Add) | RMB: Move/Attack | Z: Atk-Move | H: Hold | X: Stop | Ctrl+1..9: Groups</text>
-		</txt>
-	</bottom_hint>
-
-	<!-- Bottom-Right Command Card (Orders + MVP Test Spawners) -->
-	<cmd_card x="734" y="654" width="278" height="104" stretch="1">
-		<bg x="0" y="0" width="278" height="104" stretch="1">
+	<!-- AoE2-Style Bottom Selection Panel (auto-shown when units selected) -->
+	<sel_panel x="12" y="654" width="712" height="68" stretch="1">
+		<bg x="0" y="0" width="712" height="68" stretch="1">
 			<texture r="20" g="24" b="22" a="210">ui_icons_PDA_tooltips</texture>
 		</bg>
-		<header x="10" y="4" width="258" height="20" stretch="1">
+		<summary x="10" y="4" width="692" height="18" stretch="1">
+			<text r="220" g="195" b="115" font="letterica16" align="l" vert_align="c">SELECTED: 0</text>
+		</summary>
+		<card_btn x="0" y="0" width="66" height="38" stretch="1">
+			<texture>ui_button_ordinary</texture>
+		</card_btn>
+		<card_rank x="0" y="0" width="62" height="3" stretch="1">
+			<texture r="165" g="185" b="155" a="235">ui_inGame2_white_rect</texture>
+		</card_rank>
+		<card_label x="0" y="0" width="62" height="20" stretch="1">
+			<text r="220" g="225" b="220" font="letterica16" align="c" vert_align="c">NOV</text>
+		</card_label>
+		<card_hp_bg x="0" y="0" width="56" height="5" stretch="1">
+			<texture r="10" g="12" b="10" a="215">ui_inGame2_white_rect</texture>
+		</card_hp_bg>
+		<card_hp_fill x="0" y="0" width="54" height="3" stretch="1">
+			<texture r="95" g="235" b="125" a="240">ui_inGame2_white_rect</texture>
+		</card_hp_fill>
+	</sel_panel>
+
+	<!-- Streamlined Command Card (AoE2: RMB handles Move/Attack directly) -->
+	<cmd_card x="734" y="654" width="278" height="68" stretch="1">
+		<bg x="0" y="0" width="278" height="68" stretch="1">
+			<texture r="20" g="24" b="22" a="210">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="10" y="4" width="258" height="18" stretch="1">
 			<text r="215" g="185" b="110" font="letterica16" align="l" vert_align="c">COMMANDS  [Selected: 0]</text>
 		</header>
-
-		<!-- Row 1: Primary Tactical Orders -->
-		<btn_move x="10" y="28" width="82" height="30" stretch="1">
-			<text r="210" g="225" b="210" font="letterica16" align="c" vert_align="c">Move</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_move>
-		<btn_attack x="98" y="28" width="82" height="30" stretch="1">
+		<btn_attack x="8" y="28" width="62" height="32" stretch="1">
 			<text r="240" g="155" b="120" font="letterica16" align="c" vert_align="c">Atk [Z]</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_attack>
-		<btn_hold x="186" y="28" width="82" height="30" stretch="1">
+		<btn_hold x="75" y="28" width="62" height="32" stretch="1">
 			<text r="185" g="210" b="235" font="letterica16" align="c" vert_align="c">Hold [H]</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_hold>
-
-		<!-- Row 2: Stop + MVP Squad Test Spawners -->
-		<btn_stop x="10" y="64" width="82" height="30" stretch="1">
-			<text r="200" g="200" b="200" font="letterica16" align="c" vert_align="c">Stop [X]</text>
-			<texture>ui_button_ordinary</texture>
-		</btn_stop>
-		<btn_spawn_ally x="98" y="64" width="82" height="30" stretch="1">
+		<btn_spawn_ally x="142" y="28" width="62" height="32" stretch="1">
 			<text r="140" g="230" b="155" font="letterica16" align="c" vert_align="c">+Squad</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_spawn_ally>
-		<btn_spawn_enemy x="186" y="64" width="82" height="30" stretch="1">
+		<btn_spawn_enemy x="209" y="28" width="62" height="32" stretch="1">
 			<text r="240" g="120" b="115" font="letterica16" align="c" vert_align="c">+Enemy</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_spawn_enemy>
 	</cmd_card>
+
+	<!-- Bottom Controls Strip -->
+	<bottom_hint x="12" y="728" width="1000" height="28" stretch="1">
+		<bg x="0" y="0" width="1000" height="28" stretch="1">
+			<texture r="20" g="24" b="22" a="185">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<txt x="10" y="2" width="980" height="24" stretch="1">
+			<text r="180" g="185" b="180" font="letterica16" align="l" vert_align="c">LMB/Drag: Select (+Alt Solo, +Shift Add) | RMB: Move / Attack Target | Z: Atk-Move | H: Hold | X: Stop | Ctrl+1..9: Groups | Wheel: Zoom | Q/E/MMB: Orbit</text>
+		</txt>
+	</bottom_hint>
 </w>
