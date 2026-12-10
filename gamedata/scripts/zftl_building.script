@@ -60,7 +60,21 @@ local placement_state              = {
     pos               = nil,
     lvid              = nil,
     hovered_socket_id = nil,
+    yaw_deg           = 0,
 }
+
+-- Live 3D hologram ghost entities during placement (never persisted)
+local ghost_state                  = {
+    prop_ids     = {},
+    bldg_type    = nil,
+    pos          = nil,
+    yaw_deg      = 0,
+    shader_valid = nil, -- true = green, false = red, nil = pending apply
+}
+
+local GHOST_SHADER_OK              = "models\\zftl_ghost_ok"
+local GHOST_SHADER_BAD             = "models\\zftl_ghost_bad"
+local GHOST_FALLBACK_TEX           = "act\\act_stalker_neutral_1"
 
 -- ---------------------------------------------------------------------------
 -- Plain Position & Geometry Helpers
@@ -289,7 +303,7 @@ local function resolve_clear_rally_point(bldg_pos, fallback_lvid)
     return fallback_lvid, bldg_pos
 end
 
-local function spawn_single_prop(sec, spawn_vec, lvid, gvid)
+local function spawn_single_prop(sec, spawn_vec, lvid, gvid, yaw_rad)
     if not (sec and ini_sys and ini_sys:section_exist(sec)) then
         return nil
     end
@@ -298,10 +312,13 @@ local function spawn_single_prop(sec, spawn_vec, lvid, gvid)
         zftl_events.debug_log("building", "alife_create failed for prop '%s': %s", tostring(sec), tostring(se_obj))
         return nil
     end
+    if yaw_rad and yaw_rad ~= 0 then
+        pcall(function() se_obj.angle = vector():set(0, yaw_rad, 0) end)
+    end
     return se_obj.id
 end
 
-local function spawn_prop_object(tpl, pos, rally_lvid)
+local function spawn_prop_object(tpl, pos, rally_lvid, base_yaw_deg)
     if not (alife_create and db and db.actor) then
         return nil, {}
     end
@@ -331,21 +348,24 @@ local function spawn_prop_object(tpl, pos, rally_lvid)
     end
 
     local gvid = db.actor:game_vertex_id()
+    local byaw = math_rad(tonumber(base_yaw_deg) or 0)
+    local cos_y, sin_y = math_cos(byaw), math.sin(byaw)
     local prop_ids = {}
-    local main_id = spawn_single_prop(sec, spawn_vec, lvid, gvid)
+    local main_id = spawn_single_prop(sec, spawn_vec, lvid, gvid, byaw)
     if main_id then
         prop_ids[#prop_ids + 1] = main_id
     end
 
-    -- Spawn multi-prop S.T.A.L.K.E.R. prefab sub-elements if defined
+    -- Spawn multi-prop S.T.A.L.K.E.R. prefab sub-elements if defined (rotated around base_yaw_deg)
     if tpl and type(tpl.extra_props) == "table" then
         for i = 1, #tpl.extra_props do
             local ep = tpl.extra_props[i]
             if ep and ep.section then
-                local sx = spawn_vec.x + (ep.dx or 0.0)
-                local sz = spawn_vec.z + (ep.dz or 0.0)
+                local rdx = (ep.dx or 0.0) * cos_y - (ep.dz or 0.0) * sin_y
+                local rdz = (ep.dx or 0.0) * sin_y + (ep.dz or 0.0) * cos_y
+                local sx = spawn_vec.x + rdx
+                local sz = spawn_vec.z + rdz
                 local sy = spawn_vec.y + (ep.dy or 0.0)
-                -- Ground-snap floor-level sub-props (dy == 0) so slopes stay neat
                 if (ep.dy or 0.0) == 0.0 and zftl_raycast and zftl_raycast.get_ground_y then
                     local gy, ok_gy = zftl_raycast.get_ground_y(sx, sz, spawn_vec.y)
                     if ok_gy and gy then
@@ -353,7 +373,8 @@ local function spawn_prop_object(tpl, pos, rally_lvid)
                     end
                 end
                 local sub_vec = vector():set(sx, sy, sz)
-                local sub_id = spawn_single_prop(ep.section, sub_vec, lvid, gvid)
+                local sub_yaw = byaw + math_rad(tonumber(ep.yaw_deg or ep.yaw) or 0)
+                local sub_id = spawn_single_prop(ep.section, sub_vec, lvid, gvid, sub_yaw)
                 if sub_id then
                     prop_ids[#prop_ids + 1] = sub_id
                 end
@@ -362,6 +383,98 @@ local function spawn_prop_object(tpl, pos, rally_lvid)
     end
 
     return main_id, prop_ids
+end
+
+local function clear_placement_ghost()
+    if alife_object and alife_release and type(ghost_state.prop_ids) == "table" then
+        for i = 1, #ghost_state.prop_ids do
+            local se = alife_object(ghost_state.prop_ids[i])
+            if se then pcall(alife_release, se) end
+        end
+    end
+    ghost_state.prop_ids     = {}
+    ghost_state.bldg_type    = nil
+    ghost_state.pos          = nil
+    ghost_state.yaw_deg      = 0
+    ghost_state.shader_valid = nil
+end
+
+local function apply_ghost_shader_to_ids(ids, is_valid)
+    local sh = is_valid and GHOST_SHADER_OK or GHOST_SHADER_BAD
+    local all_applied = (#ids > 0)
+    for i = 1, #ids do
+        local obj = level and level.object_by_id and level.object_by_id(ids[i]) or nil
+        if obj and obj.set_shader then
+            local applied_one = false
+            if obj.get_default_shaders then
+                local ok_d, defs = pcall(function() return obj:get_default_shaders(false) end)
+                if not (ok_d and type(defs) == "table") then
+                    ok_d, defs = pcall(function() return obj:get_default_shaders() end)
+                end
+                if ok_d and type(defs) == "table" then
+                    for raw_idx, info in pairs(defs) do
+                        local idx = tonumber(raw_idx)
+                        if idx ~= nil then
+                            local tex = (type(info) == "table" and info.texture) or GHOST_FALLBACK_TEX
+                            if pcall(function() obj:set_shader(idx, sh, tex, false) end) then
+                                applied_one = true
+                            end
+                        end
+                    end
+                end
+            end
+            if not applied_one then
+                pcall(function() obj:set_shader(0, sh, GHOST_FALLBACK_TEX, false) end)
+            end
+        else
+            all_applied = false
+        end
+    end
+    return all_applied
+end
+
+local function sync_placement_ghost()
+    if not (placement_state.active and placement_state.bldg_type and placement_state.pos) then
+        if #ghost_state.prop_ids > 0 then
+            clear_placement_ghost()
+        end
+        return
+    end
+
+    local p = placement_state.pos
+    local yaw = placement_state.yaw_deg or 0
+    local need_respawn = (#ghost_state.prop_ids == 0)
+        or (ghost_state.bldg_type ~= placement_state.bldg_type)
+        or (ghost_state.yaw_deg ~= yaw)
+        or (not ghost_state.pos)
+        or (dist_2d_sqr(ghost_state.pos, p) > (0.45 * 0.45))
+
+    if need_respawn then
+        clear_placement_ghost()
+        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(placement_state.bldg_type) or nil
+        if tpl then
+            local _, ids = spawn_prop_object(tpl, p, placement_state.lvid, yaw)
+            ghost_state.prop_ids     = ids or {}
+            ghost_state.bldg_type    = placement_state.bldg_type
+            ghost_state.pos          = { x = p.x, y = p.y, z = p.z }
+            ghost_state.yaw_deg      = yaw
+            ghost_state.shader_valid = nil
+        end
+    end
+
+    local want_valid = (placement_state.valid == true)
+    if ghost_state.shader_valid ~= want_valid then
+        if apply_ghost_shader_to_ids(ghost_state.prop_ids, want_valid) then
+            ghost_state.shader_valid = want_valid
+        end
+    end
+end
+
+function rotate_placement_ghost(delta_deg)
+    if not placement_state.active then return false end
+    placement_state.yaw_deg = ((placement_state.yaw_deg or 0) + (delta_deg or 45)) % 360
+    sync_placement_ghost()
+    return true
 end
 
 local function release_prop_object(prop_id)
@@ -559,6 +672,7 @@ end
 -- Initialization
 -- ---------------------------------------------------------------------------
 function cancel_free_placement()
+    clear_placement_ghost()
     placement_state.active            = false
     placement_state.mode              = nil
     placement_state.bldg_type         = nil
@@ -567,6 +681,7 @@ function cancel_free_placement()
     placement_state.pos               = nil
     placement_state.lvid              = nil
     placement_state.hovered_socket_id = nil
+    placement_state.yaw_deg           = 0
 end
 
 function init_level(level_name)
@@ -1158,6 +1273,7 @@ function update_placement_preview(world_pos, faction_id, ui_x, ui_y)
         placement_state.reason            = sock and "click_socket" or "hover_green_socket"
         placement_state.pos               = sock and sock.pos or nil
         placement_state.lvid              = sock and sock.rally_lvid or nil
+        sync_placement_ghost()
         return placement_state
     end
     local ok, reason, pos, lvid = validate_free_placement(fac, placement_state.bldg_type, world_pos)
@@ -1165,6 +1281,7 @@ function update_placement_preview(world_pos, faction_id, ui_x, ui_y)
     placement_state.reason      = reason
     placement_state.pos         = pos
     placement_state.lvid        = lvid
+    sync_placement_ghost()
     return placement_state
 end
 

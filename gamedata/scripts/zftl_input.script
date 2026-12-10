@@ -323,6 +323,11 @@ function on_key_event(dik, is_pressed, is_over_hud)
             if zftl_ui and zftl_ui.toggle_worker_build then
                 zftl_ui.toggle_worker_build()
             end
+        elseif dik == DIK_keys.DIK_R then
+            -- Rotate active 3D building placement ghost in 45-degree increments
+            if zftl_building and zftl_building.rotate_placement_ghost then
+                zftl_building.rotate_placement_ghost(45)
+            end
         elseif dik == DIK_keys.DIK_N then
             if zftl_fow_3d and zftl_fow_3d.toggle_nvg then
                 zftl_fow_3d.toggle_nvg()
