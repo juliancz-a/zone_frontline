@@ -4,6 +4,7 @@
 struct v2p_zftl_ring
 {
 	float3 center_w : TEXCOORD0;
+	float4 clip_p   : TEXCOORD1;
 	float4 hpos     : SV_Position;
 };
 
@@ -21,8 +22,10 @@ v2p_zftl_ring _main(v_model v)
 		v.P.z >= 0.0 ? 1.0 : -1.0
 	);
 	float3 world_p = center_w + dir * float3(36.0, 14.0, 36.0);
+	float4 hpos    = mul(m_VP, float4(world_p, 1.0));
 	o.center_w = center_w;
-	o.hpos     = mul(m_VP, float4(world_p, 1.0));
+	o.clip_p   = hpos;
+	o.hpos     = hpos;
 	return o;
 }
 

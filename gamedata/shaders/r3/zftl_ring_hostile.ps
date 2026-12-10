@@ -3,6 +3,7 @@
 struct v2p_zftl_ring
 {
 	float3 center_w : TEXCOORD0;
+	float4 clip_p   : TEXCOORD1;
 	float4 hpos     : SV_Position;
 };
 
@@ -16,8 +17,7 @@ float4 main(v2p_zftl_ring I) : SV_Target
 	if (P_raw.z <= 0.05)
 		discard;
 
-	float2 uv     = I.hpos.xy * pos_decompression_params2.zw;
-	float2 ndc    = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+	float2 ndc    = I.clip_p.xy / max(0.0001, I.clip_p.w);
 	float3 P_view = float3(
 		P_raw.z * ndc.x / m_P._11,
 		P_raw.z * ndc.y / m_P._22,

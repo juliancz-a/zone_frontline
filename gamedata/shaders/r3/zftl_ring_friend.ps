@@ -3,11 +3,12 @@
 struct v2p_zftl_ring
 {
 	float3 center_w : TEXCOORD0;
+	float4 clip_p   : TEXCOORD1;
 	float4 hpos     : SV_Position;
 };
 
 // Shared terrain-projected ring evaluator (reconstructs exact world Pw from $user$position)
-float eval_terrain_ring(float4 hpos, float3 center_w, float radius_m, float width_m, float dash_count, float pulse_speed)
+float eval_terrain_ring(float4 hpos, float4 clip_p, float3 center_w, float radius_m, float width_m, float dash_count, float pulse_speed)
 {
 #ifndef USE_MSAA
 	float4 P_raw = s_position.Load(int3(hpos.xy, 0));
@@ -17,8 +18,7 @@ float eval_terrain_ring(float4 hpos, float3 center_w, float radius_m, float widt
 	if (P_raw.z <= 0.05)
 		discard;
 
-	float2 uv     = hpos.xy * pos_decompression_params2.zw;
-	float2 ndc    = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+	float2 ndc    = clip_p.xy / max(0.0001, clip_p.w);
 	float3 P_view = float3(
 		P_raw.z * ndc.x / m_P._11,
 		P_raw.z * ndc.y / m_P._22,
@@ -45,7 +45,7 @@ float eval_terrain_ring(float4 hpos, float3 center_w, float radius_m, float widt
 // Friendly Base / Territory Perimeter Ring (always visible, very subtle Loner Green)
 float4 main(v2p_zftl_ring I) : SV_Target
 {
-	float m = eval_terrain_ring(I.hpos, I.center_w, 32.0, 0.55, 36.0, 0.35);
+	float m = eval_terrain_ring(I.hpos, I.clip_p, I.center_w, 32.0, 0.55, 36.0, 0.35);
 	float3 col = float3(0.30, 0.92, 0.45);
 	return float4(col, m * 0.24);
 }
