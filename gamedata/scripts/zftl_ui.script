@@ -255,6 +255,9 @@ function ZFTL_HudWnd:__init()
     if zftl_pda and zftl_pda.init then
         zftl_pda.init(self)
     end
+    if zftl_sdk_studio and zftl_sdk_studio.init then
+        zftl_sdk_studio.init(self)
+    end
 end
 
 function ZFTL_HudWnd:__finalize()
@@ -869,9 +872,11 @@ function ZFTL_HudWnd:CloseAllDrawers()
     if self.tech_panel then self.tech_panel:Show(false) end
     if self.diplo_panel then self.diplo_panel:Show(false) end
     if zftl_pda and zftl_pda.close then zftl_pda.close() end
+    if zftl_sdk_studio and zftl_sdk_studio.close then zftl_sdk_studio.close() end
 end
 
 function ZFTL_HudWnd:IsCursorOverHud()
+    if zftl_sdk_studio and zftl_sdk_studio.is_cursor_over and zftl_sdk_studio.is_cursor_over() then return true end
     if zftl_pda and zftl_pda.is_cursor_over and zftl_pda.is_cursor_over() then return true end
     if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
     if self.score_panel and self.score_panel:IsCursorOverWindow() then return true end
@@ -1318,6 +1323,10 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
             end
             if cur_armed_cmd and zftl_input and zftl_input.set_armed_command then
                 zftl_input.set_armed_command(nil)
+                return true
+            end
+            if zftl_sdk_studio and zftl_sdk_studio.is_open and zftl_sdk_studio.is_open() then
+                zftl_sdk_studio.close()
                 return true
             end
             if zftl_pda and zftl_pda.is_open and zftl_pda.is_open() then
@@ -2865,6 +2874,9 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:RefreshCmdCard()
     if zftl_pda and zftl_pda.on_fast_tick then
         zftl_pda.on_fast_tick()
+    end
+    if zftl_sdk_studio and zftl_sdk_studio.on_fast_tick then
+        zftl_sdk_studio.on_fast_tick()
     end
 end
 

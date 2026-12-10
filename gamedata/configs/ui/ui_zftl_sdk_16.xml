@@ -1,0 +1,168 @@
+<w>
+	<!-- Top Viewport Toolbar (16:9 — Center 3D Viewport Stays 100% Open Below!) -->
+	<sdk_toolbar x="266" y="46" width="492" height="32" stretch="1">
+		<bg x="0" y="0" width="492" height="32" stretch="1">
+			<texture r="14" g="18" b="16" a="230">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<btn_step x="6" y="4" width="76" height="24" stretch="1">
+			<text r="185" g="235" b="250" font="letterica16" align="c" vert_align="c">Step: 0.5m</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_step>
+		<btn_rot x="86" y="4" width="74" height="24" stretch="1">
+			<text r="185" g="235" b="250" font="letterica16" align="c" vert_align="c">Rot: 15</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_rot>
+		<btn_fow x="164" y="4" width="72" height="24" stretch="1">
+			<text r="245" g="215" b="110" font="letterica16" align="c" vert_align="c">FoW: ON</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_fow>
+		<btn_nvg x="240" y="4" width="60" height="24" stretch="1">
+			<text r="130" g="245" b="155" font="letterica16" align="c" vert_align="c">NVG</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_nvg>
+		<btn_spawn x="304" y="4" width="76" height="24" stretch="1">
+			<text r="145" g="245" b="175" font="letterica16" align="c" vert_align="c">Stage 3D</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_spawn>
+		<btn_export x="384" y="4" width="70" height="24" stretch="1">
+			<text r="250" g="210" b="95" font="letterica16" align="c" vert_align="c">Export</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_export>
+		<btn_close x="458" y="4" width="28" height="24" stretch="1">
+			<text r="245" g="120" b="110" font="letterica16" align="c" vert_align="c">X</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+	</sdk_toolbar>
+
+	<!-- Left Dock: Mode Tabs, Direct Building/Map/Unit List & Prefab Hierarchy -->
+	<sdk_left x="8" y="46" width="252" height="676" stretch="1">
+		<bg x="0" y="0" width="252" height="676" stretch="1">
+			<texture r="14" g="18" b="16" a="236">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<header x="8" y="6" width="236" height="20" stretch="1">
+			<text r="120" g="245" b="255" font="letterica16" align="c" vert_align="c">ZFTL 3D SDK STUDIO (F6)</text>
+		</header>
+		<mode_1 x="6"   y="28" width="58" height="22" stretch="1">
+			<text r="220" g="235" b="220" font="letterica16" align="c" vert_align="c">Prefab</text>
+			<texture>ui_button_ordinary</texture>
+		</mode_1>
+		<mode_2 x="66"  y="28" width="58" height="22" stretch="1">
+			<text r="220" g="235" b="220" font="letterica16" align="c" vert_align="c">Map</text>
+			<texture>ui_button_ordinary</texture>
+		</mode_2>
+		<mode_3 x="126" y="28" width="58" height="22" stretch="1">
+			<text r="220" g="235" b="220" font="letterica16" align="c" vert_align="c">Units</text>
+			<texture>ui_button_ordinary</texture>
+		</mode_3>
+		<mode_4 x="186" y="28" width="60" height="22" stretch="1">
+			<text r="220" g="235" b="220" font="letterica16" align="c" vert_align="c">Sandbx</text>
+			<texture>ui_button_ordinary</texture>
+		</mode_4>
+
+		<list_hdr x="8" y="54" width="236" height="18" stretch="1">
+			<text r="235" g="205" b="110" font="letterica16" align="l" vert_align="c">BUILDINGS</text>
+		</list_hdr>
+
+		<list_row x="8" y="74" width="236" height="22" stretch="1">
+			<text r="220" g="228" b="220" font="letterica16" align="l" vert_align="c"></text>
+			<texture>ui_button_ordinary</texture>
+		</list_row>
+
+		<btn_lprev x="8"   y="366" width="60" height="20" stretch="1">
+			<text r="205" g="215" b="205" font="letterica16" align="c" vert_align="c">&lt; Pg</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_lprev>
+		<lbl_lpage x="72"  y="366" width="108" height="20" stretch="1">
+			<text r="185" g="200" b="185" font="letterica16" align="c" vert_align="c">1/1</text>
+		</lbl_lpage>
+		<btn_lnext x="184" y="366" width="60" height="20" stretch="1">
+			<text r="205" g="215" b="205" font="letterica16" align="c" vert_align="c">Pg &gt;</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_lnext>
+
+		<part_hdr x="8" y="392" width="236" height="18" stretch="1">
+			<text r="120" g="245" b="255" font="letterica16" align="l" vert_align="c">PREFAB PARTS (CLICK TO SELECT)</text>
+		</part_hdr>
+
+		<part_row x="8" y="412" width="236" height="22" stretch="1">
+			<text r="215" g="235" b="245" font="letterica16" align="l" vert_align="c"></text>
+			<texture>ui_button_ordinary</texture>
+		</part_row>
+
+		<status_txt x="8" y="646" width="236" height="24" stretch="1">
+			<text r="145" g="245" b="165" font="letterica16" align="l" vert_align="c">Orbit: MMB/Q/E | Zoom: Wheel</text>
+		</status_txt>
+	</sdk_left>
+
+	<!-- Right Dock: Transform Gizmo (Move/Rotate/Scale), Prop Browser & Live Stats -->
+	<sdk_right x="764" y="46" width="252" height="676" stretch="1">
+		<bg x="0" y="0" width="252" height="676" stretch="1">
+			<texture r="14" g="18" b="16" a="236">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<sel_hdr x="8" y="6" width="236" height="20" stretch="1">
+			<text r="245" g="210" b="105" font="letterica16" align="c" vert_align="c">INSPECTOR &amp; TRANSFORM</text>
+		</sel_hdr>
+		<sel_name x="8" y="28" width="236" height="20" stretch="1">
+			<text r="140" g="245" b="255" font="letterica16" align="c" vert_align="c">[ROOT] zftl_prop_hq</text>
+		</sel_name>
+
+		<lbl_x x="8"   y="54" width="68" height="22" stretch="1"><text r="245" g="120" b="110" font="letterica16" align="l" vert_align="c">Pos X:</text></lbl_x>
+		<btn_xm x="78"  y="54" width="38" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">-</text><texture>ui_button_ordinary</texture></btn_xm>
+		<val_x  x="118" y="54" width="84" height="22" stretch="1"><text r="235" g="240" b="235" font="letterica16" align="c" vert_align="c">0.00</text></val_x>
+		<btn_xp x="204" y="54" width="40" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">+</text><texture>ui_button_ordinary</texture></btn_xp>
+
+		<lbl_y x="8"   y="80" width="68" height="22" stretch="1"><text r="120" g="245" b="130" font="letterica16" align="l" vert_align="c">Pos Y:</text></lbl_y>
+		<btn_ym x="78"  y="80" width="38" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">-</text><texture>ui_button_ordinary</texture></btn_ym>
+		<val_y  x="118" y="80" width="84" height="22" stretch="1"><text r="235" g="240" b="235" font="letterica16" align="c" vert_align="c">0.00</text></val_y>
+		<btn_yp x="204" y="80" width="40" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">+</text><texture>ui_button_ordinary</texture></btn_yp>
+
+		<lbl_z x="8"   y="106" width="68" height="22" stretch="1"><text r="115" g="185" b="255" font="letterica16" align="l" vert_align="c">Pos Z:</text></lbl_z>
+		<btn_zm x="78"  y="106" width="38" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">-</text><texture>ui_button_ordinary</texture></btn_zm>
+		<val_z  x="118" y="106" width="84" height="22" stretch="1"><text r="235" g="240" b="235" font="letterica16" align="c" vert_align="c">0.00</text></val_z>
+		<btn_zp x="204" y="106" width="40" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">+</text><texture>ui_button_ordinary</texture></btn_zp>
+
+		<lbl_rot x="8"   y="132" width="68" height="22" stretch="1"><text r="245" g="205" b="95" font="letterica16" align="l" vert_align="c">Yaw:</text></lbl_rot>
+		<btn_rm  x="78"  y="132" width="38" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">-</text><texture>ui_button_ordinary</texture></btn_rm>
+		<val_rot x="118" y="132" width="84" height="22" stretch="1"><text r="235" g="240" b="235" font="letterica16" align="c" vert_align="c">0 deg</text></val_rot>
+		<btn_rp  x="204" y="132" width="40" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">+</text><texture>ui_button_ordinary</texture></btn_rp>
+
+		<lbl_sc x="8"   y="158" width="68" height="22" stretch="1"><text r="225" g="155" b="255" font="letterica16" align="l" vert_align="c">Scale:</text></lbl_sc>
+		<btn_sm x="78"  y="158" width="38" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">-</text><texture>ui_button_ordinary</texture></btn_sm>
+		<val_sc x="118" y="158" width="84" height="22" stretch="1"><text r="235" g="240" b="235" font="letterica16" align="c" vert_align="c">1.00x</text></val_sc>
+		<btn_sp x="204" y="158" width="40" height="22" stretch="1"><text r="235" g="235" b="235" font="letterica16" align="c" vert_align="c">+</text><texture>ui_button_ordinary</texture></btn_sp>
+
+		<btn_snap x="8"   y="188" width="76" height="22" stretch="1"><text r="150" g="240" b="170" font="letterica16" align="c" vert_align="c">Snap Y</text><texture>ui_button_ordinary</texture></btn_snap>
+		<btn_dup  x="88"  y="188" width="76" height="22" stretch="1"><text r="180" g="230" b="255" font="letterica16" align="c" vert_align="c">Dup Part</text><texture>ui_button_ordinary</texture></btn_dup>
+		<btn_del  x="168" y="188" width="76" height="22" stretch="1"><text r="250" g="130" b="120" font="letterica16" align="c" vert_align="c">Del Part</text><texture>ui_button_ordinary</texture></btn_del>
+
+		<cat_hdr x="8" y="218" width="150" height="18" stretch="1"><text r="235" g="205" b="110" font="letterica16" align="l" vert_align="c">PROP CATALOG</text></cat_hdr>
+		<btn_catmode x="160" y="216" width="84" height="20" stretch="1"><text r="130" g="245" b="255" font="letterica16" align="c" vert_align="c">Mode: +Add</text><texture>ui_button_ordinary</texture></btn_catmode>
+
+		<cat_1 x="8"   y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Struct</text><texture>ui_button_ordinary</texture></cat_1>
+		<cat_2 x="68"  y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Crates</text><texture>ui_button_ordinary</texture></cat_2>
+		<cat_3 x="128" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Tech</text><texture>ui_button_ordinary</texture></cat_3>
+		<cat_4 x="188" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Cover</text><texture>ui_button_ordinary</texture></cat_4>
+
+		<cat_row x="8" y="264" width="236" height="22" stretch="1">
+			<text r="220" g="228" b="220" font="letterica16" align="l" vert_align="c"></text>
+			<texture>ui_button_ordinary</texture>
+		</cat_row>
+
+		<stat_hdr x="8" y="454" width="236" height="18" stretch="1"><text r="235" g="205" b="110" font="letterica16" align="l" vert_align="c">TEMPLATE STATS (LIVE)</text></stat_hdr>
+		<stat_info x="8" y="474" width="236" height="40" stretch="1"><text r="205" g="220" b="205" font="letterica16" align="l" vert_align="t" complex_mode="1"></text></stat_info>
+
+		<btn_st1m x="8"   y="520" width="114" height="22" stretch="1"><text r="235" g="210" b="140" font="letterica16" align="c" vert_align="c">Cost -100</text><texture>ui_button_ordinary</texture></btn_st1m>
+		<btn_st1p x="130" y="520" width="114" height="22" stretch="1"><text r="235" g="210" b="140" font="letterica16" align="c" vert_align="c">Cost +100</text><texture>ui_button_ordinary</texture></btn_st1p>
+
+		<btn_st2m x="8"   y="546" width="114" height="22" stretch="1"><text r="150" g="235" b="170" font="letterica16" align="c" vert_align="c">HP -200</text><texture>ui_button_ordinary</texture></btn_st2m>
+		<btn_st2p x="130" y="546" width="114" height="22" stretch="1"><text r="150" g="235" b="170" font="letterica16" align="c" vert_align="c">HP +200</text><texture>ui_button_ordinary</texture></btn_st2p>
+
+		<btn_st3m x="8"   y="572" width="114" height="22" stretch="1"><text r="140" g="225" b="250" font="letterica16" align="c" vert_align="c">Sight -10</text><texture>ui_button_ordinary</texture></btn_st3m>
+		<btn_st3p x="130" y="572" width="114" height="22" stretch="1"><text r="140" g="225" b="250" font="letterica16" align="c" vert_align="c">Sight +10</text><texture>ui_button_ordinary</texture></btn_st3p>
+
+		<btn_apply x="8"   y="606" width="114" height="26" stretch="1"><text r="120" g="255" b="145" font="letterica16" align="c" vert_align="c">Apply Live</text><texture>ui_button_ordinary</texture></btn_apply>
+		<btn_clear x="130" y="606" width="114" height="26" stretch="1"><text r="250" g="150" b="130" font="letterica16" align="c" vert_align="c">Clear 3D</text><texture>ui_button_ordinary</texture></btn_clear>
+
+		<btn_save  x="8"   y="638" width="236" height="28" stretch="1"><text r="255" g="220" b="100" font="letterica16" align="c" vert_align="c">EXPORT .LTX -> _sdk_exports/</text><texture>ui_button_ordinary</texture></btn_save>
+	</sdk_right>
+</w>

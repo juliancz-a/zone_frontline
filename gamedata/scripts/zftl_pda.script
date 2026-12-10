@@ -261,6 +261,13 @@ local function build_list_entries()
         local p_fac_cur = p_fac
 
         rows[#rows + 1] = {
+            text = ">>> [OPEN FULL 3D SDK STUDIO WORKBENCH (Hotkey: F6)] <<<",
+            fn   = function()
+                close()
+                if zftl_sdk_studio and zftl_sdk_studio.open then zftl_sdk_studio.open() end
+            end,
+        }
+        rows[#rows + 1] = {
             text = string_format("[DEBUG] Fog of War: %s  (Click to Toggle | Hotkey: F7)", fow_on and "ON" or "OFF"),
             fn   = function()
                 if zftl_fog and zftl_fog.set_enabled then zftl_fog.set_enabled(not fow_on)

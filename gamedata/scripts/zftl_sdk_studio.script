@@ -1,0 +1,835 @@
+--[[
+    Zone Frontline — 3-Column Split-Viewport Native 3D SDK Studio (zftl_sdk_studio.script)
+
+    Toggled via `F6` (or from the 2D Command PDA). Leaves the entire center 3D
+    viewport open so you can orbit (MMB/Q/E), zoom (Wheel), and inspect live 3D
+    prefabs while editing:
+      - Direct clickable list of ALL Buildings, Map Sockets/Nodes, Units & Sandbox tools
+      - Prefab Hierarchy list (click any part to highlight it in bright Cyan in 3D!)
+      - Full Transform Gizmo: Move (X/Y/Z with 0.1/0.5/1.0m step), Rotate (Yaw 5/15/45 deg),
+        Visual Scale (0.50x..2.00x GPU shader for decorative sub-props), Snap Y, Dup, Delete
+      - Categorized Prop Catalog Browser (Add Sub-Prop or Swap Model in 1 click)
+      - Live Runtime Apply + Direct `.ltx` export to `gamedata/configs/zftl/_sdk_exports/`
+--]]
+
+local pairs         = pairs
+local tostring      = tostring
+local tonumber      = tonumber
+local type          = type
+local pcall         = pcall
+local table_sort    = table.sort
+local table_concat  = table.concat
+local string_format = string.format
+local math_floor    = math.floor
+local math_max      = math.max
+local math_min      = math.min
+local math_rad      = math.rad
+local vector        = vector
+local vector2       = vector2
+
+local MAX_LEFT_ROWS = 12
+local MAX_PART_ROWS = 9
+local MAX_CAT_ROWS  = 7
+
+local MOVE_STEPS    = { 0.1, 0.5, 1.0 }
+local ROT_STEPS     = { 5, 15, 45 }
+local SCALE_STEPS   = { 0.50, 0.75, 1.00, 1.25, 1.50, 2.00 }
+local SCALE_SHADERS = {
+    [0.50] = "models\\zftl_scale_050",
+    [0.75] = "models\\zftl_scale_075",
+    [1.25] = "models\\zftl_scale_125",
+    [1.50] = "models\\zftl_scale_150",
+    [2.00] = "models\\zftl_scale_200",
+}
+local SEL_SHADER    = "models\\zftl_sdk_sel"
+local FALLBACK_TEX  = "act\\act_stalker_neutral_1"
+
+local PROP_CATEGORIES = {
+    [1] = { "zftl_prop_hq", "zftl_prop_barracks", "zftl_prop_workshop", "zftl_prop_trader", "zftl_prop_watchtower", "ph_tent", "awr_tiski" },
+    [2] = { "zftl_sub_crate_metal", "zftl_sub_crate_wood", "zftl_sub_crate_large", "zftl_sub_barrel", "box_metall_01", "box_wood_02", "bochka_close_1" },
+    [3] = { "zftl_sub_generator", "zftl_sub_radio", "zftl_sub_speaker", "zftl_sub_scanner", "zftl_sub_lamp", "zftl_sub_table", "zftl_prop_turret" },
+    [4] = { "zftl_prop_sandbag", "zftl_prop_wire", "zftl_sub_fence", "zftl_sub_target", "debris_01", "wood_fence_1", "wood_fence_2" },
+}
+
+-- Studio UI & Editor State
+local ui              = nil
+local is_shown        = false
+local active_mode     = 1 -- 1=Prefabs, 2=Map, 3=Units, 4=Sandbox
+local left_page       = 1
+local step_idx        = 2 -- 0.5m
+local rot_idx         = 2 -- 15 deg
+local cat_idx         = 1
+local cat_swap_mode   = false -- false = +Add, true = Swap Model
+local status_msg      = "Orbit: MMB/Q/E | Wheel: Zoom"
+
+-- Active Prefab Editor State
+local cur_bldg_id     = nil
+local cur_root_sec    = "zftl_prop_hq"
+local cur_root_yaw    = 0
+local cur_parts       = {} -- { { sec=..., dx=0, dy=0, dz=0, yaw=0, scale=1.0 }, ... }
+local sel_part_idx    = 0  -- 0 = ROOT, 1..#cur_parts = sub-prop
+local stage_pos       = nil
+local stage_prop_ids  = {} -- [0] = root_id, [1..N] = sub_id
+local pending_shaders = false
+
+-- Active Map / Unit selection
+local cur_map_kind    = nil -- "socket" | "node"
+local cur_map_id      = nil
+local cur_unit_id     = nil
+
+local left_entries    = {}
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+local function sorted_keys(tbl)
+    local out = {}
+    if type(tbl) == "table" then
+        for k, _ in pairs(tbl) do out[#out + 1] = tostring(k) end
+        table_sort(out)
+    end
+    return out
+end
+
+local function get_cam_focus()
+    local p = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
+        or (db and db.actor and db.actor:position())
+    if not p then return { x = 0, y = 0, z = 0 } end
+    local gy = p.y
+    if zftl_raycast and zftl_raycast.get_ground_y then
+        local y_hit, ok = zftl_raycast.get_ground_y(p.x, p.z, p.y)
+        if ok and y_hit then gy = y_hit end
+    end
+    return { x = tonumber(p.x) or 0, y = tonumber(gy) or 0, z = tonumber(p.z) or 0 }
+end
+
+local function apply_shader_to_id(obj_id, shader_name)
+    local obj = obj_id and level and level.object_by_id and level.object_by_id(obj_id) or nil
+    if not (obj and obj.set_shader) then return false end
+    local applied = false
+    if obj.get_default_shaders then
+        local ok_d, defs = pcall(function() return obj:get_default_shaders(false) end)
+        if not (ok_d and type(defs) == "table") then
+            ok_d, defs = pcall(function() return obj:get_default_shaders() end)
+        end
+        if ok_d and type(defs) == "table" then
+            for raw_idx, info in pairs(defs) do
+                local idx = tonumber(raw_idx)
+                if idx ~= nil then
+                    local tex = (type(info) == "table" and info.texture) or FALLBACK_TEX
+                    if pcall(function() obj:set_shader(idx, shader_name, tex, false) end) then
+                        applied = true
+                    end
+                end
+            end
+        end
+    end
+    if not applied then
+        applied = pcall(function() obj:set_shader(0, shader_name, FALLBACK_TEX, false) end)
+    end
+    return applied
+end
+
+local function reset_shader_on_id(obj_id)
+    local obj = obj_id and level and level.object_by_id and level.object_by_id(obj_id) or nil
+    if not (obj and obj.reset_shader) then return false end
+    for i = 0, 4 do pcall(function() obj:reset_shader(i, false) end) end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Live 3D Prefab Stage Management
+-- ---------------------------------------------------------------------------
+function clear_stage()
+    if alife_object and alife_release then
+        for _, pid in pairs(stage_prop_ids) do
+            if pid then
+                local se = alife_object(pid)
+                if se then pcall(alife_release, se) end
+            end
+        end
+    end
+    stage_prop_ids  = {}
+    pending_shaders = false
+end
+
+local function sync_stage_shaders()
+    if not pending_shaders then return end
+    local all_done = true
+    for idx, pid in pairs(stage_prop_ids) do
+        local obj = pid and level and level.object_by_id and level.object_by_id(pid) or nil
+        if obj then
+            if idx == sel_part_idx then
+                apply_shader_to_id(pid, SEL_SHADER)
+            else
+                local sc = (idx > 0 and cur_parts[idx] and cur_parts[idx].scale) or 1.0
+                local sh = SCALE_SHADERS[sc]
+                if sh then
+                    apply_shader_to_id(pid, sh)
+                else
+                    reset_shader_on_id(pid)
+                end
+            end
+        else
+            all_done = false
+        end
+    end
+    if all_done then
+        pending_shaders = false
+    end
+end
+
+local function respawn_stage(at_pos)
+    clear_stage()
+    if not (alife_create and db and db.actor and ini_sys) then return end
+    local base = at_pos or stage_pos or get_cam_focus()
+    stage_pos = { x = base.x, y = base.y, z = base.z }
+
+    local lvid = db.actor:level_vertex_id()
+    if zftl_raycast and zftl_raycast.find_nearest_lvid then
+        local lv = zftl_raycast.find_nearest_lvid(vector():set(base.x, base.y, base.z), 16.0)
+        if lv and lv < 4294967295 then lvid = lv end
+    end
+    local gvid = db.actor:game_vertex_id()
+
+    local function place_part(idx, sec, dx, dy, dz, yaw_deg)
+        if not (sec and ini_sys:section_exist(sec)) then return end
+        local sx = stage_pos.x + (dx or 0)
+        local sz = stage_pos.z + (dz or 0)
+        local sy = stage_pos.y + (dy or 0)
+        if (dy or 0) == 0 and zftl_raycast and zftl_raycast.get_ground_y then
+            local gy, ok = zftl_raycast.get_ground_y(sx, sz, stage_pos.y)
+            if ok and gy then sy = gy end
+        end
+        local ok, se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid)
+        if ok and se then
+            if yaw_deg and yaw_deg ~= 0 then
+                pcall(function() se.angle = vector():set(0, math_rad(yaw_deg), 0) end)
+            end
+            stage_prop_ids[idx] = se.id
+        end
+    end
+
+    place_part(0, cur_root_sec, 0, 0, 0, cur_root_yaw)
+    for i = 1, #cur_parts do
+        local p = cur_parts[i]
+        place_part(i, p.sec, p.dx, p.dy, p.dz, (cur_root_yaw or 0) + (p.yaw or 0))
+    end
+    pending_shaders = true
+end
+
+local function load_building(bldg_id, auto_stage)
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bldg_id) or nil
+    if not tpl then return end
+    cur_bldg_id  = bldg_id
+    cur_root_sec = tpl.prop_section or tpl.fallback_prop or "zftl_prop_hq"
+    cur_root_yaw = tonumber(tpl.root_yaw) or 0
+    sel_part_idx = 0
+    cur_parts    = {}
+
+    if type(tpl.extra_props) == "table" then
+        for i = 1, #tpl.extra_props do
+            local e = tpl.extra_props[i]
+            if type(e) == "table" and e.section then
+                cur_parts[#cur_parts + 1] = {
+                    sec   = tostring(e.section),
+                    dx    = tonumber(e.dx) or 0,
+                    dy    = tonumber(e.dy) or 0,
+                    dz    = tonumber(e.dz) or 0,
+                    yaw   = tonumber(e.yaw_deg or e.yaw) or 0,
+                    scale = tonumber(e.scale) or 1.0,
+                }
+            end
+        end
+    end
+    if auto_stage then
+        respawn_stage(stage_pos or get_cam_focus())
+    end
+    status_msg = "Loaded prefab: " .. tostring(bldg_id)
+end
+
+local function apply_prefab_to_registry()
+    if not cur_bldg_id then return end
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(cur_bldg_id) or nil
+    if not tpl then return end
+    tpl.prop_section = cur_root_sec
+    tpl.root_yaw     = cur_root_yaw
+    tpl.extra_props  = {}
+    for i = 1, #cur_parts do
+        local p = cur_parts[i]
+        tpl.extra_props[i] = {
+            section = p.sec,
+            dx      = p.dx,
+            dy      = p.dy,
+            dz      = p.dz,
+            yaw_deg = p.yaw,
+            scale   = p.scale,
+        }
+    end
+    status_msg = "Applied live to '" .. tostring(cur_bldg_id) .. "'"
+end
+
+local function export_active_ltx()
+    local function write_file(fname, content)
+        local path = "gamedata\\configs\\zftl\\_sdk_exports\\" .. fname
+        if getFS then
+            local ok, base = pcall(function() return getFS():update_path("$game_config$", "zftl\\_sdk_exports\\") end)
+            if ok and type(base) == "string" and base ~= "" then path = base .. fname end
+        end
+        if io and io.open then
+            local f = io.open(path, "w")
+            if f then
+                f:write(content)
+                f:close()
+                status_msg = "Exported: " .. fname
+                zftl_events.log("sdk_studio", "Exported '%s'", path)
+                return
+            end
+        end
+        zftl_events.log("sdk_studio", "=== Export %s ===\n%s", fname, content)
+        status_msg = "Logged: " .. fname
+    end
+
+    if active_mode == 1 and cur_bldg_id then
+        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(cur_bldg_id) or {}
+        local eps = {}
+        for i = 1, #cur_parts do
+            local p = cur_parts[i]
+            eps[#eps + 1] = string_format("%s:%.2f:%.2f:%.2f:%.0f:%.2f", p.sec, p.dx, p.dy, p.dz, p.yaw or 0, p.scale or 1.0)
+        end
+        local out = table_concat({
+            "; Zone Frontline 3D SDK Studio Export",
+            string_format("[zftl_bldg_%s]", tostring(cur_bldg_id)),
+            string_format("prop_section        = %s", tostring(cur_root_sec)),
+            string_format("extra_props         = %s", table_concat(eps, ", ")),
+            string_format("cost_rubles         = %d", tonumber(tpl.cost_rubles) or 1000),
+            string_format("cost_supplies       = %d", tonumber(tpl.cost_supplies) or 50),
+            string_format("max_hp              = %d", tonumber(tpl.max_hp) or 1500),
+            string_format("sight_radius        = %d", tonumber(tpl.sight_radius) or 70),
+            "",
+        }, "\n")
+        write_file("zftl_buildings_export.ltx", out)
+    elseif active_mode == 2 and zftl_sdk and zftl_sdk.pda_export_map then
+        status_msg = zftl_sdk.pda_export_map()
+    elseif active_mode == 3 and cur_unit_id then
+        local tpl = zftl_registry and zftl_registry.get_units and zftl_registry.get_units()[cur_unit_id] or nil
+        if tpl then
+            local out = table_concat({
+                "; Zone Frontline 3D SDK Studio Unit Export",
+                string_format("[zftl_unit_%s]", tostring(cur_unit_id)),
+                string_format("cost_rubles         = %d", tonumber(tpl.cost_rubles) or 650),
+                string_format("cost_supplies       = %d", tonumber(tpl.cost_supplies) or 30),
+                string_format("sight_radius        = %d", tonumber(tpl.sight_radius) or 65),
+                "",
+            }, "\n")
+            write_file("zftl_units_export.ltx", out)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Transform Operations (Right Dock)
+-- ---------------------------------------------------------------------------
+local function adjust_transform(axis, sign)
+    local step = MOVE_STEPS[step_idx] or 0.5
+    local rstep = ROT_STEPS[rot_idx] or 15
+
+    if active_mode == 1 then
+        if sel_part_idx == 0 then
+            if axis == "yaw" then
+                cur_root_yaw = (cur_root_yaw + sign * rstep) % 360
+                respawn_stage(stage_pos)
+            elseif axis == "x" or axis == "y" or axis == "z" then
+                stage_pos = stage_pos or get_cam_focus()
+                stage_pos[axis] = stage_pos[axis] + sign * step
+                respawn_stage(stage_pos)
+            end
+        elseif cur_parts[sel_part_idx] then
+            local p = cur_parts[sel_part_idx]
+            if axis == "x" then p.dx = p.dx + sign * step
+            elseif axis == "y" then p.dy = p.dy + sign * step
+            elseif axis == "z" then p.dz = p.dz + sign * step
+            elseif axis == "yaw" then p.yaw = ((p.yaw or 0) + sign * rstep) % 360
+            elseif axis == "scale" then
+                local cur_i = 3
+                for i = 1, #SCALE_STEPS do
+                    if math.abs(SCALE_STEPS[i] - (p.scale or 1.0)) < 0.05 then cur_i = i; break end
+                end
+                cur_i = math_max(1, math_min(#SCALE_STEPS, cur_i + sign))
+                p.scale = SCALE_STEPS[cur_i]
+            end
+            respawn_stage(stage_pos)
+        end
+    elseif active_mode == 2 and cur_map_id then
+        local target = nil
+        if cur_map_kind == "socket" and zftl_building and zftl_building.get_sockets then
+            target = zftl_building.get_sockets()[cur_map_id]
+        elseif cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes then
+            target = zftl_workers.get_nodes()[cur_map_id]
+        end
+        if target and target.pos and (axis == "x" or axis == "y" or axis == "z") then
+            target.pos[axis] = target.pos[axis] + sign * step
+            if cur_map_kind == "node" then target.gather_slots = nil end
+            status_msg = string_format("Moved %s", tostring(cur_map_id))
+        end
+    end
+    refresh()
+end
+
+-- ---------------------------------------------------------------------------
+-- Refresh All Studio Widgets
+-- ---------------------------------------------------------------------------
+function refresh()
+    if not (ui and is_shown) then return end
+
+    local fow_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true
+    ui.btn_step:TextControl():SetText(string_format("Step: %.1fm", MOVE_STEPS[step_idx]))
+    ui.btn_rot:TextControl():SetText(string_format("Rot: %d", ROT_STEPS[rot_idx]))
+    ui.btn_fow:TextControl():SetText(fow_on and "FoW: ON" or "FoW: OFF")
+    ui.btn_catmode:TextControl():SetText(cat_swap_mode and "Mode: Swap" or "Mode: +Add")
+    ui.status_txt:SetText(status_msg or "")
+
+    -- Build Left Direct-Selection List
+    left_entries = {}
+    if active_mode == 1 then
+        ui.list_hdr:SetText("BUILDINGS (1-CLICK SELECT)")
+        local bldgs = (zftl_registry and zftl_registry.get_buildings and zftl_registry.get_buildings()) or {}
+        local bkeys = sorted_keys(bldgs)
+        if not cur_bldg_id and #bkeys > 0 then load_building(bkeys[1], false) end
+        for i = 1, #bkeys do
+            local k = bkeys[i]
+            left_entries[#left_entries + 1] = {
+                label = (k == cur_bldg_id and "> " or "  ") .. k,
+                fn    = function() load_building(k, true) end,
+            }
+        end
+    elseif active_mode == 2 then
+        ui.list_hdr:SetText("SOCKETS & RESOURCE NODES")
+        local socks = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
+        for _, sid in pairs(sorted_keys(socks)) do
+            local s = socks[sid]
+            left_entries[#left_entries + 1] = {
+                label = ((cur_map_id == sid) and "> [S] " or "  [S] ") .. sid,
+                fn    = function()
+                    cur_map_kind, cur_map_id = "socket", sid
+                    if s and s.pos and zftl_camera and zftl_camera.focus_on then
+                        zftl_camera.focus_on(vector():set(s.pos.x, s.pos.y, s.pos.z))
+                    end
+                    status_msg = "Socket: " .. sid
+                end,
+            }
+        end
+        local nodes = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+        for _, nid in pairs(sorted_keys(nodes)) do
+            local n = nodes[nid]
+            if n and n.node_type ~= "carcass" then
+                left_entries[#left_entries + 1] = {
+                    label = ((cur_map_id == nid) and "> [N] " or "  [N] ") .. nid,
+                    fn    = function()
+                        cur_map_kind, cur_map_id = "node", nid
+                        if n.pos and zftl_camera and zftl_camera.focus_on then
+                            zftl_camera.focus_on(vector():set(n.pos.x, n.pos.y, n.pos.z))
+                        end
+                        status_msg = "Node: " .. nid
+                    end,
+                }
+            end
+        end
+    elseif active_mode == 3 then
+        ui.list_hdr:SetText("UNIT TEMPLATES")
+        local ucfg = (zftl_registry and zftl_registry.get_units and zftl_registry.get_units()) or {}
+        local ukeys = sorted_keys(ucfg)
+        if not cur_unit_id and #ukeys > 0 then cur_unit_id = ukeys[1] end
+        for i = 1, #ukeys do
+            local k = ukeys[i]
+            left_entries[#left_entries + 1] = {
+                label = (k == cur_unit_id and "> " or "  ") .. k,
+                fn    = function() cur_unit_id = k; status_msg = "Unit: " .. k end,
+            }
+        end
+    else
+        ui.list_hdr:SetText("SANDBOX TOOLS")
+        local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+        left_entries = {
+            { label = "+1000 Rubles & +250 Sup", fn = function()
+                if zftl_economy and zftl_economy.add_resource then
+                    zftl_economy.add_resource(p_fac, "rubles", 1000, "sdk")
+                    zftl_economy.add_resource(p_fac, "supplies", 250, "sdk")
+                end
+                status_msg = "+1000R / +250S"
+            end },
+            { label = "+100 Food & +5 Artifacts", fn = function()
+                if zftl_economy and zftl_economy.add_resource then
+                    zftl_economy.add_resource(p_fac, "food", 100, "sdk")
+                    zftl_economy.add_resource(p_fac, "artifacts", 5, "sdk")
+                end
+                status_msg = "+100F / +5A"
+            end },
+            { label = "Complete All Buildings", fn = function()
+                if zftl_building and zftl_building.get_buildings and zftl_building.advance_construction then
+                    for uid, b in pairs(zftl_building.get_buildings()) do
+                        if b and not b.completed then zftl_building.advance_construction(uid, 9999) end
+                    end
+                end
+                status_msg = "Completed all buildings"
+            end },
+            { label = "Toggle Freeze Rival AI", fn = function()
+                if zftl_core and zftl_core.is_ai_frozen and zftl_core.set_ai_frozen then
+                    zftl_core.set_ai_frozen(not zftl_core.is_ai_frozen())
+                    status_msg = zftl_core.is_ai_frozen() and "AI Frozen" or "AI Active"
+                end
+            end },
+            { label = "+ New Socket at Cam", fn = function()
+                if zftl_sdk and zftl_sdk.pda_create_socket_at_cam then status_msg = zftl_sdk.pda_create_socket_at_cam() end
+            end },
+            { label = "Full Heal Selected", fn = function()
+                local sel = zftl_selection and zftl_selection.get_selected_ids and zftl_selection.get_selected_ids() or {}
+                for i = 1, #sel do
+                    local obj = level and level.object_by_id and level.object_by_id(sel[i]) or nil
+                    if obj and obj:alive() then obj.health = 1.0 end
+                end
+                status_msg = "Healed " .. tostring(#sel)
+            end },
+            { label = "Force Unstick Selected", fn = function()
+                local sel = zftl_selection and zftl_selection.get_selected_ids and zftl_selection.get_selected_ids() or {}
+                for i = 1, #sel do
+                    if zftl_ai_scheme and zftl_ai_scheme.force_unstick then zftl_ai_scheme.force_unstick(sel[i], true) end
+                    if zftl_workers and zftl_workers.force_unstick_worker then zftl_workers.force_unstick_worker(sel[i]) end
+                end
+                status_msg = "Unstuck " .. tostring(#sel)
+            end },
+        }
+    end
+
+    local total_pages = math_max(1, math.ceil(#left_entries / MAX_LEFT_ROWS))
+    if left_page > total_pages then left_page = total_pages end
+    if left_page < 1 then left_page = 1 end
+    ui.lbl_lpage:SetText(string_format("%d/%d", left_page, total_pages))
+
+    local start_i = (left_page - 1) * MAX_LEFT_ROWS + 1
+    for r = 1, MAX_LEFT_ROWS do
+        local e = left_entries[start_i + r - 1]
+        local btn = ui.left_rows[r]
+        if e then
+            btn:TextControl():SetText(e.label)
+            btn:Show(true)
+        else
+            btn:Show(false)
+        end
+    end
+
+    -- Prefab Hierarchy List (Left Bottom)
+    local show_parts = (active_mode == 1)
+    ui.part_hdr:Show(show_parts)
+    for r = 1, MAX_PART_ROWS do
+        local btn = ui.part_rows[r]
+        if show_parts then
+            if r == 1 then
+                btn:TextControl():SetText((sel_part_idx == 0 and "> " or "  ") .. "[ROOT] " .. tostring(cur_root_sec))
+                btn:Show(true)
+            elseif cur_parts[r - 1] then
+                local p = cur_parts[r - 1]
+                btn:TextControl():SetText(string_format("%s[%d] %s",
+                    (sel_part_idx == (r - 1)) and "> " or "  ", r - 1, tostring(p.sec)))
+                btn:Show(true)
+            else
+                btn:Show(false)
+            end
+        else
+            btn:Show(false)
+        end
+    end
+
+    -- Right Dock Transform Readouts
+    if active_mode == 1 then
+        if sel_part_idx == 0 then
+            local sp = stage_pos or { x = 0, y = 0, z = 0 }
+            ui.sel_name:SetText("[ROOT] " .. tostring(cur_root_sec))
+            ui.val_x:SetText(string_format("%.2f", sp.x))
+            ui.val_y:SetText(string_format("%.2f", sp.y))
+            ui.val_z:SetText(string_format("%.2f", sp.z))
+            ui.val_rot:SetText(string_format("%d deg", math_floor(cur_root_yaw or 0)))
+            ui.val_sc:SetText("1.00x (root)")
+        elseif cur_parts[sel_part_idx] then
+            local p = cur_parts[sel_part_idx]
+            ui.sel_name:SetText(string_format("[%d] %s", sel_part_idx, tostring(p.sec)))
+            ui.val_x:SetText(string_format("%.2f", p.dx or 0))
+            ui.val_y:SetText(string_format("%.2f", p.dy or 0))
+            ui.val_z:SetText(string_format("%.2f", p.dz or 0))
+            ui.val_rot:SetText(string_format("%d deg", math_floor(p.yaw or 0)))
+            ui.val_sc:SetText(string_format("%.2fx", p.scale or 1.0))
+        end
+        local tpl = cur_bldg_id and zftl_registry and zftl_registry.get_building and zftl_registry.get_building(cur_bldg_id) or nil
+        if tpl then
+            ui.stat_info:SetText(string_format("Cost: %d R / %d S\\nHP: %d | Sight: %dm",
+                tonumber(tpl.cost_rubles) or 0, tonumber(tpl.cost_supplies) or 0,
+                tonumber(tpl.max_hp) or 0, tonumber(tpl.sight_radius) or 0))
+        end
+    elseif active_mode == 2 and cur_map_id then
+        ui.sel_name:SetText(tostring(cur_map_id))
+        local target = (cur_map_kind == "socket" and zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id])
+            or (cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()[cur_map_id]) or nil
+        local tp = target and target.pos or { x = 0, y = 0, z = 0 }
+        ui.val_x:SetText(string_format("%.1f", tp.x))
+        ui.val_y:SetText(string_format("%.1f", tp.y))
+        ui.val_z:SetText(string_format("%.1f", tp.z))
+        ui.val_rot:SetText("-")
+        ui.val_sc:SetText("-")
+        ui.stat_info:SetText("Use X/Y/Z +/- to reposition\\nsocket or resource node live.")
+    elseif active_mode == 3 and cur_unit_id then
+        ui.sel_name:SetText("UNIT: " .. tostring(cur_unit_id))
+        local tpl = zftl_registry and zftl_registry.get_units and zftl_registry.get_units()[cur_unit_id] or nil
+        if tpl then
+            ui.stat_info:SetText(string_format("Cost: %d R / %d S\\nSight: %dm | Role: %s",
+                tonumber(tpl.cost_rubles) or 0, tonumber(tpl.cost_supplies) or 0,
+                tonumber(tpl.sight_radius) or 0, tostring(tpl.role or "combat")))
+        end
+    end
+
+    -- Categorized Prop Catalog Rows
+    local cat_list = PROP_CATEGORIES[cat_idx] or {}
+    for i = 1, MAX_CAT_ROWS do
+        local sec = cat_list[i]
+        local btn = ui.cat_rows[i]
+        if sec then
+            btn:TextControl():SetText((cat_swap_mode and "[Swap] " or "+ ") .. sec)
+            btn:Show(true)
+        else
+            btn:Show(false)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Init & Lifecycle (Attached to ZFTL_HudWnd)
+-- ---------------------------------------------------------------------------
+function init(parent_wnd)
+    if not parent_wnd then return end
+    local xml = CScriptXmlInit()
+    xml:ParseFile("ui_zftl_sdk.xml")
+
+    local toolbar = xml:InitStatic("sdk_toolbar", parent_wnd)
+    xml:InitStatic("sdk_toolbar:bg", toolbar)
+    local left_dock = xml:InitStatic("sdk_left", parent_wnd)
+    xml:InitStatic("sdk_left:bg", left_dock)
+    local right_dock = xml:InitStatic("sdk_right", parent_wnd)
+    xml:InitStatic("sdk_right:bg", right_dock)
+
+    local function reg(ctrl, name, fn)
+        parent_wnd:Register(ctrl, name)
+        parent_wnd:AddCallback(name, ui_events.BUTTON_CLICKED, function()
+            pcall(fn)
+            if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+            refresh()
+        end, parent_wnd)
+        return ctrl
+    end
+
+    -- Top Toolbar
+    local btn_step   = reg(xml:Init3tButton("sdk_toolbar:btn_step", toolbar), "zftl_sdk_step", function()
+        step_idx = (step_idx % #MOVE_STEPS) + 1
+    end)
+    local btn_rot    = reg(xml:Init3tButton("sdk_toolbar:btn_rot", toolbar), "zftl_sdk_rot", function()
+        rot_idx = (rot_idx % #ROT_STEPS) + 1
+    end)
+    local btn_fow    = reg(xml:Init3tButton("sdk_toolbar:btn_fow", toolbar), "zftl_sdk_fow", function()
+        if zftl_fog and zftl_fog.is_enabled and zftl_fog.set_enabled then zftl_fog.set_enabled(not zftl_fog.is_enabled()) end
+    end)
+    reg(xml:Init3tButton("sdk_toolbar:btn_nvg", toolbar), "zftl_sdk_nvg", function()
+        if zftl_fow_3d and zftl_fow_3d.toggle_nvg then zftl_fow_3d.toggle_nvg() end
+    end)
+    reg(xml:Init3tButton("sdk_toolbar:btn_spawn", toolbar), "zftl_sdk_spawn", function()
+        stage_pos = get_cam_focus()
+        respawn_stage(stage_pos)
+        status_msg = "Staged 3D preview at cam"
+    end)
+    reg(xml:Init3tButton("sdk_toolbar:btn_export", toolbar), "zftl_sdk_exp_top", export_active_ltx)
+    reg(xml:Init3tButton("sdk_toolbar:btn_close", toolbar), "zftl_sdk_close", function() close() end)
+
+    -- Left Dock
+    xml:InitTextWnd("sdk_left:header", left_dock)
+    for m = 1, 4 do
+        reg(xml:Init3tButton("sdk_left:mode_" .. m, left_dock), "zftl_sdk_mode_" .. m, function()
+            active_mode = m
+            left_page   = 1
+        end)
+    end
+    local list_hdr = xml:InitTextWnd("sdk_left:list_hdr", left_dock)
+    local left_rows = {}
+    for r = 1, MAX_LEFT_ROWS do
+        local rb = xml:Init3tButton("sdk_left:list_row", left_dock)
+        rb:SetWndPos(vector2():set(8, 74 + (r - 1) * 24))
+        reg(rb, "zftl_sdk_lrow_" .. r, function()
+            local idx = (left_page - 1) * MAX_LEFT_ROWS + r
+            if left_entries[idx] and left_entries[idx].fn then left_entries[idx].fn() end
+        end)
+        left_rows[r] = rb
+    end
+    reg(xml:Init3tButton("sdk_left:btn_lprev", left_dock), "zftl_sdk_lprev", function() left_page = math_max(1, left_page - 1) end)
+    local lbl_lpage = xml:InitTextWnd("sdk_left:lbl_lpage", left_dock)
+    reg(xml:Init3tButton("sdk_left:btn_lnext", left_dock), "zftl_sdk_lnext", function() left_page = left_page + 1 end)
+
+    local part_hdr = xml:InitTextWnd("sdk_left:part_hdr", left_dock)
+    local part_rows = {}
+    for r = 1, MAX_PART_ROWS do
+        local pb = xml:Init3tButton("sdk_left:part_row", left_dock)
+        pb:SetWndPos(vector2():set(8, 412 + (r - 1) * 25))
+        reg(pb, "zftl_sdk_prow_" .. r, function()
+            sel_part_idx = r - 1
+            pending_shaders = true
+            sync_stage_shaders()
+        end)
+        part_rows[r] = pb
+    end
+    local status_txt = xml:InitTextWnd("sdk_left:status_txt", left_dock)
+
+    -- Right Dock
+    xml:InitTextWnd("sdk_right:sel_hdr", right_dock)
+    local sel_name = xml:InitTextWnd("sdk_right:sel_name", right_dock)
+    xml:InitTextWnd("sdk_right:lbl_x", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_xm", right_dock), "zftl_sdk_xm", function() adjust_transform("x", -1) end)
+    local val_x = xml:InitTextWnd("sdk_right:val_x", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_xp", right_dock), "zftl_sdk_xp", function() adjust_transform("x", 1) end)
+
+    xml:InitTextWnd("sdk_right:lbl_y", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_ym", right_dock), "zftl_sdk_ym", function() adjust_transform("y", -1) end)
+    local val_y = xml:InitTextWnd("sdk_right:val_y", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_yp", right_dock), "zftl_sdk_yp", function() adjust_transform("y", 1) end)
+
+    xml:InitTextWnd("sdk_right:lbl_z", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_zm", right_dock), "zftl_sdk_zm", function() adjust_transform("z", -1) end)
+    local val_z = xml:InitTextWnd("sdk_right:val_z", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_zp", right_dock), "zftl_sdk_zp", function() adjust_transform("z", 1) end)
+
+    xml:InitTextWnd("sdk_right:lbl_rot", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_rm", right_dock), "zftl_sdk_rm", function() adjust_transform("yaw", -1) end)
+    local val_rot = xml:InitTextWnd("sdk_right:val_rot", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_rp", right_dock), "zftl_sdk_rp", function() adjust_transform("yaw", 1) end)
+
+    xml:InitTextWnd("sdk_right:lbl_sc", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_sm", right_dock), "zftl_sdk_sm", function() adjust_transform("scale", -1) end)
+    local val_sc = xml:InitTextWnd("sdk_right:val_sc", right_dock)
+    reg(xml:Init3tButton("sdk_right:btn_sp", right_dock), "zftl_sdk_sp", function() adjust_transform("scale", 1) end)
+
+    reg(xml:Init3tButton("sdk_right:btn_snap", right_dock), "zftl_sdk_snap", function()
+        if sel_part_idx > 0 and cur_parts[sel_part_idx] then
+            cur_parts[sel_part_idx].dy = 0
+            respawn_stage(stage_pos)
+        end
+    end)
+    reg(xml:Init3tButton("sdk_right:btn_dup", right_dock), "zftl_sdk_dup", function()
+        if sel_part_idx > 0 and cur_parts[sel_part_idx] then
+            local p = cur_parts[sel_part_idx]
+            cur_parts[#cur_parts + 1] = { sec = p.sec, dx = p.dx + 1.0, dy = p.dy, dz = p.dz, yaw = p.yaw, scale = p.scale }
+            sel_part_idx = #cur_parts
+            respawn_stage(stage_pos)
+        end
+    end)
+    reg(xml:Init3tButton("sdk_right:btn_del", right_dock), "zftl_sdk_del", function()
+        if sel_part_idx > 0 and cur_parts[sel_part_idx] then
+            table.remove(cur_parts, sel_part_idx)
+            sel_part_idx = math_max(0, sel_part_idx - 1)
+            respawn_stage(stage_pos)
+        end
+    end)
+
+    xml:InitTextWnd("sdk_right:cat_hdr", right_dock)
+    local btn_catmode = reg(xml:Init3tButton("sdk_right:btn_catmode", right_dock), "zftl_sdk_catmode", function()
+        cat_swap_mode = not cat_swap_mode
+    end)
+    for c = 1, 4 do
+        reg(xml:Init3tButton("sdk_right:cat_" .. c, right_dock), "zftl_sdk_cat_" .. c, function() cat_idx = c end)
+    end
+    local cat_rows = {}
+    for i = 1, MAX_CAT_ROWS do
+        local cb = xml:Init3tButton("sdk_right:cat_row", right_dock)
+        cb:SetWndPos(vector2():set(8, 264 + (i - 1) * 25))
+        reg(cb, "zftl_sdk_crow_" .. i, function()
+            local sec = (PROP_CATEGORIES[cat_idx] or {})[i]
+            if not sec then return end
+            if cat_swap_mode then
+                if sel_part_idx == 0 then cur_root_sec = sec
+                elseif cur_parts[sel_part_idx] then cur_parts[sel_part_idx].sec = sec end
+            else
+                cur_parts[#cur_parts + 1] = { sec = sec, dx = 2.0, dy = 0.0, dz = 0.0, yaw = 0, scale = 1.0 }
+                sel_part_idx = #cur_parts
+            end
+            respawn_stage(stage_pos)
+        end)
+        cat_rows[i] = cb
+    end
+
+    xml:InitTextWnd("sdk_right:stat_hdr", right_dock)
+    local stat_info = xml:InitTextWnd("sdk_right:stat_info", right_dock)
+    local function tweak_stat(field, delta, min_v)
+        local tpl = (active_mode == 1 and cur_bldg_id and zftl_registry and zftl_registry.get_building and zftl_registry.get_building(cur_bldg_id))
+            or (active_mode == 3 and cur_unit_id and zftl_registry and zftl_registry.get_units and zftl_registry.get_units()[cur_unit_id]) or nil
+        if tpl then tpl[field] = math_max(min_v or 0, (tonumber(tpl[field]) or 0) + delta) end
+    end
+    reg(xml:Init3tButton("sdk_right:btn_st1m", right_dock), "zftl_sdk_st1m", function() tweak_stat("cost_rubles", -100, 0) end)
+    reg(xml:Init3tButton("sdk_right:btn_st1p", right_dock), "zftl_sdk_st1p", function() tweak_stat("cost_rubles", 100, 0) end)
+    reg(xml:Init3tButton("sdk_right:btn_st2m", right_dock), "zftl_sdk_st2m", function() tweak_stat("max_hp", -200, 100) end)
+    reg(xml:Init3tButton("sdk_right:btn_st2p", right_dock), "zftl_sdk_st2p", function() tweak_stat("max_hp", 200, 100) end)
+    reg(xml:Init3tButton("sdk_right:btn_st3m", right_dock), "zftl_sdk_st3m", function() tweak_stat("sight_radius", -10, 15) end)
+    reg(xml:Init3tButton("sdk_right:btn_st3p", right_dock), "zftl_sdk_st3p", function() tweak_stat("sight_radius", 10, 15) end)
+    reg(xml:Init3tButton("sdk_right:btn_apply", right_dock), "zftl_sdk_apply", apply_prefab_to_registry)
+    reg(xml:Init3tButton("sdk_right:btn_clear", right_dock), "zftl_sdk_clear", function() clear_stage(); status_msg = "Cleared 3D stage" end)
+    reg(xml:Init3tButton("sdk_right:btn_save", right_dock), "zftl_sdk_save", export_active_ltx)
+
+    toolbar:Show(false)
+    left_dock:Show(false)
+    right_dock:Show(false)
+
+    ui = {
+        toolbar = toolbar, left_dock = left_dock, right_dock = right_dock,
+        btn_step = btn_step, btn_rot = btn_rot, btn_fow = btn_fow,
+        list_hdr = list_hdr, left_rows = left_rows, lbl_lpage = lbl_lpage,
+        part_hdr = part_hdr, part_rows = part_rows, status_txt = status_txt,
+        sel_name = sel_name, val_x = val_x, val_y = val_y, val_z = val_z, val_rot = val_rot, val_sc = val_sc,
+        btn_catmode = btn_catmode, cat_rows = cat_rows, stat_info = stat_info,
+    }
+    is_shown = false
+end
+
+function is_open() return is_shown == true end
+
+function is_cursor_over()
+    if not (is_shown and ui) then return false end
+    return (ui.left_dock and ui.left_dock:IsCursorOverWindow())
+        or (ui.right_dock and ui.right_dock:IsCursorOverWindow())
+        or (ui.toolbar and ui.toolbar:IsCursorOverWindow())
+end
+
+function open()
+    if not ui then return end
+    if zftl_pda and zftl_pda.close then zftl_pda.close() end
+    is_shown = true
+    ui.toolbar:Show(true)
+    ui.left_dock:Show(true)
+    ui.right_dock:Show(true)
+    refresh()
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+end
+
+function close()
+    if not ui then return end
+    is_shown = false
+    ui.toolbar:Show(false)
+    ui.left_dock:Show(false)
+    ui.right_dock:Show(false)
+    clear_stage()
+end
+
+function toggle()
+    if is_shown then close() else open() end
+end
+
+function on_fast_tick()
+    if is_shown then
+        sync_stage_shaders()
+    end
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_mode_exit", close)
+end
