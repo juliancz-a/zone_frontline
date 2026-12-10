@@ -1,0 +1,117 @@
+; =============================================================================
+; Zone Frontline — Economy, Resource Nodes & Market Trades
+; (gamedata/configs/zftl/zftl_economy.ltx)
+; =============================================================================
+
+[zftl_economy_general]
+resources           = rubles, supplies, food, artifacts
+starting_rubles     = 3500
+starting_supplies   = 250
+starting_food       = 30
+starting_artifacts  = 0
+base_pop_cap        = 16
+pop_per_hq          = 8
+pop_per_barracks    = 6
+bounty_base_reward  = 850
+bounty_elite_reward = 1800
+
+; -----------------------------------------------------------------------------
+; Resource Node Archetypes
+; -----------------------------------------------------------------------------
+[zftl_node_salvage]
+resource            = supplies
+yield_per_trip      = 25
+gather_time_sec     = 10
+initial_stock       = 600
+regen_per_min       = 15
+
+[zftl_node_anomaly_field]
+resource            = artifacts
+yield_per_trip      = 1
+gather_time_sec     = 18
+initial_stock       = 12
+regen_per_min       = 0.4
+
+[zftl_node_hunting_ground]
+resource            = food
+yield_per_trip      = 8
+gather_time_sec     = 12
+initial_stock       = 160
+regen_per_min       = 6
+
+; -----------------------------------------------------------------------------
+; Trader Market Exchanges
+; -----------------------------------------------------------------------------
+[zftl_trades]
+trades              = sell_artifacts, buy_supplies, buy_food, sell_supplies, buy_squad_upgrade
+
+[zftl_trade_sell_artifacts]
+display_name        = st_zftl_trade_sell_artifacts
+action_type         = resource_exchange
+cost_rubles         = 0
+cost_supplies       = 0
+cost_food           = 0
+cost_artifacts      = 1
+give_rubles         = 1400
+give_supplies       = 0
+give_food           = 0
+give_artifacts      = 0
+grant_upgrade       = none
+required_building   = trader_post
+
+[zftl_trade_buy_supplies]
+display_name        = st_zftl_trade_buy_supplies
+action_type         = resource_exchange
+cost_rubles         = 400
+cost_supplies       = 0
+cost_food           = 0
+cost_artifacts      = 0
+give_rubles         = 0
+give_supplies       = 50
+give_food           = 0
+give_artifacts      = 0
+grant_upgrade       = none
+required_building   = trader_post
+
+[zftl_trade_buy_food]
+display_name        = st_zftl_trade_buy_food
+action_type         = resource_exchange
+cost_rubles         = 250
+cost_supplies       = 0
+cost_food           = 0
+cost_artifacts      = 0
+give_rubles         = 0
+give_supplies       = 0
+give_food           = 15
+give_artifacts      = 0
+grant_upgrade       = none
+required_building   = trader_post
+
+[zftl_trade_sell_supplies]
+display_name        = st_zftl_trade_sell_supplies
+action_type         = resource_exchange
+cost_rubles         = 0
+cost_supplies       = 50
+cost_food           = 0
+cost_artifacts      = 0
+give_rubles         = 260
+give_supplies       = 0
+give_food           = 0
+give_artifacts      = 0
+grant_upgrade       = none
+required_building   = trader_post
+
+[zftl_trade_buy_squad_upgrade]
+display_name        = st_zftl_trade_buy_squad_upgrade
+action_type         = squad_upgrade
+cost_rubles         = 1200
+cost_supplies       = 0
+cost_food           = 0
+cost_artifacts      = 1
+give_rubles         = 0
+give_supplies       = 0
+give_food           = 0
+give_artifacts      = 0
+grant_upgrade       = squad_gear_kit
+required_building   = trader_post
+

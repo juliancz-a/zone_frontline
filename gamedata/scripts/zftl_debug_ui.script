@@ -1,0 +1,326 @@
+--[[
+    Zone Frontline — Optional Developer ImGui Panel (zftl_debug_ui.script)
+
+    Strictly `-dbg` gated (`IsDebugMode` / `DEV_DEBUG` + `zftl_general.debug_imgui_enabled`).
+    Integrates into Modded Exes `ImGui.Groups.Widget("Zone Frontline", ...)` when
+    available, with a toggleable detached inspector window using balanced
+    `ImGui.Begin` / `ImGui.End` wrapped in `pcall`.
+--]]
+
+local pairs         = pairs
+local tostring      = tostring
+local string_format = string.format
+
+local INVALID_LVID = 4294967295
+
+local widget_registered    = false
+local show_detached_window = false
+local export_counter       = 0
+
+-- ---------------------------------------------------------------------------
+-- Strict -dbg Gate
+-- ---------------------------------------------------------------------------
+function is_debug_allowed()
+    local dbg = (type(IsDebugMode) == "function" and IsDebugMode()) or (DEV_DEBUG == true)
+    if not dbg then
+        return false
+    end
+    if zftl_config and zftl_config.get_bool then
+        return zftl_config.get_bool("zftl_general", "debug_imgui_enabled", true)
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Safe Status Snapshot Helpers (Optional Modules Guarded)
+-- ---------------------------------------------------------------------------
+local function count_table_entries(tbl)
+    if type(tbl) ~= "table" then return 0 end
+    local n = 0
+    for _ in pairs(tbl) do
+        n = n + 1
+    end
+    return n
+end
+
+local function get_match_status_text()
+    if zftl_core then
+        if zftl_core.get_match_status then
+            return tostring(zftl_core.get_match_status())
+        end
+        if zftl_core.is_match_active then
+            return zftl_core.is_match_active() and "ACTIVE" or "NONE"
+        end
+    end
+    if zftl_factions and zftl_factions.is_match_active then
+        return zftl_factions.is_match_active() and "ACTIVE" or "NONE"
+    end
+    return "N/A"
+end
+
+local function get_territory_summary()
+    if not zftl_territory then
+        return "not loaded"
+    end
+    if zftl_territory.get_zones then
+        local zones = zftl_territory.get_zones()
+        if type(zones) == "table" then
+            local total = 0
+            local owned = 0
+            local p_fac = zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+            for _, z in pairs(zones) do
+                total = total + 1
+                if z.owner == p_fac or z.owner_faction == p_fac then
+                    owned = owned + 1
+                end
+            end
+            return string_format("%d total (%d player)", total, owned)
+        end
+    elseif zftl_territory.get_zone_count then
+        return tostring(zftl_territory.get_zone_count())
+    end
+    return "loaded"
+end
+
+local function get_economy_lines()
+    local lines = {}
+    if not zftl_economy then
+        lines[1] = "Economy: not loaded"
+        return lines
+    end
+
+    local ledgers = nil
+    if zftl_economy.get_all_ledgers then
+        ledgers = zftl_economy.get_all_ledgers()
+    elseif zftl_economy.get_ledger and zftl_units and zftl_units.get_player_faction then
+        local p_fac = zftl_units.get_player_faction()
+        local l = zftl_economy.get_ledger(p_fac)
+        if l then
+            ledgers = { [p_fac] = l }
+        end
+    end
+
+    if type(ledgers) ~= "table" then
+        lines[1] = "Economy: loaded (no ledgers)"
+        return lines
+    end
+
+    for fac, l in pairs(ledgers) do
+        if type(l) == "table" then
+            local r = l.rubles or 0
+            local s = l.supplies or 0
+            local f = l.food or 0
+            local a = l.artifacts or 0
+            lines[#lines + 1] = string_format("  %s: R=%d S=%d F=%d A=%d", tostring(fac), r, s, f, a)
+        end
+    end
+    if #lines == 0 then
+        lines[1] = "Economy: empty"
+    end
+    return lines
+end
+
+-- ---------------------------------------------------------------------------
+-- Map Socket / Zone Snippet Exporter
+-- ---------------------------------------------------------------------------
+local function format_ltx_snippet(tag, level_name, pos, lvid)
+    if not pos then return nil end
+    local valid_lvid = (lvid and lvid < INVALID_LVID) and lvid or 0
+    return string_format(
+        "[zone_%s]\ndisplay_name     = st_zftl_zone_%s\ncenter           = %.2f, %.2f, %.2f\ncapture_radius   = 32\nsockets          = sock_%s\n\n[sock_%s]\npos              = %.2f, %.2f, %.2f\ndir              = 0, 0, 1\nrally_lvid       = %d\nallowed_types    = hq, barracks, workshop, trader, tower",
+        tag, tag, pos.x, pos.y, pos.z, tag, tag, pos.x, pos.y, pos.z, valid_lvid
+    )
+end
+
+function export_socket_zone_snippet()
+    export_counter = export_counter + 1
+    local lvl = (level.present() and level.name()) or "unknown"
+    local cam_pos = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
+        or (db.actor and db.actor:position())
+    local hover = zftl_input and zftl_input.get_hovered_hit and zftl_input.get_hovered_hit() or nil
+
+    local exported_any = false
+
+    if cam_pos then
+        local cam_lvid, cam_vpos = nil, nil
+        if zftl_raycast and zftl_raycast.find_nearest_lvid then
+            cam_lvid, cam_vpos = zftl_raycast.find_nearest_lvid(cam_pos, 20.0)
+        end
+        local snippet = format_ltx_snippet("cam_" .. tostring(export_counter), lvl, cam_vpos or cam_pos, cam_lvid)
+        if snippet then
+            zftl_events.log("debug_ui", "=== zftl_map_%s.ltx Export (Camera Focus) ===\n%s", tostring(lvl), snippet)
+            exported_any = true
+        end
+    end
+
+    if hover and hover.hit then
+        local hpos = hover.snapped_pos or hover.pos
+        local hlvid = hover.lvid
+        if hpos and (not hlvid or hlvid >= INVALID_LVID) and zftl_raycast and zftl_raycast.find_nearest_lvid then
+            hlvid = zftl_raycast.find_nearest_lvid(hpos, 20.0)
+        end
+        local snippet = format_ltx_snippet("cursor_" .. tostring(export_counter), lvl, hpos, hlvid)
+        if snippet then
+            zftl_events.log("debug_ui", "=== zftl_map_%s.ltx Export (Hovered Cursor) ===\n%s", tostring(lvl), snippet)
+            exported_any = true
+        end
+    end
+
+    if not exported_any then
+        zftl_events.log("debug_ui", "Export skipped: no valid camera focus or hovered cursor position on '%s'.", tostring(lvl))
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- ImGui Widget Body
+-- ---------------------------------------------------------------------------
+local function render_panel_body()
+    local state_str = (zftl_core and zftl_core.get_state and zftl_core.get_state()) or "UNKNOWN"
+    local mode_str  = (zftl_core and zftl_core.get_mode and zftl_core.get_mode()) or "none"
+    local lvl_str   = (level.present() and level.name()) or "none"
+    local match_str = get_match_status_text()
+
+    local tracked = (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
+    local handles = (zftl_units and zftl_units.get_all_handles and zftl_units.get_all_handles()) or {}
+    local handle_cnt = count_table_entries(handles)
+
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local q_len = (zftl_units and zftl_units.get_production_queue and #zftl_units.get_production_queue(p_fac)) or 0
+
+    ImGui.Text(string_format("State: %s | Mode: %s | Level: %s", tostring(state_str), tostring(mode_str), tostring(lvl_str)))
+    ImGui.Text(string_format("Active Match: %s", match_str))
+    ImGui.Text(string_format("Tracked Units: %d | Handles: %d | Prod Queue (%s): %d", #tracked, handle_cnt, tostring(p_fac), q_len))
+    ImGui.Text(string_format("Territories: %s", get_territory_summary()))
+
+    local econ_lines = get_economy_lines()
+    for i = 1, #econ_lines do
+        ImGui.Text(econ_lines[i])
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+
+    -- Fog of War Toggle
+    if zftl_fog and zftl_fog.is_enabled then
+        local cur_fog = zftl_fog.is_enabled() == true
+        if ImGui.Checkbox then
+            local changed, new_val = ImGui.Checkbox("Fog of War Enabled", cur_fog)
+            if changed then
+                if zftl_fog.set_enabled then
+                    zftl_fog.set_enabled(new_val)
+                elseif zftl_fog.toggle then
+                    zftl_fog.toggle()
+                end
+            end
+        elseif ImGui.Button and ImGui.Button("Toggle Fog: " .. (cur_fog and "ON" or "OFF")) then
+            if zftl_fog.set_enabled then
+                zftl_fog.set_enabled(not cur_fog)
+            elseif zftl_fog.toggle then
+                zftl_fog.toggle()
+            end
+        end
+    else
+        ImGui.Text("Fog of War: not loaded")
+    end
+
+    if ImGui.Separator then ImGui.Separator() end
+
+    -- Action Buttons
+    if ImGui.Button("Toggle RTS Mode") then
+        if zftl_core and zftl_core.toggle_rts then
+            zftl_core.toggle_rts("skirmish")
+        end
+    end
+
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("Start Cordon Skirmish") then
+        if zftl_core and zftl_core.start_skirmish then
+            zftl_core.start_skirmish("l01_escape")
+        elseif zftl_core and zftl_core.enter_rts then
+            zftl_core.enter_rts("skirmish")
+        end
+    end
+
+    if ImGui.Button("Spawn Test Ally Squad") then
+        if zftl_units and zftl_units.spawn_friendly_test_squad then
+            zftl_units.spawn_friendly_test_squad()
+        end
+    end
+
+    if ImGui.SameLine then ImGui.SameLine() end
+    if ImGui.Button("Spawn Test Enemy Squad") then
+        if zftl_units and zftl_units.spawn_hostile_test_squad then
+            zftl_units.spawn_hostile_test_squad()
+        end
+    end
+
+    if ImGui.Button("Export Socket / Zone Snippet to Log") then
+        export_socket_zone_snippet()
+    end
+
+    if ImGui.Checkbox then
+        local changed, val = ImGui.Checkbox("Detached Inspector Window", show_detached_window)
+        if changed then
+            show_detached_window = (val == true)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- ImGui Registration & Detached Window Render
+-- ---------------------------------------------------------------------------
+local function on_imgui_render()
+    if not is_debug_allowed() then return end
+    if not (ImGui and ImGui.Begin and ImGui.End) then return end
+    if not show_detached_window then return end
+
+    local visible, open = ImGui.Begin("Zone Frontline Dev Inspector", show_detached_window, 0)
+    if open ~= nil then
+        show_detached_window = (open == true)
+    end
+    if visible then
+        local ok, err = pcall(render_panel_body)
+        if not ok and ImGui.Text then
+            ImGui.Text("Debug UI Error: " .. tostring(err))
+        end
+    end
+    ImGui.End()
+end
+
+local function register_imgui_widget()
+    if widget_registered then return end
+    if not is_debug_allowed() then return end
+    if not ImGui then return end
+
+    if ImGui.Groups and ImGui.Groups.Widget then
+        ImGui.Groups.Widget("Zone Frontline", function()
+            if not is_debug_allowed() then return end
+            local ok, err = pcall(render_panel_body)
+            if not ok and ImGui.Text then
+                ImGui.Text("Debug UI Error: " .. tostring(err))
+            end
+        end)
+        widget_registered = true
+        zftl_events.debug_log("debug_ui", "Registered ImGui.Groups.Widget('Zone Frontline').")
+    else
+        -- Fallback for builds without ImGui.Groups: open detached window on -dbg
+        show_detached_window = true
+        widget_registered = true
+        zftl_events.debug_log("debug_ui", "ImGui.Groups unavailable; using detached ImGui window.")
+    end
+end
+
+function set_window_visible(visible)
+    show_detached_window = (visible == true)
+end
+
+function is_window_visible()
+    return show_detached_window
+end
+
+function on_game_start()
+    if not is_debug_allowed() then
+        return
+    end
+    register_imgui_widget()
+    RegisterScriptCallback("on_imgui_render", on_imgui_render)
+end

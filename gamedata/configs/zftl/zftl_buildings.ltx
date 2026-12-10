@@ -1,0 +1,215 @@
+; =============================================================================
+; Zone Frontline — Building Definitions (gamedata/configs/zftl/zftl_buildings.ltx)
+; Tier A (`socket`): major structures built on validated map sockets.
+; Tier B (`defense`): free-placement field defenses & forward drop-offs.
+; =============================================================================
+
+[zftl_buildings]
+buildings           = hq, barracks, workshop, trader_post, watchtower, sandbag_wall, turret_post, minefield, supply_crate, barbed_wire
+
+; -----------------------------------------------------------------------------
+; Tier A: Socket Major Buildings
+; -----------------------------------------------------------------------------
+[zftl_bldg_hq]
+tier                = socket
+display_name        = st_zftl_bldg_hq
+prop_section        = zftl_prop_hq
+fallback_prop       = box_metall_01
+cost_rubles         = 2500
+cost_supplies       = 150
+cost_artifacts      = 0
+build_time          = 20
+max_hp              = 3500
+sight_radius        = 95
+is_dropoff          = true
+produces_roles      = worker, engineer, food_hunter, combat
+avoidance_radius    = 3.5
+max_slope_deg       = 25
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_barracks]
+tier                = socket
+display_name        = st_zftl_bldg_barracks
+prop_section        = zftl_prop_barracks
+fallback_prop       = box_wood_01
+cost_rubles         = 1400
+cost_supplies       = 90
+cost_artifacts      = 0
+build_time          = 15
+max_hp              = 2000
+sight_radius        = 70
+is_dropoff          = false
+produces_roles      = combat, bounty_hunter, leader
+avoidance_radius    = 3.0
+max_slope_deg       = 25
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_workshop]
+tier                = socket
+display_name        = st_zftl_bldg_workshop
+prop_section        = zftl_prop_workshop
+fallback_prop       = box_metall_01
+cost_rubles         = 1200
+cost_supplies       = 80
+cost_artifacts      = 0
+build_time          = 14
+max_hp              = 1800
+sight_radius        = 65
+is_dropoff          = false
+produces_roles      = engineer, artifact_hunter
+avoidance_radius    = 2.8
+max_slope_deg       = 25
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_trader_post]
+tier                = socket
+display_name        = st_zftl_bldg_trader_post
+prop_section        = zftl_prop_trader
+fallback_prop       = box_wood_02
+cost_rubles         = 1100
+cost_supplies       = 60
+cost_artifacts      = 0
+build_time          = 12
+max_hp              = 1600
+sight_radius        = 70
+is_dropoff          = true
+produces_roles      = trader
+avoidance_radius    = 2.8
+max_slope_deg       = 25
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_watchtower]
+tier                = socket
+display_name        = st_zftl_bldg_watchtower
+prop_section        = zftl_prop_watchtower
+fallback_prop       = box_metall_01
+cost_rubles         = 700
+cost_supplies       = 45
+cost_artifacts      = 0
+build_time          = 10
+max_hp              = 1200
+sight_radius        = 145
+is_dropoff          = false
+produces_roles      = none
+avoidance_radius    = 2.2
+max_slope_deg       = 30
+turret_range        = 45
+turret_dps          = 12
+mine_damage         = 0
+mine_radius         = 0
+
+; -----------------------------------------------------------------------------
+; Tier B: Free-Placement Field Defenses & Forward Utility
+; -----------------------------------------------------------------------------
+[zftl_bldg_sandbag_wall]
+tier                = defense
+display_name        = st_zftl_bldg_sandbag_wall
+prop_section        = zftl_prop_sandbag
+fallback_prop       = box_wood_01
+cost_rubles         = 150
+cost_supplies       = 15
+cost_artifacts      = 0
+build_time          = 4
+max_hp              = 750
+sight_radius        = 20
+is_dropoff          = false
+produces_roles      = none
+avoidance_radius    = 1.6
+max_slope_deg       = 30
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_turret_post]
+tier                = defense
+display_name        = st_zftl_bldg_turret_post
+prop_section        = zftl_prop_turret
+fallback_prop       = box_metall_01
+cost_rubles         = 650
+cost_supplies       = 45
+cost_artifacts      = 0
+build_time          = 8
+max_hp              = 900
+sight_radius        = 65
+is_dropoff          = false
+produces_roles      = none
+avoidance_radius    = 1.8
+max_slope_deg       = 25
+turret_range        = 55
+turret_dps          = 28
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_minefield]
+tier                = defense
+display_name        = st_zftl_bldg_minefield
+prop_section        = zftl_prop_wire
+fallback_prop       = box_1a
+cost_rubles         = 250
+cost_supplies       = 25
+cost_artifacts      = 0
+build_time          = 5
+max_hp              = 150
+sight_radius        = 15
+is_dropoff          = false
+produces_roles      = none
+avoidance_radius    = 1.2
+max_slope_deg       = 32
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 180
+mine_radius         = 4.5
+
+[zftl_bldg_supply_crate]
+tier                = defense
+display_name        = st_zftl_bldg_supply_crate
+prop_section        = zftl_prop_crate
+fallback_prop       = inv_backpack
+cost_rubles         = 350
+cost_supplies       = 20
+cost_artifacts      = 0
+build_time          = 6
+max_hp              = 600
+sight_radius        = 30
+is_dropoff          = true
+produces_roles      = none
+avoidance_radius    = 1.4
+max_slope_deg       = 28
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+
+[zftl_bldg_barbed_wire]
+tier                = defense
+display_name        = st_zftl_bldg_barbed_wire
+prop_section        = zftl_prop_wire
+fallback_prop       = box_1a
+cost_rubles         = 120
+cost_supplies       = 10
+cost_artifacts      = 0
+build_time          = 3
+max_hp              = 400
+sight_radius        = 15
+is_dropoff          = false
+produces_roles      = none
+avoidance_radius    = 1.6
+max_slope_deg       = 32
+turret_range        = 0
+turret_dps          = 0
+mine_damage         = 0
+mine_radius         = 0
+

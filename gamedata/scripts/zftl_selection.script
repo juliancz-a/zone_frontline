@@ -299,6 +299,76 @@ local function on_mode_exit()
     clear()
 end
 
+function save_state(st)
+    if type(st) ~= "table" then return end
+    local sel = {}
+    for id, _ in pairs(selected_map) do
+        local nid = tonumber(id)
+        if nid then
+            sel[#sel + 1] = nid
+        end
+    end
+
+    local groups = {}
+    for slot, list in pairs(control_groups) do
+        if type(list) == "table" and #list > 0 then
+            local clean = {}
+            for i = 1, #list do
+                local nid = tonumber(list[i])
+                if nid then
+                    clean[#clean + 1] = nid
+                end
+            end
+            if #clean > 0 then
+                groups[tostring(slot)] = clean
+            end
+        end
+    end
+
+    st.selection = {
+        selected       = sel,
+        control_groups = groups,
+    }
+end
+
+function load_state(st)
+    selected_map    = {}
+    control_groups  = {}
+    last_group_slot = 0
+    last_group_tg   = 0
+
+    if type(st) ~= "table" then return end
+    local data = st.selection or st
+    if type(data) ~= "table" then return end
+
+    if type(data.selected) == "table" then
+        for i = 1, #data.selected do
+            local nid = tonumber(data.selected[i])
+            if nid then
+                selected_map[nid] = true
+            end
+        end
+    end
+
+    if type(data.control_groups) == "table" then
+        for k, list in pairs(data.control_groups) do
+            local slot = tonumber(k)
+            if slot and type(list) == "table" then
+                local clean = {}
+                for i = 1, #list do
+                    local nid = tonumber(list[i])
+                    if nid then
+                        clean[#clean + 1] = nid
+                    end
+                end
+                control_groups[slot] = clean
+            end
+        end
+    end
+
+    notify_changed(nil)
+end
+
 function on_game_start()
     zftl_events.register("zftl_on_mode_exit", on_mode_exit)
 end

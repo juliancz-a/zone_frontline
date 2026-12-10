@@ -191,6 +191,43 @@ function clear_all_orders()
     npc_orders = {}
 end
 
+function save_state(st)
+    if type(st) ~= "table" then return end
+    local saved = {}
+    for id, ord in pairs(npc_orders) do
+        local nid = tonumber(id)
+        if nid and type(ord) == "table" and ord.mode then
+            saved[tostring(nid)] = {
+                mode        = tostring(ord.mode),
+                target_lvid = tonumber(ord.target_lvid),
+                target_id   = tonumber(ord.target_id),
+                tx          = ord.target_pos and ord.target_pos.x or nil,
+                ty          = ord.target_pos and ord.target_pos.y or nil,
+                tz          = ord.target_pos and ord.target_pos.z or nil,
+            }
+        end
+    end
+    st.orders = saved
+end
+
+function load_state(st)
+    npc_orders = {}
+    if type(st) ~= "table" or type(st.orders) ~= "table" then return end
+    for k, ord in pairs(st.orders) do
+        local nid = tonumber(k)
+        if nid and type(ord) == "table" and ord.mode then
+            local tpos = (ord.tx and ord.ty and ord.tz) and vector():set(ord.tx, ord.ty, ord.tz) or nil
+            npc_orders[nid] = {
+                mode        = ord.mode,
+                target_lvid = tonumber(ord.target_lvid),
+                target_id   = tonumber(ord.target_id),
+                target_pos  = tpos,
+                needs_kick  = true,
+            }
+        end
+    end
+end
+
 -- Periodic awareness tick (10 Hz from zftl_core): ensures RTS units actively
 -- notice flanking dogs/bandits and stay locked onto clicked attack targets.
 function on_fast_tick()

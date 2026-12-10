@@ -1,0 +1,89 @@
+; =============================================================================
+; Zone Frontline — Faction Definitions (gamedata/configs/zftl/zftl_factions.ltx)
+; Addon authors can patch or add factions via DLTX (mod_zftl_factions_*.ltx)
+; or via zftl_on_register_content(zftl_registry).
+; =============================================================================
+
+[zftl_factions]
+factions            = stalker, bandit, army, dolg, freedom, killer, ecolog, csky
+
+[zftl_faction_stalker]
+display_name        = st_zftl_fac_stalker
+color_rgb           = 235, 195, 70
+default_hq_unit     = stalker_novice
+starter_squads      = stalker_novice
+starter_workers     = worker_general, engineer
+ai_aggression       = 0.55
+default_enemies     = bandit, army, killer
+default_allies      = ecolog, csky
+
+[zftl_faction_bandit]
+display_name        = st_zftl_fac_bandit
+color_rgb           = 150, 120, 95
+default_hq_unit     = bandit_novice
+starter_squads      = bandit_novice
+starter_workers     = worker_general, engineer
+ai_aggression       = 0.78
+default_enemies     = stalker, army, dolg, freedom, ecolog, csky
+default_allies      = none
+
+[zftl_faction_army]
+display_name        = st_zftl_fac_army
+color_rgb           = 115, 165, 95
+default_hq_unit     = army_novice
+starter_squads      = army_novice
+starter_workers     = worker_general, engineer
+ai_aggression       = 0.70
+default_enemies     = stalker, bandit, freedom, killer, csky
+default_allies      = ecolog
+
+[zftl_faction_dolg]
+display_name        = st_zftl_fac_dolg
+color_rgb           = 210, 65, 65
+default_hq_unit     = dolg_novice
+starter_squads      = dolg_novice
+starter_workers     = worker_general, engineer
+ai_aggression       = 0.65
+default_enemies     = bandit, freedom, killer
+default_allies      = army
+
+[zftl_faction_freedom]
+display_name        = st_zftl_fac_freedom
+color_rgb           = 95, 200, 105
+default_hq_unit     = freedom_novice
+starter_squads      = freedom_novice
+starter_workers     = worker_general, engineer
+ai_aggression       = 0.60
+default_enemies     = bandit, army, dolg, killer
+default_allies      = none
+
+[zftl_faction_killer]
+display_name        = st_zftl_fac_killer
+color_rgb           = 85, 155, 225
+default_hq_unit     = killer_novice
+starter_squads      = killer_novice
+starter_workers     = worker_general, engineer
+ai_aggression       = 0.75
+default_enemies     = stalker, army, dolg, freedom, ecolog, csky
+default_allies      = none
+
+[zftl_faction_ecolog]
+display_name        = st_zftl_fac_ecolog
+color_rgb           = 240, 135, 50
+default_hq_unit     = ecolog_novice
+starter_squads      = ecolog_novice
+starter_workers     = artifact_hunter, engineer
+ai_aggression       = 0.35
+default_enemies     = bandit, killer
+default_allies      = stalker, army, csky
+
+[zftl_faction_csky]
+display_name        = st_zftl_fac_csky
+color_rgb           = 95, 200, 230
+default_hq_unit     = csky_novice
+starter_squads      = csky_novice
+starter_workers     = worker_general, artifact_hunter
+ai_aggression       = 0.50
+default_enemies     = bandit, army, killer
+default_allies      = stalker, ecolog
+

@@ -61,9 +61,14 @@
 			<text r="195" g="205" b="195" font="letterica16" align="l" vert_align="c">CAM: --</text>
 		</cam_info>
 
-		<hover_info x="492" y="6" width="330" height="24" stretch="1">
+		<hover_info x="492" y="6" width="248" height="24" stretch="1">
 			<text r="145" g="215" b="165" font="letterica16" align="l" vert_align="c">CURSOR: --</text>
 		</hover_info>
+
+		<btn_skirmish x="746" y="5" width="80" height="26" stretch="1">
+			<text r="150" g="230" b="160" font="letterica16" align="c" vert_align="c">Skirmish</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_skirmish>
 
 		<btn_reset x="832" y="5" width="76" height="26" stretch="1">
 			<text r="210" g="210" b="210" font="letterica16" align="c" vert_align="c">Reset</text>
@@ -136,4 +141,25 @@
 			<text r="180" g="185" b="180" font="letterica16" align="l" vert_align="c">LMB/Drag: Select (+Alt Solo, +Shift Add) | RMB: Move / Attack Target | Z: Atk-Move | H: Hold | X: Stop | Ctrl+1..9: Groups | Wheel: Zoom | Q/E/MMB: Orbit</text>
 		</txt>
 	</bottom_hint>
+
+	<!-- Match Summary Overlay (Victory / Defeat) -->
+	<match_panel x="312" y="210" width="400" height="190" stretch="1">
+		<bg x="0" y="0" width="400" height="190" stretch="1">
+			<texture r="16" g="20" b="18" a="235">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<title x="16" y="16" width="368" height="30" stretch="1">
+			<text r="245" g="205" b="95" font="letterica18" align="c" vert_align="c">MATCH COMPLETE</text>
+		</title>
+		<detail x="16" y="56" width="368" height="72" stretch="1">
+			<text r="210" g="215" b="210" font="letterica16" align="c" vert_align="c" complex_mode="1">--</text>
+		</detail>
+		<btn_restart x="54" y="140" width="130" height="32" stretch="1">
+			<text r="145" g="235" b="160" font="letterica16" align="c" vert_align="c">New Skirmish</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_restart>
+		<btn_close x="216" y="140" width="130" height="32" stretch="1">
+			<text r="220" g="220" b="220" font="letterica16" align="c" vert_align="c">Continue</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_close>
+	</match_panel>
 </w>

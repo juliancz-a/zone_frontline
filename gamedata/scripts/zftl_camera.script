@@ -201,6 +201,38 @@ function get_telemetry()
     return focus_x, focus_y, focus_z, dist, ydeg
 end
 
+function get_state()
+    return {
+        focus_x         = focus_x,
+        focus_y         = focus_y,
+        focus_z         = focus_z,
+        target_x        = target_x,
+        target_z        = target_z,
+        target_ground_y = target_ground_y,
+        yaw             = yaw,
+        target_yaw      = target_yaw,
+        dist            = dist,
+        target_dist     = target_dist,
+    }
+end
+
+function restore_state(st)
+    if type(st) ~= "table" then return end
+    focus_x         = tonumber(st.focus_x) or focus_x
+    focus_y         = tonumber(st.focus_y) or focus_y
+    focus_z         = tonumber(st.focus_z) or focus_z
+    target_x        = tonumber(st.target_x) or focus_x
+    target_z        = tonumber(st.target_z) or focus_z
+    target_ground_y = tonumber(st.target_ground_y) or focus_y
+    yaw             = tonumber(st.yaw) or yaw
+    target_yaw      = tonumber(st.target_yaw) or yaw
+    dist            = clamp(tonumber(st.dist) or cfg.def_dist or 34.0, cfg.min_dist or 14.0, cfg.max_dist or 85.0)
+    target_dist     = clamp(tonumber(st.target_dist) or dist, cfg.min_dist or 14.0, cfg.max_dist or 85.0)
+    if active then
+        apply_camera()
+    end
+end
+
 -- ---------------------------------------------------------------------------
 -- Per-Frame Update
 -- ---------------------------------------------------------------------------
@@ -272,6 +304,15 @@ function on_frame(dt)
 
         target_x = target_x + (fx * move_fwd + rx * move_right) * spd * dt
         target_z = target_z + (fz * move_fwd + rz * move_right) * spd * dt
+
+        -- Clamp camera focus inside active map bounds when available
+        if zftl_registry and zftl_registry.get_map_config and level and level.name then
+            local mcfg = zftl_registry.get_map_config(level.name())
+            if mcfg and mcfg.bounds_min and mcfg.bounds_max then
+                target_x = clamp(target_x, mcfg.bounds_min.x, mcfg.bounds_max.x)
+                target_z = clamp(target_z, mcfg.bounds_min.z, mcfg.bounds_max.z)
+            end
+        end
     end
 
     -- Frame-rate independent exponential smoothing

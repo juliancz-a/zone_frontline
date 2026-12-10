@@ -8,6 +8,9 @@
 local time_global = time_global
 local math_min    = math.min
 local math_max    = math.max
+local pairs       = pairs
+local tonumber    = tonumber
+local tostring    = tostring
 
 local STATE_INACTIVE = "INACTIVE"
 local STATE_ACTIVE   = "ACTIVE_RTS"
@@ -15,15 +18,35 @@ local STATE_ACTIVE   = "ACTIVE_RTS"
 local state = STATE_INACTIVE
 local mode_name = "skirmish"
 
-local initialized = false
-local last_frame_tg = 0
-local next_fast_tg = 0
-local next_medium_tg = 0
-local next_slow_tg = 0
+local initialized       = false
+local pending_restore   = nil
+local last_frame_tg     = 0
+local next_fast_tg      = 0
+local next_medium_tg    = 0
+local next_slow_tg      = 0
 
-local fast_ms = 100
+local fast_ms   = 100
 local medium_ms = 500
-local slow_ms = 2000
+local slow_ms   = 2000
+
+-- Match state (serializable)
+local match_state = {
+    active             = false,
+    ended              = false,
+    mode               = "skirmish",
+    level_name         = "",
+    player_faction     = "stalker",
+    ai_factions        = {},
+    elapsed_sec        = 0,
+    dominance_hold_sec = 0,
+    winner_faction     = nil,
+    reason             = nil,
+}
+
+-- Saved survival toggles to restore symmetrically
+local saved_survival = {
+    patched = false,
+}
 
 -- ---------------------------------------------------------------------------
 -- Public State Queries
@@ -40,6 +63,45 @@ function get_mode()
     return mode_name
 end
 
+function get_match_state()
+    return match_state
+end
+
+function is_skirmish_active()
+    return match_state.active == true and not match_state.ended
+end
+
+-- ---------------------------------------------------------------------------
+-- Vanilla Survival & Storyline Suppression (Chained & Symmetric)
+-- ---------------------------------------------------------------------------
+local function suppress_survival_ticks(enable)
+    if enable then
+        if actor_status_thirst and actor_status_thirst.toggle_feature and not saved_survival.thirst_off then
+            saved_survival.thirst_off = true
+            pcall(function() actor_status_thirst.toggle_feature(false) end)
+        end
+        if actor_status_sleep and actor_status_sleep.toggle_feature and not saved_survival.sleep_off then
+            saved_survival.sleep_off = true
+            pcall(function() actor_status_sleep.toggle_feature(false) end)
+        end
+        if actor_status and actor_status.deactivate_hud then
+            pcall(function() actor_status.deactivate_hud() end)
+        end
+    else
+        if saved_survival.thirst_off and actor_status_thirst and actor_status_thirst.toggle_feature then
+            pcall(function() actor_status_thirst.toggle_feature(true) end)
+            saved_survival.thirst_off = nil
+        end
+        if saved_survival.sleep_off and actor_status_sleep and actor_status_sleep.toggle_feature then
+            pcall(function() actor_status_sleep.toggle_feature(true) end)
+            saved_survival.sleep_off = nil
+        end
+        if actor_status and actor_status.activate_hud then
+            pcall(function() actor_status.activate_hud() end)
+        end
+    end
+end
+
 -- ---------------------------------------------------------------------------
 -- Enter / Exit RTS Mode
 -- ---------------------------------------------------------------------------
@@ -48,6 +110,10 @@ function enter_rts(target_mode)
     if not (level.present() and db.actor and db.actor:alive()) then
         zftl_events.log("core", "Cannot enter RTS mode: actor not ready.")
         return false
+    end
+
+    if zftl_registry and zftl_registry.load_all then
+        zftl_registry.load_all(false)
     end
 
     mode_name = target_mode or mode_name or "skirmish"
@@ -62,6 +128,13 @@ function enter_rts(target_mode)
     next_slow_tg   = tg + slow_ms
 
     state = STATE_ACTIVE
+
+    if mode_name ~= "hybrid" then
+        suppress_survival_ticks(true)
+    end
+    if zftl_anchor and zftl_anchor.set_strategy then
+        zftl_anchor.set_strategy(mode_name == "hybrid" and "physical_actor" or "invisible_commander")
+    end
 
     -- Bring up core subsystems in strict dependency order
     if zftl_input  and zftl_input.reset  then zftl_input.reset()  end
@@ -85,6 +158,7 @@ function exit_rts()
     if zftl_camera and zftl_camera.exit then zftl_camera.exit() end
     if zftl_anchor and zftl_anchor.exit then zftl_anchor.exit() end
     if zftl_input  and zftl_input.reset then zftl_input.reset() end
+    suppress_survival_ticks(false)
 
     zftl_events.emit("zftl_on_mode_exit", mode_name)
     zftl_events.log("core", "Exited RTS mode (%s).", mode_name)
@@ -95,7 +169,244 @@ function toggle_rts(target_mode)
     if is_active() then
         return exit_rts()
     else
-        return enter_rts(target_mode)
+        local m = target_mode
+        if not m then
+            m = zftl_config.get_bool("zftl_general", "hybrid_mode_default", false) and "hybrid" or "skirmish"
+        end
+        return enter_rts(m)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Dedicated Skirmish Mode Entry & Win/Loss Evaluation
+-- ---------------------------------------------------------------------------
+local function resolve_zone_pos(zone)
+    if not zone then return nil end
+    if zone.smart_terrain and SIMBOARD and SIMBOARD.smarts_by_names then
+        local sm = SIMBOARD.smarts_by_names[zone.smart_terrain]
+        if sm and sm.position then
+            return vector():set(sm.position.x, sm.position.y, sm.position.z)
+        end
+    end
+    if zone.center then
+        return vector():set(zone.center.x, zone.center.y, zone.center.z)
+    end
+    return nil
+end
+
+local function spawn_faction_starter_forces(fac_id, map_cfg)
+    local fac_cfg = zftl_registry and zftl_registry.get_faction and zftl_registry.get_faction(fac_id)
+    local start_zone_id = map_cfg and map_cfg.faction_starts and map_cfg.faction_starts[fac_id] or nil
+    local zone = (start_zone_id and map_cfg and map_cfg.zones) and map_cfg.zones[start_zone_id] or nil
+    local center_pos = resolve_zone_pos(zone) or (db.actor and db.actor:position())
+    if not center_pos then return end
+
+    -- Claim starting zone & place HQ if territory/building modules are loaded
+    if zftl_territory and zftl_territory.set_zone_owner and start_zone_id then
+        zftl_territory.set_zone_owner(start_zone_id, fac_id)
+    end
+    if zftl_building and zftl_building.place_starting_hq and zone then
+        zftl_building.place_starting_hq(fac_id, start_zone_id)
+    end
+
+    if zftl_units and zftl_units.spawn_unit_template and fac_cfg then
+        if type(fac_cfg.starter_squads) == "table" then
+            for i = 1, #fac_cfg.starter_squads do
+                zftl_units.spawn_unit_template(fac_cfg.starter_squads[i], fac_id, center_pos)
+            end
+        end
+        if type(fac_cfg.starter_workers) == "table" then
+            for i = 1, #fac_cfg.starter_workers do
+                zftl_units.spawn_unit_template(fac_cfg.starter_workers[i], fac_id, center_pos)
+            end
+        end
+    end
+end
+
+function end_match(result)
+    if not match_state.active or match_state.ended then return end
+    match_state.ended          = true
+    match_state.active         = false
+    match_state.winner_faction = result and result.winner_faction or nil
+    match_state.reason         = result and result.reason or "Match ended"
+
+    zftl_events.emit("zftl_on_match_end", result)
+    if zftl_ui and zftl_ui.show_match_result then
+        zftl_ui.show_match_result(result)
+    end
+    zftl_events.log("core", "Match ended: winner=%s reason=%s",
+        tostring(match_state.winner_faction), tostring(match_state.reason))
+end
+
+function start_skirmish(cfg)
+    cfg = cfg or {}
+    if not (level.present() and db.actor and db.actor:alive()) then
+        zftl_events.log("core", "Cannot start Skirmish: level or actor not ready.")
+        return false
+    end
+
+    if zftl_registry and zftl_registry.load_all then
+        zftl_registry.load_all(false)
+    end
+
+    -- Suppress vanilla storyline & warfare clutter cleanly
+    if alife_storage_manager and alife_storage_manager.get_state then
+        local st = alife_storage_manager.get_state()
+        if type(st) == "table" then
+            st.story_mode_disabled = true
+        end
+    end
+
+    local lvl = tostring(level.name() or "l01_escape")
+    local map_cfg = zftl_registry and zftl_registry.get_map_config and zftl_registry.get_map_config(lvl) or nil
+    local p_fac = cfg.player_faction or (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+
+    local ai_facs = cfg.ai_factions
+    if not ai_facs then
+        ai_facs = {}
+        if map_cfg and map_cfg.faction_starts then
+            for fac_id, _ in pairs(map_cfg.faction_starts) do
+                if fac_id ~= p_fac then
+                    ai_facs[#ai_facs + 1] = fac_id
+                end
+            end
+        end
+        if #ai_facs == 0 then
+            ai_facs = { (p_fac == "bandit") and "stalker" or "bandit" }
+        end
+    end
+
+    if zftl_units and zftl_units.clear_all_handles then
+        zftl_units.clear_all_handles()
+    end
+    if zftl_units and zftl_units.clear_production_queues then
+        zftl_units.clear_production_queues()
+    end
+    if zftl_ai_scheme and zftl_ai_scheme.clear_all_orders then
+        zftl_ai_scheme.clear_all_orders()
+    end
+
+    match_state = {
+        active             = true,
+        ended              = false,
+        mode               = "skirmish",
+        level_name         = lvl,
+        player_faction     = p_fac,
+        ai_factions        = ai_facs,
+        elapsed_sec        = 0,
+        dominance_hold_sec = 0,
+        winner_faction     = nil,
+        reason             = nil,
+    }
+
+    -- Initialize content-layer subsystems when present
+    if zftl_territory and zftl_territory.init_level then zftl_territory.init_level(lvl) end
+    if zftl_building  and zftl_building.init_level  then zftl_building.init_level(lvl)  end
+    if zftl_economy   and zftl_economy.init_faction then
+        zftl_economy.init_faction(p_fac)
+        for i = 1, #ai_facs do
+            zftl_economy.init_faction(ai_facs[i])
+        end
+    end
+    if zftl_factions and zftl_factions.init_skirmish then zftl_factions.init_skirmish(p_fac, ai_facs) end
+    if zftl_mutants  and zftl_mutants.init_level     then zftl_mutants.init_level(lvl)              end
+    if zftl_fog      and zftl_fog.init_level         then zftl_fog.init_level(lvl)                  end
+
+    enter_rts("skirmish")
+
+    spawn_faction_starter_forces(p_fac, map_cfg)
+    for i = 1, #ai_facs do
+        spawn_faction_starter_forces(ai_facs[i], map_cfg)
+    end
+
+    -- Center camera on player starting zone
+    local p_zone_id = map_cfg and map_cfg.faction_starts and map_cfg.faction_starts[p_fac] or nil
+    local p_pos = p_zone_id and map_cfg.zones and resolve_zone_pos(map_cfg.zones[p_zone_id]) or nil
+    if p_pos and zftl_camera and zftl_camera.focus_on then
+        zftl_camera.focus_on(p_pos)
+    end
+
+    if zftl_units and zftl_units.refresh_tracked_units then
+        zftl_units.refresh_tracked_units()
+    end
+
+    zftl_events.emit("zftl_on_match_start", {
+        mode           = "skirmish",
+        level_name     = lvl,
+        player_faction = p_fac,
+        ai_factions    = ai_facs,
+    })
+    zftl_events.log("core", "Started Skirmish on '%s' (player=%s, AI=%d).", lvl, p_fac, #ai_facs)
+    return true
+end
+
+local function evaluate_match_victory(dt)
+    if not (match_state.active and not match_state.ended) then return end
+    match_state.elapsed_sec = (match_state.elapsed_sec or 0) + dt
+
+    -- Grace period for initial spawning
+    if match_state.elapsed_sec < 12.0 then return end
+
+    local p_fac = match_state.player_faction or "stalker"
+    local p_hq = (zftl_building and zftl_building.get_hq) and zftl_building.get_hq(p_fac) or nil
+    local p_units = (zftl_units and zftl_units.get_faction_handles) and #zftl_units.get_faction_handles(p_fac) or 1
+
+    -- Check player defeat (if HQ existed & destroyed, OR 0 units and 0 HQ)
+    if zftl_building and zftl_building.get_hq then
+        if not p_hq and p_units == 0 then
+            end_match({
+                winner_faction = match_state.ai_factions[1] or "bandit",
+                reason         = "Player HQ and forces destroyed",
+                stats          = { elapsed_sec = match_state.elapsed_sec },
+            })
+            return
+        end
+    elseif p_units == 0 then
+        end_match({
+            winner_faction = match_state.ai_factions[1] or "bandit",
+            reason         = "All player forces eliminated",
+            stats          = { elapsed_sec = match_state.elapsed_sec },
+        })
+        return
+    end
+
+    -- Check territory dominance (85%+ for 60s)
+    if zftl_territory and zftl_territory.get_zone_control_ratio then
+        local ratio = zftl_territory.get_zone_control_ratio(p_fac)
+        if ratio >= 0.85 then
+            match_state.dominance_hold_sec = (match_state.dominance_hold_sec or 0) + dt
+            if match_state.dominance_hold_sec >= 60.0 then
+                end_match({
+                    winner_faction = p_fac,
+                    reason         = "Territory Dominance (85%+ held)",
+                    stats          = { elapsed_sec = match_state.elapsed_sec },
+                })
+                return
+            end
+        else
+            match_state.dominance_hold_sec = 0
+        end
+    end
+
+    -- Check enemy elimination
+    if #match_state.ai_factions > 0 then
+        local any_enemy_alive = false
+        for i = 1, #match_state.ai_factions do
+            local afac = match_state.ai_factions[i]
+            local ahq = (zftl_building and zftl_building.get_hq) and zftl_building.get_hq(afac) or nil
+            local aunits = (zftl_units and zftl_units.get_faction_handles) and #zftl_units.get_faction_handles(afac) or 0
+            if ahq or aunits > 0 then
+                any_enemy_alive = true
+                break
+            end
+        end
+        if not any_enemy_alive then
+            end_match({
+                winner_faction = p_fac,
+                reason         = "All enemy HQs and forces destroyed",
+                stats          = { elapsed_sec = match_state.elapsed_sec },
+            })
+        end
     end
 end
 
@@ -140,16 +451,101 @@ function update_frame(dt_override)
         if zftl_ui        and zftl_ui.on_fast_tick             then zftl_ui.on_fast_tick()             end
     end
 
-    -- Medium tick (500ms): worker FSMs, territory, FoW (later phases)
+    -- Medium tick (500ms): production queue, worker FSMs, territory, building, tech, FoW
     if tg >= next_medium_tg then
         next_medium_tg = tg + medium_ms
+        local m_dt = medium_ms * 0.001
+        if zftl_units     and zftl_units.tick_production  then zftl_units.tick_production(m_dt)      end
+        if zftl_workers   and zftl_workers.on_medium_tick then zftl_workers.on_medium_tick(m_dt)    end
+        if zftl_territory and zftl_territory.on_medium_tick then zftl_territory.on_medium_tick(m_dt) end
+        if zftl_building  and zftl_building.on_medium_tick then zftl_building.on_medium_tick(m_dt)  end
+        if zftl_tech      and zftl_tech.on_medium_tick     then zftl_tech.on_medium_tick(m_dt)      end
+        if zftl_fog       and zftl_fog.on_medium_tick      then zftl_fog.on_medium_tick(m_dt)       end
     end
 
-    -- Slow tick (2000ms): switch_distance guard, economy, AI director
+    -- Slow tick (2000ms): switch_distance guard, economy, AI director, mutants, match victory
     if tg >= next_slow_tg then
         next_slow_tg = tg + slow_ms
-        if zftl_anchor and zftl_anchor.on_slow_tick then zftl_anchor.on_slow_tick() end
+        local s_dt = slow_ms * 0.001
+        if zftl_anchor   and zftl_anchor.on_slow_tick   then zftl_anchor.on_slow_tick()         end
+        if zftl_economy  and zftl_economy.on_slow_tick  then zftl_economy.on_slow_tick(s_dt)    end
+        if zftl_factions and zftl_factions.on_slow_tick then zftl_factions.on_slow_tick(s_dt)   end
+        if zftl_mutants  and zftl_mutants.on_slow_tick  then zftl_mutants.on_slow_tick(s_dt)    end
+        if zftl_campaign and zftl_campaign.on_slow_tick then zftl_campaign.on_slow_tick(s_dt)   end
+        evaluate_match_victory(s_dt)
     end
+end
+
+-- ---------------------------------------------------------------------------
+-- Save / Load Persistence (m_data.zftl_state root)
+-- ---------------------------------------------------------------------------
+local function on_save_state(m_data)
+    if type(m_data) ~= "table" then return end
+
+    local st = {
+        version     = 2,
+        was_active  = is_active(),
+        mode_name   = mode_name,
+        match_state = match_state,
+    }
+
+    if zftl_camera and zftl_camera.get_state then
+        st.camera = zftl_camera.get_state()
+    end
+    if zftl_units and zftl_units.save_state then
+        zftl_units.save_state(st)
+    end
+    if zftl_selection and zftl_selection.save_state then
+        zftl_selection.save_state(st)
+    end
+    if zftl_ai_scheme and zftl_ai_scheme.save_state then
+        zftl_ai_scheme.save_state(st)
+    end
+
+    zftl_events.emit("zftl_on_save_state", st)
+    m_data.zftl_state = st
+    zftl_events.debug_log("core", "Saved ZFTL state (active=%s, mode=%s).", tostring(st.was_active), tostring(st.mode_name))
+end
+
+local function on_load_state(m_data)
+    pending_restore = nil
+    if type(m_data) ~= "table" or type(m_data.zftl_state) ~= "table" then
+        return
+    end
+    pending_restore = m_data.zftl_state
+end
+
+local function apply_pending_restore()
+    if not pending_restore then return end
+    local st = pending_restore
+    pending_restore = nil
+
+    mode_name = st.mode_name or "skirmish"
+    if type(st.match_state) == "table" then
+        match_state = st.match_state
+    end
+
+    if zftl_units and zftl_units.load_state then
+        zftl_units.load_state(st)
+    end
+    if zftl_ai_scheme and zftl_ai_scheme.load_state then
+        zftl_ai_scheme.load_state(st)
+    end
+
+    zftl_events.emit("zftl_on_load_state", st)
+
+    if st.was_active then
+        enter_rts(mode_name)
+        if st.camera and zftl_camera and zftl_camera.restore_state then
+            zftl_camera.restore_state(st.camera)
+        end
+    end
+    if zftl_selection and zftl_selection.load_state then
+        zftl_selection.load_state(st)
+    end
+
+    zftl_events.log("core", "Restored ZFTL state from save (active=%s, mode=%s).",
+        tostring(st.was_active), tostring(mode_name))
 end
 
 -- ---------------------------------------------------------------------------
@@ -163,18 +559,38 @@ local function on_key_press(key)
             if game and game.top_input_receiver and game.top_input_receiver() then
                 return
             end
-            enter_rts("skirmish")
+            toggle_rts()
         else
             exit_rts()
         end
     end
 end
 
+local function on_console_execute(cmd, arg1)
+    if cmd == "zftl_skirmish" then
+        start_skirmish({ player_faction = arg1 })
+    elseif cmd == "zftl_rts" then
+        toggle_rts(arg1)
+    end
+end
+
 local function actor_on_first_update()
     if not initialized then
         initialized = true
+        if zftl_registry and zftl_registry.load_all then
+            zftl_registry.load_all(false)
+        end
         zftl_events.emit("zftl_on_init", zftl_core)
-        zftl_events.debug_log("core", "Initialized on level '%s'. Press F8 to toggle Zone Frontline RTS.", tostring(level.name()))
+
+        if pending_restore then
+            apply_pending_restore()
+        elseif zftl_config.get_bool("zftl_general", "skirmish_auto_start", false)
+               and not match_state.active
+               and tostring(level.name()) == "l01_escape" then
+            start_skirmish()
+        else
+            zftl_events.debug_log("core", "Initialized on level '%s'. Press F8 to toggle Zone Frontline RTS.", tostring(level.name()))
+        end
     end
 end
 
@@ -199,6 +615,9 @@ end
 
 function on_game_start()
     RegisterScriptCallback("on_key_press", on_key_press)
+    RegisterScriptCallback("on_console_execute", on_console_execute)
+    RegisterScriptCallback("save_state", on_save_state)
+    RegisterScriptCallback("load_state", on_load_state)
     RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
     RegisterScriptCallback("actor_on_update", actor_on_update)
     RegisterScriptCallback("on_before_level_changing", on_before_level_changing)

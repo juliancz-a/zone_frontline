@@ -2,19 +2,50 @@
     Zone Frontline — Hybrid Unit & Squad Registry (zftl_units.script)
 
     Normalizes online squads (`sim_squad_scripted`) and individual stalkers /
-    hostiles behind a clean query & spawning API. Stores numeric IDs only
-    (never caches C++ game_object userdata across ticks).
+    hostiles behind a clean query, spawning, production queue, and persistent
+    `UnitHandle` registry API. Stores numeric IDs only (never caches C++
+    `game_object` userdata across ticks or saves).
 --]]
 
 local level               = level
 local alife               = alife
+local alife_object        = alife_object
 local pairs               = pairs
+local ipairs              = ipairs
+local tonumber            = tonumber
+local tostring            = tostring
+local math_floor          = math.floor
+local table_remove        = table.remove
 local character_community = character_community
 local IsStalker           = IsStalker
 local IsMonster           = IsMonster
 
+local INVALID_LVID = 4294967295
+
+local VALID_STANCES = {
+    aggressive   = true,
+    defensive    = true,
+    stand_ground = true,
+    passive      = true,
+}
+
+-- Veterancy XP thresholds -> rank_tier (1..4)
+local VET_TIER_THRESHOLDS = {
+    { tier = 4, xp = 250 },
+    { tier = 3, xp = 120 },
+    { tier = 2, xp = 50 },
+    { tier = 1, xp = 0 },
+}
+
+-- Fast-tick online snapshot
 local tracked_cache = {} -- refreshed on fast tick: array of descriptors
 local tracked_by_id = {} -- fast lookup by numeric id
+
+-- Persistent serializable UnitHandle registry
+local next_uid_seq      = 1
+local handles_by_uid    = {} -- { [uid] = UnitHandle }
+local npc_to_uid        = {} -- { [npc_id] = uid }
+local production_queues = {} -- { [faction_id] = { { template_id, building_uid, remaining_sec, total_sec }, ... } }
 
 -- Map Anomaly rank names into 4 visual RTS tiers
 local RANK_TIER_MAP = {
@@ -107,6 +138,111 @@ function get_squad_member_ids(npc_id)
 end
 
 -- ---------------------------------------------------------------------------
+-- Persistent UnitHandle Registry
+-- ---------------------------------------------------------------------------
+local function allocate_uid()
+    local uid = "u_" .. tostring(next_uid_seq)
+    next_uid_seq = next_uid_seq + 1
+    while handles_by_uid[uid] do
+        uid = "u_" .. tostring(next_uid_seq)
+        next_uid_seq = next_uid_seq + 1
+    end
+    return uid
+end
+
+local function register_handle(params)
+    local uid = allocate_uid()
+    local mids = {}
+    if type(params.member_ids) == "table" then
+        for i = 1, #params.member_ids do
+            local nid = tonumber(params.member_ids[i])
+            if nid then
+                mids[#mids + 1] = nid
+            end
+        end
+    end
+
+    local handle = {
+        uid          = uid,
+        kind         = params.kind or "squad",
+        squad_id     = tonumber(params.squad_id),
+        member_ids   = mids,
+        template_id  = tostring(params.template_id or ""),
+        faction_id   = tostring(params.faction_id or "stalker"),
+        role         = tostring(params.role or "combat"),
+        stance       = VALID_STANCES[params.stance] and params.stance or "aggressive",
+        rank_tier    = tonumber(params.rank_tier) or 1,
+        vet_xp       = tonumber(params.vet_xp) or 0,
+        zftl_managed = true,
+        level_name   = tostring(params.level_name or (level.present() and level.name()) or ""),
+    }
+
+    handles_by_uid[uid] = handle
+    for i = 1, #mids do
+        npc_to_uid[mids[i]] = uid
+    end
+
+    return handle
+end
+
+function get_handle(uid)
+    if not uid then return nil end
+    return handles_by_uid[uid]
+end
+
+function get_handle_by_npc(npc_id)
+    if not npc_id then return nil end
+    local uid = npc_to_uid[npc_id]
+    return uid and handles_by_uid[uid] or nil
+end
+
+function get_all_handles()
+    return handles_by_uid
+end
+
+function get_faction_handles(faction_id)
+    local out = {}
+    for _, h in pairs(handles_by_uid) do
+        if h.faction_id == faction_id then
+            out[#out + 1] = h
+        end
+    end
+    return out
+end
+
+function clear_all_handles()
+    handles_by_uid = {}
+    npc_to_uid     = {}
+end
+
+function clear_production_queues()
+    production_queues = {}
+end
+
+function set_unit_stance(npc_id, stance)
+    if not VALID_STANCES[stance] then
+        return false
+    end
+    local handle = get_handle_by_npc(npc_id)
+    if not handle and type(npc_id) == "string" then
+        handle = get_handle(npc_id)
+    end
+    if not handle then
+        return false
+    end
+    handle.stance = stance
+    return true
+end
+
+function get_unit_stance(npc_id)
+    local handle = get_handle_by_npc(npc_id)
+    if not handle and type(npc_id) == "string" then
+        handle = get_handle(npc_id)
+    end
+    return handle and handle.stance or "aggressive"
+end
+
+-- ---------------------------------------------------------------------------
 -- Live Online Snapshot (Refreshed at 10 Hz for HUD & Selection)
 -- ---------------------------------------------------------------------------
 function refresh_tracked_units()
@@ -122,13 +258,14 @@ function refresh_tracked_units()
             if friendly or hostile then
                 n = n + 1
                 local sq = friendly and get_object_squad and get_object_squad(obj) or nil
+                local handle = get_handle_by_npc(id)
                 local p = obj:position()
                 local is_mut = IsMonster(obj)
                 local head_off = is_mut and 0.85 or 1.95
                 local rinfo = IsStalker(obj) and get_unit_rank_info(obj) or { tier = 1, tag = "MUT", label = "Mutant" }
                 local rec = {
                     id          = id,
-                    squad_id    = sq and sq.id or nil,
+                    squad_id    = (sq and sq.id) or (handle and handle.squad_id) or nil,
                     is_friendly = friendly,
                     is_hostile  = hostile,
                     is_mutant   = is_mut,
@@ -139,6 +276,13 @@ function refresh_tracked_units()
                     pos         = vector():set(p.x, p.y + head_off, p.z),
                     ground_pos  = vector():set(p.x, p.y + (is_mut and 0.35 or 1.0), p.z),
                     name        = obj:character_name() or obj:section(),
+                    uid         = handle and handle.uid or nil,
+                    role        = handle and handle.role or nil,
+                    stance      = handle and handle.stance or nil,
+                    template_id = handle and handle.template_id or nil,
+                    faction_id  = (handle and handle.faction_id)
+                        or (IsStalker(obj) and character_community(obj))
+                        or "monster",
                 }
                 list[n]   = rec
                 by_id[id] = rec
@@ -160,8 +304,193 @@ function get_tracked_by_id(id)
 end
 
 -- ---------------------------------------------------------------------------
--- MVP Test Squad Spawner (Weapon/Addon Agnostic via ini_sys check)
+-- Template & Squad Spawning (Weapon/Addon Agnostic via ini_sys check)
 -- ---------------------------------------------------------------------------
+local FACTION_SQUAD_PREFIX = {
+    dolg   = "duty",
+    killer = "merc",
+}
+
+local function resolve_valid_squad_section(tpl, faction_id)
+    local candidates = {}
+    local fac = faction_id or (tpl and tpl.faction) or get_player_faction()
+    if fac == "any" or fac == "" then
+        fac = get_player_faction()
+    end
+
+    if tpl and tpl.faction == "any" and fac ~= "stalker" and tpl.squad_section == "stalker_sim_squad_novice" then
+        local prefix = FACTION_SQUAD_PREFIX[fac] or fac
+        candidates[#candidates + 1] = prefix .. "_sim_squad_novice"
+    end
+
+    if tpl then
+        if tpl.squad_section and tpl.squad_section ~= "" then
+            candidates[#candidates + 1] = tpl.squad_section
+        end
+        if tpl.fallback_section and tpl.fallback_section ~= "" then
+            candidates[#candidates + 1] = tpl.fallback_section
+        end
+    end
+    if fac and fac ~= "" then
+        local prefix = FACTION_SQUAD_PREFIX[fac] or fac
+        candidates[#candidates + 1] = prefix .. "_sim_squad_novice"
+    end
+    candidates[#candidates + 1] = "stalker_sim_squad_novice"
+
+    if not ini_sys then return nil end
+    for i = 1, #candidates do
+        local sec = candidates[i]
+        if sec and ini_sys:section_exist(sec) then
+            return sec
+        end
+    end
+    return nil
+end
+
+local function resolve_spawn_point(pos, rally_lvid)
+    if rally_lvid ~= nil and rally_lvid < INVALID_LVID then
+        local vpos = level.vertex_position(rally_lvid)
+        if vpos then
+            return rally_lvid, vpos
+        end
+    end
+
+    local probe = pos or (db.actor and db.actor:position())
+    if probe and zftl_raycast and zftl_raycast.find_nearest_lvid then
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(probe, 20.0)
+        if lvid and lvid < INVALID_LVID and vpos then
+            return lvid, vpos
+        end
+    end
+
+    if probe and level.vertex_id then
+        local lvid = level.vertex_id(probe)
+        if lvid and lvid < INVALID_LVID then
+            return lvid, level.vertex_position(lvid) or probe
+        end
+    end
+
+    return nil, nil
+end
+
+local function configure_zftl_squad_flags(se_squad)
+    if not se_squad then return end
+    pcall(function()
+        se_squad.scripted_target = "actor"
+        se_squad.always_arrived  = true
+    end)
+end
+
+local function infer_faction_from_section(section)
+    if not section then return get_player_faction() end
+    local fac = section:match("^([a-z0-9_]+)_sim_squad_")
+    if fac and fac ~= "" then
+        return fac
+    end
+    if ini_sys and ini_sys:section_exist(section) then
+        local faction = ini_sys:r_string_ex(section, "faction")
+        if faction and faction ~= "" then
+            return faction
+        end
+    end
+    return get_player_faction()
+end
+
+function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
+    if not db.actor then return nil end
+
+    local tpl = nil
+    if template_id and zftl_registry and zftl_registry.get_unit then
+        tpl = zftl_registry.get_unit(template_id)
+    end
+
+    -- Safe fallback when registry isn't loaded yet or template_id is a raw section
+    if not tpl then
+        local raw_sec = (template_id and ini_sys and ini_sys:section_exist(template_id)) and template_id or nil
+        tpl = {
+            id               = template_id or "fallback_squad",
+            faction          = faction_id or get_player_faction(),
+            kind             = "squad",
+            role             = "combat",
+            squad_section    = raw_sec,
+            fallback_section = (faction_id or get_player_faction()) .. "_sim_squad_novice",
+            rank_tier        = 1,
+            stance           = "aggressive",
+        }
+    end
+
+    local resolved_faction = faction_id or tpl.faction
+    if not resolved_faction or resolved_faction == "" or resolved_faction == "any" then
+        resolved_faction = get_player_faction()
+    end
+    local sec = resolve_valid_squad_section(tpl, resolved_faction)
+    if not sec then
+        zftl_events.log("units", "Cannot spawn template '%s': no valid squad_section in ini_sys.", tostring(template_id))
+        return nil
+    end
+
+    local lvid, vpos = resolve_spawn_point(pos, rally_lvid)
+    if not (lvid and lvid < INVALID_LVID and vpos) then
+        zftl_events.log("units", "Cannot spawn template '%s': no valid AI-Mesh vertex.", tostring(template_id))
+        return nil
+    end
+
+    local gvid = db.actor:game_vertex_id()
+    local se_squad = alife_create(sec, vpos, lvid, gvid)
+    if not se_squad then
+        zftl_events.log("units", "alife_create failed for template '%s' (sec='%s').", tostring(template_id), tostring(sec))
+        return nil
+    end
+
+    configure_zftl_squad_flags(se_squad)
+    se_squad:create_npc(nil, vpos, lvid, gvid)
+
+    local sim = alife()
+    local raw_ids = {}
+    for k in se_squad:squad_members() do
+        if k.id then
+            raw_ids[#raw_ids + 1] = k.id
+        end
+    end
+
+    local kind = tpl.kind or "squad"
+    if kind == "individual" and #raw_ids > 1 then
+        for i = 2, #raw_ids do
+            local extra_se = sim:object(raw_ids[i])
+            if extra_se then
+                alife_release(extra_se)
+            end
+        end
+        raw_ids = { raw_ids[1] }
+    end
+
+    local member_ids = {}
+    for i = 1, #raw_ids do
+        local se_npc = sim:object(raw_ids[i])
+        if se_npc then
+            SIMBOARD:setup_squad_and_group(se_npc)
+            SendScriptCallback("squad_on_npc_creation", se_squad, se_npc, nil)
+            member_ids[#member_ids + 1] = se_npc.id
+        end
+    end
+
+    local handle = register_handle({
+        kind        = kind,
+        squad_id    = se_squad.id,
+        member_ids  = member_ids,
+        template_id = template_id or sec,
+        faction_id  = resolved_faction,
+        role        = tpl.role or "combat",
+        stance      = tpl.stance or "aggressive",
+        rank_tier   = tpl.rank_tier or 1,
+    })
+
+    zftl_events.emit("zftl_on_unit_spawned", handle)
+    zftl_events.log("units", "Spawned %s '%s' (uid=%s, fac=%s, sec=%s, members=%d) at lvid=%d.",
+        kind, handle.template_id, handle.uid, handle.faction_id, sec, #member_ids, lvid)
+    return handle
+end
+
 function spawn_squad_near(section, target_pos)
     if not section then return nil end
     if not (ini_sys and ini_sys:section_exist(section)) then
@@ -170,7 +499,7 @@ function spawn_squad_near(section, target_pos)
     end
     if not (db.actor and target_pos) then return nil end
 
-    local lvid, vpos = zftl_raycast.find_nearest_lvid(target_pos, 20.0)
+    local lvid, vpos = resolve_spawn_point(target_pos, nil)
     if not (lvid and vpos) then
         zftl_events.log("units", "Cannot spawn squad '%s': no valid AI-Mesh vertex near focus.", section)
         return nil
@@ -183,6 +512,7 @@ function spawn_squad_near(section, target_pos)
         return nil
     end
 
+    configure_zftl_squad_flags(se_squad)
     se_squad:create_npc(nil, vpos, lvid, gvid)
 
     local sim = alife()
@@ -196,16 +526,29 @@ function spawn_squad_near(section, target_pos)
         end
     end
 
+    local handle = register_handle({
+        kind        = "squad",
+        squad_id    = se_squad.id,
+        member_ids  = member_ids,
+        template_id = section,
+        faction_id  = infer_faction_from_section(section),
+        role        = "combat",
+        stance      = "aggressive",
+        rank_tier   = 1,
+    })
+
     local record = {
+        uid        = handle.uid,
         squad_id   = se_squad.id,
         section    = section,
         member_ids = member_ids,
         pos        = vpos,
         lvid       = lvid,
+        handle     = handle,
     }
-    zftl_events.emit("zftl_on_unit_spawned", record)
-    zftl_events.log("units", "Spawned squad '%s' (id=%d, members=%d) at lvid=%d.",
-        section, se_squad.id, #member_ids, lvid)
+    zftl_events.emit("zftl_on_unit_spawned", handle)
+    zftl_events.log("units", "Spawned squad '%s' (uid=%s, id=%d, members=%d) at lvid=%d.",
+        section, handle.uid, se_squad.id, #member_ids, lvid)
     return record
 end
 
@@ -228,3 +571,502 @@ function spawn_hostile_test_squad()
     return spawn_squad_near(sec, focus)
 end
 
+-- ---------------------------------------------------------------------------
+-- Production / Recruitment Queue
+-- ---------------------------------------------------------------------------
+local function build_template_costs(tpl)
+    local costs = {}
+    if type(tpl.costs) == "table" then
+        for res, amt in pairs(tpl.costs) do
+            local n = tonumber(amt) or 0
+            if n > 0 then
+                costs[res] = n
+            end
+        end
+    end
+    local r_map = {
+        rubles    = tonumber(tpl.cost_rubles) or 0,
+        supplies  = tonumber(tpl.cost_supplies) or 0,
+        food      = tonumber(tpl.cost_food) or 0,
+        artifacts = tonumber(tpl.cost_artifacts) or 0,
+    }
+    for res, amt in pairs(r_map) do
+        if amt > 0 and not costs[res] then
+            costs[res] = amt
+        end
+    end
+    return costs
+end
+
+local function check_building_requirement(faction_id, tpl, building_uid)
+    if not zftl_building then
+        return true, building_uid
+    end
+
+    local req = tpl.required_building
+    if req and req ~= "" then
+        local has_req = false
+        if zftl_building.has_completed_building then
+            has_req = zftl_building.has_completed_building(faction_id, req) == true
+        elseif zftl_building.has_building then
+            has_req = zftl_building.has_building(faction_id, req) == true
+        elseif zftl_building.get_faction_buildings then
+            local bldgs = zftl_building.get_faction_buildings(faction_id)
+            if type(bldgs) == "table" then
+                for _, b in pairs(bldgs) do
+                    local btype = b.building_type or b.type or b.template_id
+                    local done = (b.completed == true) or (b.state == "completed") or (b.progress == nil or b.progress >= 1.0)
+                    if btype == req and done then
+                        has_req = true
+                        if not building_uid then
+                            building_uid = b.uid
+                        end
+                        break
+                    end
+                end
+            end
+        else
+            has_req = true
+        end
+        if not has_req then
+            return false, building_uid
+        end
+    end
+
+    if building_uid and zftl_building.get_building then
+        local b = zftl_building.get_building(building_uid)
+        if not b then
+            return false, building_uid
+        end
+        if b.faction_id and b.faction_id ~= faction_id then
+            return false, building_uid
+        end
+    end
+
+    return true, building_uid
+end
+
+local function check_pop_cap(faction_id, tpl)
+    if not zftl_economy then return true end
+    local pop_cost = tonumber(tpl.pop_cost) or ((tpl.kind == "individual") and 1 or 3)
+    if zftl_economy.can_add_pop then
+        return zftl_economy.can_add_pop(faction_id, pop_cost) == true
+    elseif zftl_economy.check_pop_cap then
+        return zftl_economy.check_pop_cap(faction_id, pop_cost) == true
+    elseif zftl_economy.has_pop_space then
+        return zftl_economy.has_pop_space(faction_id, pop_cost) == true
+    elseif zftl_economy.get_pop_cap and zftl_economy.get_pop_used then
+        local cap = zftl_economy.get_pop_cap(faction_id) or 999
+        local used = zftl_economy.get_pop_used(faction_id) or 0
+        return (used + pop_cost) <= cap
+    end
+    return true
+end
+
+local function try_spend_costs(faction_id, costs, reason)
+    if not zftl_economy then return true end
+    if zftl_economy.spend_bundle then
+        return zftl_economy.spend_bundle(faction_id, costs, reason) == true
+    end
+    if zftl_economy.try_spend then
+        return zftl_economy.try_spend(faction_id, costs, reason) == true
+    end
+
+    -- Per-resource validation then deduction
+    for res, amt in pairs(costs) do
+        if amt > 0 then
+            if zftl_economy.can_afford then
+                if not zftl_economy.can_afford(faction_id, res, amt) then
+                    return false
+                end
+            elseif zftl_economy.get_resource then
+                if (zftl_economy.get_resource(faction_id, res) or 0) < amt then
+                    return false
+                end
+            end
+        end
+    end
+
+    for res, amt in pairs(costs) do
+        if amt > 0 then
+            if zftl_economy.spend then
+                zftl_economy.spend(faction_id, res, amt, reason)
+            elseif zftl_economy.add_resource then
+                zftl_economy.add_resource(faction_id, res, -amt, reason)
+            end
+        end
+    end
+    return true
+end
+
+local function refund_costs(faction_id, costs, reason)
+    if not zftl_economy then return end
+    if zftl_economy.refund_bundle then
+        zftl_economy.refund_bundle(faction_id, costs, reason)
+        return
+    end
+    for res, amt in pairs(costs) do
+        if amt > 0 and zftl_economy.add_resource then
+            zftl_economy.add_resource(faction_id, res, amt, reason)
+        end
+    end
+end
+
+function enqueue_production(faction_id, template_id, building_uid)
+    if not (faction_id and template_id) then return false, "invalid_args" end
+
+    local tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(template_id) or nil
+    if not tpl then
+        zftl_events.log("units", "enqueue_production failed: unknown template '%s'.", tostring(template_id))
+        return false, "unknown_template"
+    end
+
+    local b_ok, resolved_buid = check_building_requirement(faction_id, tpl, building_uid)
+    if not b_ok then
+        zftl_events.debug_log("units", "enqueue_production blocked for '%s': missing required building '%s'.",
+            tostring(template_id), tostring(tpl.required_building))
+        return false, "missing_building"
+    end
+
+    if not check_pop_cap(faction_id, tpl) then
+        zftl_events.debug_log("units", "enqueue_production blocked for '%s': population cap reached for '%s'.",
+            tostring(template_id), tostring(faction_id))
+        return false, "pop_cap"
+    end
+
+    local costs = build_template_costs(tpl)
+    if not try_spend_costs(faction_id, costs, "recruit:" .. tostring(template_id)) then
+        zftl_events.debug_log("units", "enqueue_production blocked for '%s': insufficient resources for '%s'.",
+            tostring(template_id), tostring(faction_id))
+        return false, "insufficient_resources"
+    end
+
+    local total_sec = tonumber(tpl.build_time) or 10.0
+    if total_sec < 0.5 then total_sec = 0.5 end
+
+    production_queues[faction_id] = production_queues[faction_id] or {}
+    local q = production_queues[faction_id]
+    q[#q + 1] = {
+        template_id   = template_id,
+        building_uid  = resolved_buid,
+        remaining_sec = total_sec,
+        total_sec     = total_sec,
+    }
+
+    zftl_events.debug_log("units", "Queued '%s' for '%s' (queue=%d, time=%.1fs).",
+        tostring(template_id), tostring(faction_id), #q, total_sec)
+    return true, #q
+end
+
+function cancel_production(faction_id, idx)
+    local q = production_queues[faction_id]
+    if not (q and idx and idx >= 1 and idx <= #q) then
+        return false
+    end
+
+    local entry = table_remove(q, idx)
+    local tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(entry.template_id) or nil
+    if tpl then
+        local costs = build_template_costs(tpl)
+        refund_costs(faction_id, costs, "cancel_recruit:" .. tostring(entry.template_id))
+    end
+
+    zftl_events.debug_log("units", "Cancelled production #%d ('%s') for '%s'.",
+        idx, tostring(entry.template_id), tostring(faction_id))
+    return true, entry
+end
+
+function get_production_queue(faction_id)
+    if not faction_id then return {} end
+    return production_queues[faction_id] or {}
+end
+
+local function to_vector(p)
+    if not p then return nil end
+    if type(p) == "userdata" then
+        return p
+    end
+    if type(p) == "table" and p.x and p.y and p.z then
+        return vector():set(p.x, p.y, p.z)
+    end
+    return nil
+end
+
+local function resolve_rally_for_production(faction_id, building_uid)
+    if zftl_building then
+        local b = building_uid and zftl_building.get_building and zftl_building.get_building(building_uid) or nil
+        if not b and zftl_building.get_faction_hq then
+            b = zftl_building.get_faction_hq(faction_id)
+        end
+        if not b and zftl_building.get_faction_buildings then
+            local bldgs = zftl_building.get_faction_buildings(faction_id)
+            if type(bldgs) == "table" then
+                for _, cand in pairs(bldgs) do
+                    if (cand.building_type or cand.type) == "hq" then
+                        b = cand
+                        break
+                    end
+                    b = b or cand
+                end
+            end
+        end
+        if b then
+            local rlvid = tonumber(b.rally_lvid)
+            local rpos = to_vector(b.rally_pos or b.pos)
+            if rlvid and rlvid < INVALID_LVID then
+                return rpos, rlvid
+            end
+            if rpos then
+                return rpos, nil
+            end
+        end
+    end
+
+    if zftl_registry and zftl_registry.get_map_config and level.present() then
+        local map_cfg = zftl_registry.get_map_config(level.name())
+        if map_cfg and map_cfg.faction_starts then
+            local zone_id = map_cfg.faction_starts[faction_id]
+            local zone = zone_id and map_cfg.zones and map_cfg.zones[zone_id] or nil
+            if zone then
+                if zone.sockets and map_cfg.sockets then
+                    for i = 1, #zone.sockets do
+                        local sock = map_cfg.sockets[zone.sockets[i]]
+                        if sock then
+                            local rlvid = tonumber(sock.rally_lvid)
+                            local spos = to_vector(sock.pos)
+                            if rlvid and rlvid < INVALID_LVID then
+                                return spos, rlvid
+                            end
+                            if spos then
+                                return spos, nil
+                            end
+                        end
+                    end
+                end
+                if zone.center then
+                    return to_vector(zone.center), nil
+                end
+            end
+        end
+    end
+
+    local fallback_pos = (zftl_camera and zftl_camera.get_focus_pos and zftl_camera.get_focus_pos())
+        or (db.actor and db.actor:position())
+    return fallback_pos, nil
+end
+
+function tick_production(dt)
+    if not dt or dt <= 0 then return end
+    if not db.actor then return end
+
+    for faction_id, q in pairs(production_queues) do
+        if type(q) == "table" and #q > 0 then
+            local head = q[1]
+            head.remaining_sec = head.remaining_sec - dt
+            if head.remaining_sec <= 0 then
+                table_remove(q, 1)
+                local rally_pos, rally_lvid = resolve_rally_for_production(faction_id, head.building_uid)
+                local handle = spawn_unit_template(head.template_id, faction_id, rally_pos, rally_lvid)
+                if not handle then
+                    zftl_events.log("units", "Production spawn failed for '%s' (%s); refunding.",
+                        tostring(head.template_id), tostring(faction_id))
+                    local tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(head.template_id) or nil
+                    if tpl then
+                        refund_costs(faction_id, build_template_costs(tpl), "failed_spawn:" .. tostring(head.template_id))
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Death Tracking & Veterancy XP
+-- ---------------------------------------------------------------------------
+local function recompute_rank_tier(handle)
+    local best = handle.rank_tier or 1
+    for i = 1, #VET_TIER_THRESHOLDS do
+        local entry = VET_TIER_THRESHOLDS[i]
+        if handle.vet_xp >= entry.xp then
+            if entry.tier > best then
+                best = entry.tier
+            end
+            break
+        end
+    end
+    handle.rank_tier = best
+end
+
+local function award_killer_xp(killer, xp_amount)
+    if not killer then return end
+    local killer_id = killer:id()
+    local k_handle = get_handle_by_npc(killer_id)
+    if not k_handle then return end
+
+    k_handle.vet_xp = (k_handle.vet_xp or 0) + xp_amount
+    recompute_rank_tier(k_handle)
+end
+
+local function remove_member_from_handle(victim_id, killer_id)
+    local handle = get_handle_by_npc(victim_id)
+    if not handle then return end
+
+    npc_to_uid[victim_id] = nil
+
+    local mids = handle.member_ids
+    for i = #mids, 1, -1 do
+        if mids[i] == victim_id then
+            table_remove(mids, i)
+        end
+    end
+
+    if #mids == 0 then
+        handles_by_uid[handle.uid] = nil
+        zftl_events.emit("zftl_on_unit_destroyed", handle, killer_id)
+        zftl_events.debug_log("units", "UnitHandle '%s' (%s) destroyed (killer=%s).",
+            handle.uid, handle.template_id, tostring(killer_id))
+    end
+end
+
+local function on_npc_death(victim, killer)
+    if not victim then return end
+    local victim_id = victim:id()
+    local killer_id = killer and killer:id() or nil
+
+    award_killer_xp(killer, 15)
+    remove_member_from_handle(victim_id, killer_id)
+end
+
+local function on_monster_death(victim, killer)
+    if not victim then return end
+    award_killer_xp(killer, 5)
+end
+
+-- ---------------------------------------------------------------------------
+-- Persistent State Serialization (Primitives & Numeric IDs ONLY)
+-- ---------------------------------------------------------------------------
+function save_state(st)
+    if type(st) ~= "table" then return end
+
+    local saved_handles = {}
+    for uid, h in pairs(handles_by_uid) do
+        local mids = {}
+        if type(h.member_ids) == "table" then
+            for i = 1, #h.member_ids do
+                local nid = tonumber(h.member_ids[i])
+                if nid then
+                    mids[#mids + 1] = nid
+                end
+            end
+        end
+        saved_handles[uid] = {
+            uid          = tostring(h.uid),
+            kind         = tostring(h.kind or "squad"),
+            squad_id     = tonumber(h.squad_id),
+            member_ids   = mids,
+            template_id  = tostring(h.template_id or ""),
+            faction_id   = tostring(h.faction_id or "stalker"),
+            role         = tostring(h.role or "combat"),
+            stance       = tostring(h.stance or "aggressive"),
+            rank_tier    = tonumber(h.rank_tier) or 1,
+            vet_xp       = tonumber(h.vet_xp) or 0,
+            zftl_managed = (h.zftl_managed ~= false),
+            level_name   = tostring(h.level_name or ""),
+        }
+    end
+
+    local saved_queues = {}
+    for fac, q in pairs(production_queues) do
+        if type(q) == "table" and #q > 0 then
+            local sq = {}
+            for i = 1, #q do
+                local e = q[i]
+                sq[#sq + 1] = {
+                    template_id   = tostring(e.template_id or ""),
+                    building_uid  = e.building_uid and tostring(e.building_uid) or nil,
+                    remaining_sec = tonumber(e.remaining_sec) or 0,
+                    total_sec     = tonumber(e.total_sec) or 0,
+                }
+            end
+            saved_queues[tostring(fac)] = sq
+        end
+    end
+
+    st.units = {
+        next_uid_seq      = tonumber(next_uid_seq) or 1,
+        handles           = saved_handles,
+        production_queues = saved_queues,
+    }
+end
+
+function load_state(st)
+    handles_by_uid    = {}
+    npc_to_uid        = {}
+    production_queues = {}
+    next_uid_seq      = 1
+
+    if type(st) ~= "table" then return end
+    local data = st.units or st
+    if type(data) ~= "table" then return end
+
+    next_uid_seq = tonumber(data.next_uid_seq) or 1
+
+    if type(data.handles) == "table" then
+        for uid, h in pairs(data.handles) do
+            if type(h) == "table" and h.uid then
+                local mids = {}
+                if type(h.member_ids) == "table" then
+                    for i = 1, #h.member_ids do
+                        local nid = tonumber(h.member_ids[i])
+                        if nid then
+                            mids[#mids + 1] = nid
+                            npc_to_uid[nid] = tostring(h.uid)
+                        end
+                    end
+                end
+                handles_by_uid[tostring(uid)] = {
+                    uid          = tostring(h.uid),
+                    kind         = tostring(h.kind or "squad"),
+                    squad_id     = tonumber(h.squad_id),
+                    member_ids   = mids,
+                    template_id  = tostring(h.template_id or ""),
+                    faction_id   = tostring(h.faction_id or "stalker"),
+                    role         = tostring(h.role or "combat"),
+                    stance       = VALID_STANCES[h.stance] and h.stance or "aggressive",
+                    rank_tier    = tonumber(h.rank_tier) or 1,
+                    vet_xp       = tonumber(h.vet_xp) or 0,
+                    zftl_managed = (h.zftl_managed ~= false),
+                    level_name   = tostring(h.level_name or ""),
+                }
+            end
+        end
+    end
+
+    if type(data.production_queues) == "table" then
+        for fac, q in pairs(data.production_queues) do
+            if type(q) == "table" then
+                local lq = {}
+                for i = 1, #q do
+                    local e = q[i]
+                    if type(e) == "table" and e.template_id then
+                        lq[#lq + 1] = {
+                            template_id   = tostring(e.template_id),
+                            building_uid  = e.building_uid and tostring(e.building_uid) or nil,
+                            remaining_sec = tonumber(e.remaining_sec) or 0,
+                            total_sec     = tonumber(e.total_sec) or 0,
+                        }
+                    end
+                end
+                production_queues[tostring(fac)] = lq
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Engine Callbacks
+-- ---------------------------------------------------------------------------
+function on_game_start()
+    RegisterScriptCallback("npc_on_death_callback", on_npc_death)
+    RegisterScriptCallback("monster_on_death_callback", on_monster_death)
+end

@@ -1,0 +1,1019 @@
+--[[
+    Zone Frontline — Data-Driven Config & Content Registry (zftl_registry.script)
+
+    Loads factions, units, buildings, economy rules, tech/rank loadouts, and
+    per-level map definitions from DLTX-patchable `.ltx` files under
+    `gamedata/configs/zftl/`, scans optional addon `.ltx` files, and emits
+    `zftl_on_register_content(zftl_registry)` for programmatic Lua extensions.
+
+    Provides graceful auto-discovery fallback via `SIMBOARD.smarts_by_names`
+    when a map lacks an authored `zftl_map_<level>.ltx`.
+--]]
+
+local pairs         = pairs
+local ipairs        = ipairs
+local tonumber      = tonumber
+local tostring      = tostring
+local type          = type
+local math_min      = math.min
+local math_max      = math.max
+local string_gmatch = string.gmatch
+local string_gsub   = string.gsub
+local string_match  = string.match
+local string_sub    = string.sub
+
+local PATH_FACTIONS  = "zftl\\zftl_factions.ltx"
+local PATH_UNITS     = "zftl\\zftl_units.ltx"
+local PATH_BUILDINGS = "zftl\\zftl_buildings.ltx"
+local PATH_ECONOMY   = "zftl\\zftl_economy.ltx"
+local PATH_TECH      = "zftl\\zftl_tech.ltx"
+local PATH_MAPS_DIR  = "zftl\\maps\\"
+local PATH_ADDONS    = "zftl\\addons\\"
+
+local loaded        = false
+local loading_now   = false
+
+local factions      = {}
+local units         = {}
+local buildings     = {}
+local techs         = {}
+local rank_loadouts = {}
+local economy_cfg   = {
+    general   = {},
+    resources = {},
+    nodes     = {},
+    trades    = {},
+}
+local map_configs   = {}
+
+-- ---------------------------------------------------------------------------
+-- String & INI Parsing Helpers (Lua 5.1 safe)
+-- ---------------------------------------------------------------------------
+local function trim(s)
+    if type(s) ~= "string" then return "" end
+    return string_gsub(s, "^%s*(.-)%s*$", "%1")
+end
+
+local function split_csv(str, ignore_none)
+    local out = {}
+    if type(str) ~= "string" or str == "" then
+        return out
+    end
+    for token in string_gmatch(str, "([^,]+)") do
+        local t = trim(token)
+        if t ~= "" and not (ignore_none and t == "none") then
+            out[#out + 1] = t
+        end
+    end
+    return out
+end
+
+local function parse_kv_pairs(str)
+    local out = {}
+    if type(str) ~= "string" or str == "" then
+        return out
+    end
+    for token in string_gmatch(str, "([^,]+)") do
+        local k, v = string_match(trim(token), "^([^:]+):(.+)$")
+        if k and v then
+            out[trim(k)] = trim(v)
+        end
+    end
+    return out
+end
+
+local function parse_vec3(str, dx, dy, dz)
+    local out = { x = dx or 0, y = dy or 0, z = dz or 0 }
+    if type(str) ~= "string" or str == "" then
+        return out
+    end
+    local vals = {}
+    for token in string_gmatch(str, "([^,]+)") do
+        local n = tonumber(trim(token))
+        if n then
+            vals[#vals + 1] = n
+        end
+    end
+    if vals[1] then out.x = vals[1] end
+    if vals[2] then out.y = vals[2] end
+    if vals[3] then out.z = vals[3] end
+    return out
+end
+
+local function parse_rgb(str, dr, dg, db)
+    local out = { r = dr or 200, g = dg or 200, b = db or 200 }
+    if type(str) ~= "string" or str == "" then
+        return out
+    end
+    local vals = {}
+    for token in string_gmatch(str, "([^,]+)") do
+        local n = tonumber(trim(token))
+        if n then
+            vals[#vals + 1] = n
+        end
+    end
+    if vals[1] then out.r = vals[1] end
+    if vals[2] then out.g = vals[2] end
+    if vals[3] then out.b = vals[3] end
+    return out
+end
+
+local function r_str(ini, sec, key, def)
+    if not (ini and ini:section_exist(sec) and ini:line_exist(sec, key)) then
+        return def
+    end
+    local v = ini:r_string_ex(sec, key)
+    if v == nil or v == "" then
+        return def
+    end
+    return v
+end
+
+local function r_opt_str(ini, sec, key)
+    local v = r_str(ini, sec, key, nil)
+    if v == nil or v == "none" or v == "" then
+        return nil
+    end
+    return v
+end
+
+local function r_num(ini, sec, key, def)
+    if not (ini and ini:section_exist(sec) and ini:line_exist(sec, key)) then
+        return def
+    end
+    local v = ini:r_float_ex(sec, key)
+    if v ~= nil then
+        return v
+    end
+    local s = ini:r_string_ex(sec, key)
+    return tonumber(s) or def
+end
+
+local function r_bool(ini, sec, key, def)
+    if not (ini and ini:section_exist(sec) and ini:line_exist(sec, key)) then
+        return def
+    end
+    return ini:r_bool_ex(sec, key, def)
+end
+
+local function config_file_exists(rel_path)
+    local fs = getFS and getFS() or nil
+    if not fs then return false end
+    return fs:exist("$game_config$", rel_path) ~= nil
+end
+
+local function open_ini(rel_path)
+    if not config_file_exists(rel_path) then
+        return nil
+    end
+    return ini_file(rel_path)
+end
+
+local function resolve_section_name(ini, id, prefix)
+    if not (ini and id) then return nil end
+    local prefixed = prefix .. id
+    if ini:section_exist(prefixed) then
+        return prefixed
+    end
+    if ini:section_exist(id) then
+        return id
+    end
+    local zftl_prefixed = "zftl_" .. id
+    if ini:section_exist(zftl_prefixed) then
+        return zftl_prefixed
+    end
+    return nil
+end
+
+local function validate_sys_section(primary, fallback, default_safe)
+    if ini_sys then
+        if primary and ini_sys:section_exist(primary) then
+            return primary, true
+        end
+        if fallback and ini_sys:section_exist(fallback) then
+            return fallback, false
+        end
+        if default_safe and ini_sys:section_exist(default_safe) then
+            return default_safe, false
+        end
+    end
+    return primary or fallback or default_safe, false
+end
+
+local function get_smart_world_pos(smart_name)
+    if not (smart_name and SIMBOARD and SIMBOARD.smarts_by_names) then
+        return nil
+    end
+    local sm = SIMBOARD.smarts_by_names[smart_name]
+    if sm and sm.position then
+        return {
+            x = sm.position.x,
+            y = sm.position.y,
+            z = sm.position.z,
+        }
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Domain Parsers
+-- ---------------------------------------------------------------------------
+local function parse_factions_ini(ini)
+    if not (ini and ini:section_exist("zftl_factions")) then return end
+    local ids = split_csv(r_str(ini, "zftl_factions", "factions", ""), true)
+    for i = 1, #ids do
+        local raw_id = ids[i]
+        local id = string_gsub(raw_id, "^zftl_faction_", "")
+        local sec = resolve_section_name(ini, raw_id, "zftl_faction_")
+        if sec then
+            factions[id] = {
+                id              = id,
+                section         = sec,
+                display_name    = r_str(ini, sec, "display_name", "st_zftl_fac_" .. id),
+                color_rgb       = parse_rgb(r_str(ini, sec, "color_rgb", "200, 200, 200")),
+                default_hq_unit = r_opt_str(ini, sec, "default_hq_unit"),
+                starter_squads  = split_csv(r_str(ini, sec, "starter_squads", ""), true),
+                starter_workers = split_csv(r_str(ini, sec, "starter_workers", ""), true),
+                ai_aggression   = r_num(ini, sec, "ai_aggression", 0.5),
+                default_enemies = split_csv(r_str(ini, sec, "default_enemies", ""), true),
+                default_allies  = split_csv(r_str(ini, sec, "default_allies", ""), true),
+            }
+        else
+            zftl_events.log("registry", "Missing faction section for '%s'.", tostring(raw_id))
+        end
+    end
+end
+
+local function parse_units_ini(ini)
+    if not (ini and ini:section_exist("zftl_units")) then return end
+    local ids = split_csv(r_str(ini, "zftl_units", "units", ""), true)
+    for i = 1, #ids do
+        local raw_id = ids[i]
+        local id = string_gsub(raw_id, "^zftl_unit_", "")
+        local sec = resolve_section_name(ini, raw_id, "zftl_unit_")
+        if sec then
+            local squad_sec = r_str(ini, sec, "squad_section", "stalker_sim_squad_novice")
+            local fallback_sec = r_str(ini, sec, "fallback_section", "stalker_sim_squad_novice")
+            local resolved_sec, exact_ok = validate_sys_section(squad_sec, fallback_sec, "stalker_sim_squad_novice")
+            if not exact_ok then
+                zftl_events.debug_log("registry", "Unit '%s': squad_section '%s' missing in ini_sys, using '%s'.",
+                    id, tostring(squad_sec), tostring(resolved_sec))
+            end
+
+            units[id] = {
+                id                = id,
+                section           = sec,
+                faction           = r_str(ini, sec, "faction", "any"),
+                kind              = r_str(ini, sec, "kind", "squad"),
+                role              = r_str(ini, sec, "role", "combat"),
+                squad_section     = squad_sec,
+                fallback_section  = fallback_sec,
+                resolved_section  = resolved_sec,
+                display_name      = r_str(ini, sec, "display_name", "st_zftl_unit_" .. id),
+                rank_tier         = r_num(ini, sec, "rank_tier", 1),
+                cost_rubles       = r_num(ini, sec, "cost_rubles", 0),
+                cost_supplies     = r_num(ini, sec, "cost_supplies", 0),
+                cost_food         = r_num(ini, sec, "cost_food", 0),
+                cost_artifacts    = r_num(ini, sec, "cost_artifacts", 0),
+                build_time        = r_num(ini, sec, "build_time", 8),
+                required_building = r_opt_str(ini, sec, "required_building"),
+                required_tech     = r_opt_str(ini, sec, "required_tech"),
+                sight_radius      = r_num(ini, sec, "sight_radius", 65),
+                upkeep_food       = r_num(ini, sec, "upkeep_food", 0),
+                upkeep_supplies   = r_num(ini, sec, "upkeep_supplies", 0),
+            }
+        else
+            zftl_events.log("registry", "Missing unit section for '%s'.", tostring(raw_id))
+        end
+    end
+end
+
+local function parse_buildings_ini(ini)
+    if not (ini and ini:section_exist("zftl_buildings")) then return end
+    local ids = split_csv(r_str(ini, "zftl_buildings", "buildings", ""), true)
+    for i = 1, #ids do
+        local raw_id = ids[i]
+        local id = string_gsub(raw_id, "^zftl_bldg_", "")
+        local sec = resolve_section_name(ini, raw_id, "zftl_bldg_")
+        if sec then
+            local prop_sec = r_str(ini, sec, "prop_section", "box_metall_01")
+            local fallback_prop = r_str(ini, sec, "fallback_prop", "box_metall_01")
+            local resolved_prop, exact_ok = validate_sys_section(prop_sec, fallback_prop, "box_metall_01")
+            if not exact_ok then
+                zftl_events.debug_log("registry", "Building '%s': prop_section '%s' missing in ini_sys, using '%s'.",
+                    id, tostring(prop_sec), tostring(resolved_prop))
+            end
+
+            buildings[id] = {
+                id                    = id,
+                section               = sec,
+                tier                  = r_str(ini, sec, "tier", "socket"),
+                display_name          = r_str(ini, sec, "display_name", "st_zftl_bldg_" .. id),
+                prop_section          = prop_sec,
+                fallback_prop         = fallback_prop,
+                resolved_prop_section = resolved_prop,
+                cost_rubles           = r_num(ini, sec, "cost_rubles", 0),
+                cost_supplies         = r_num(ini, sec, "cost_supplies", 0),
+                cost_artifacts        = r_num(ini, sec, "cost_artifacts", 0),
+                build_time            = r_num(ini, sec, "build_time", 10),
+                max_hp                = r_num(ini, sec, "max_hp", 1000),
+                sight_radius          = r_num(ini, sec, "sight_radius", 60),
+                is_dropoff            = r_bool(ini, sec, "is_dropoff", false),
+                produces_roles        = split_csv(r_str(ini, sec, "produces_roles", ""), true),
+                avoidance_radius      = r_num(ini, sec, "avoidance_radius", 2.0),
+                max_slope_deg         = r_num(ini, sec, "max_slope_deg", 25),
+                turret_range          = r_num(ini, sec, "turret_range", 0),
+                turret_dps            = r_num(ini, sec, "turret_dps", 0),
+                mine_damage           = r_num(ini, sec, "mine_damage", 0),
+                mine_radius           = r_num(ini, sec, "mine_radius", 0),
+            }
+        else
+            zftl_events.log("registry", "Missing building section for '%s'.", tostring(raw_id))
+        end
+    end
+end
+
+local function parse_economy_ini(ini)
+    if not ini then return end
+
+    if ini:section_exist("zftl_economy_general") then
+        local sec = "zftl_economy_general"
+        local res_list = split_csv(r_str(ini, sec, "resources", "rubles, supplies, food, artifacts"), true)
+        economy_cfg.general = {
+            resources           = res_list,
+            starting_rubles     = r_num(ini, sec, "starting_rubles", 3500),
+            starting_supplies   = r_num(ini, sec, "starting_supplies", 250),
+            starting_food       = r_num(ini, sec, "starting_food", 30),
+            starting_artifacts  = r_num(ini, sec, "starting_artifacts", 0),
+            base_pop_cap        = r_num(ini, sec, "base_pop_cap", 16),
+            pop_per_hq          = r_num(ini, sec, "pop_per_hq", 8),
+            pop_per_barracks    = r_num(ini, sec, "pop_per_barracks", 6),
+            bounty_base_reward  = r_num(ini, sec, "bounty_base_reward", 850),
+            bounty_elite_reward = r_num(ini, sec, "bounty_elite_reward", 1800),
+        }
+        for i = 1, #res_list do
+            local r_id = res_list[i]
+            if not economy_cfg.resources[r_id] then
+                economy_cfg.resources[r_id] = { id = r_id }
+            end
+        end
+    end
+
+    local node_types = { "salvage", "anomaly_field", "hunting_ground" }
+    for i = 1, #node_types do
+        local nt = node_types[i]
+        local sec = "zftl_node_" .. nt
+        if ini:section_exist(sec) then
+            economy_cfg.nodes[nt] = {
+                id              = nt,
+                section         = sec,
+                resource        = r_str(ini, sec, "resource", "supplies"),
+                yield_per_trip  = r_num(ini, sec, "yield_per_trip", 10),
+                gather_time_sec = r_num(ini, sec, "gather_time_sec", 10),
+                initial_stock   = r_num(ini, sec, "initial_stock", 200),
+                regen_per_min   = r_num(ini, sec, "regen_per_min", 5),
+            }
+        end
+    end
+
+    if ini:section_exist("zftl_trades") then
+        local trade_ids = split_csv(r_str(ini, "zftl_trades", "trades", ""), true)
+        for i = 1, #trade_ids do
+            local raw_id = trade_ids[i]
+            local id = string_gsub(raw_id, "^zftl_trade_", "")
+            local sec = resolve_section_name(ini, raw_id, "zftl_trade_")
+            if sec then
+                economy_cfg.trades[id] = {
+                    id                = id,
+                    section           = sec,
+                    display_name      = r_str(ini, sec, "display_name", "st_zftl_trade_" .. id),
+                    action_type       = r_str(ini, sec, "action_type", "resource_exchange"),
+                    cost_rubles       = r_num(ini, sec, "cost_rubles", 0),
+                    cost_supplies     = r_num(ini, sec, "cost_supplies", 0),
+                    cost_food         = r_num(ini, sec, "cost_food", 0),
+                    cost_artifacts    = r_num(ini, sec, "cost_artifacts", 0),
+                    give_rubles       = r_num(ini, sec, "give_rubles", 0),
+                    give_supplies     = r_num(ini, sec, "give_supplies", 0),
+                    give_food         = r_num(ini, sec, "give_food", 0),
+                    give_artifacts    = r_num(ini, sec, "give_artifacts", 0),
+                    grant_upgrade     = r_opt_str(ini, sec, "grant_upgrade"),
+                    required_building = r_opt_str(ini, sec, "required_building"),
+                }
+            end
+        end
+    end
+end
+
+local function filter_existing_sections(candidates)
+    local valid = {}
+    for i = 1, #candidates do
+        local c = candidates[i]
+        if ini_sys and ini_sys:section_exist(c) then
+            valid[#valid + 1] = c
+        end
+    end
+    return valid
+end
+
+local function parse_tech_ini(ini)
+    if not ini then return end
+
+    if ini:section_exist("zftl_techs") then
+        local ids = split_csv(r_str(ini, "zftl_techs", "techs", ""), true)
+        for i = 1, #ids do
+            local id = ids[i]
+            local sec = resolve_section_name(ini, id, "zftl_tech_")
+            if sec then
+                techs[id] = {
+                    id                  = id,
+                    section             = sec,
+                    display_name        = r_str(ini, sec, "display_name", "st_zftl_" .. id),
+                    cost_rubles         = r_num(ini, sec, "cost_rubles", 0),
+                    cost_supplies       = r_num(ini, sec, "cost_supplies", 0),
+                    cost_artifacts      = r_num(ini, sec, "cost_artifacts", 0),
+                    research_time       = r_num(ini, sec, "research_time", 20),
+                    required_building   = r_opt_str(ini, sec, "required_building"),
+                    required_tech       = r_opt_str(ini, sec, "required_tech"),
+                    unlocks_tier        = r_num(ini, sec, "unlocks_tier", 0),
+                    detector_speed_mult = r_num(ini, sec, "detector_speed_mult", 1.0),
+                    fort_hp_mult        = r_num(ini, sec, "fort_hp_mult", 1.0),
+                }
+            else
+                zftl_events.log("registry", "Missing tech section for '%s'.", tostring(id))
+            end
+        end
+    end
+
+    for tier = 2, 4 do
+        local sec = "zftl_rank_loadout_" .. tostring(tier)
+        if ini:section_exist(sec) then
+            local wpns = split_csv(r_str(ini, sec, "wpn_candidates", ""), true)
+            local ammos = split_csv(r_str(ini, sec, "ammo_candidates", ""), true)
+            rank_loadouts[tier] = {
+                tier            = tier,
+                section         = sec,
+                wpn_candidates  = wpns,
+                ammo_candidates = ammos,
+                valid_wpns      = filter_existing_sections(wpns),
+                valid_ammo      = filter_existing_sections(ammos),
+                rank_points     = r_num(ini, sec, "rank_points", tier * 250),
+            }
+        end
+    end
+end
+
+local function scan_addon_configs()
+    local fs = getFS and getFS() or nil
+    if not fs then return end
+
+    -- 1. Scan `gamedata/configs/zftl/addons/*.ltx`
+    local addon_list = fs:file_list_open("$game_config$", PATH_ADDONS, bit_or(FS.FS_ListFiles, FS.FS_RootOnly))
+    if addon_list then
+        local cnt = addon_list:Size()
+        for i = 0, cnt - 1 do
+            local fname = addon_list:GetAt(i)
+            if fname and string_match(fname, "%.ltx$") then
+                local ini = open_ini(PATH_ADDONS .. fname)
+                if ini then
+                    parse_factions_ini(ini)
+                    parse_units_ini(ini)
+                    parse_buildings_ini(ini)
+                    parse_economy_ini(ini)
+                    parse_tech_ini(ini)
+                    zftl_events.debug_log("registry", "Loaded addon config '%s%s'.", PATH_ADDONS, fname)
+                end
+            end
+        end
+    end
+
+    -- 2. Scan `gamedata/configs/zftl/zftl_addon_*.ltx`
+    local root_list = fs:file_list_open("$game_config$", "zftl\\", bit_or(FS.FS_ListFiles, FS.FS_RootOnly))
+    if root_list then
+        local cnt = root_list:Size()
+        for i = 0, cnt - 1 do
+            local fname = root_list:GetAt(i)
+            if fname and string_match(fname, "^zftl_addon_.*%.ltx$") then
+                local ini = open_ini("zftl\\" .. fname)
+                if ini then
+                    parse_factions_ini(ini)
+                    parse_units_ini(ini)
+                    parse_buildings_ini(ini)
+                    parse_economy_ini(ini)
+                    parse_tech_ini(ini)
+                    zftl_events.debug_log("registry", "Loaded addon config 'zftl\\%s'.", fname)
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Map Config Parser & SIMBOARD Auto-Discovery Fallback
+-- ---------------------------------------------------------------------------
+local function parse_map_ini(level_name, ini)
+    local root_sec = "zftl_map_" .. level_name
+    if not (ini and ini:section_exist(root_sec)) then
+        return nil
+    end
+
+    local map_cfg = {
+        level_name      = level_name,
+        auto_discovered = false,
+        bounds_min      = parse_vec3(r_str(ini, root_sec, "bounds_min", "-400, -50, -400")),
+        bounds_max      = parse_vec3(r_str(ini, root_sec, "bounds_max", "400, 150, 400")),
+        default_cam_pos = parse_vec3(r_str(ini, root_sec, "default_cam_pos", "0, 45, 0")),
+        faction_starts  = parse_kv_pairs(r_str(ini, root_sec, "faction_starts", "")),
+        zones           = {},
+        sockets         = {},
+        nodes           = {},
+    }
+
+    local zone_ids = split_csv(r_str(ini, root_sec, "zones", ""), true)
+    for i = 1, #zone_ids do
+        local zid = zone_ids[i]
+        if ini:section_exist(zid) then
+            local smart_name = r_opt_str(ini, zid, "smart_terrain")
+            local ltx_center = parse_vec3(r_str(ini, zid, "center", "0, 0, 0"))
+            local live_center = get_smart_world_pos(smart_name)
+            local center = live_center or ltx_center
+
+            local sock_ids = split_csv(r_str(ini, zid, "sockets", ""), true)
+            local zone_sockets = {}
+            for s = 1, #sock_ids do
+                local sid = sock_ids[s]
+                if ini:section_exist(sid) then
+                    local offset = parse_vec3(r_str(ini, sid, "offset", "0, 0, 0"))
+                    local allowed = split_csv(r_str(ini, sid, "allowed_types", "hq"), true)
+                    local allowed_map = {}
+                    for a = 1, #allowed do
+                        allowed_map[allowed[a]] = true
+                    end
+                    local sock_rec = {
+                        id              = sid,
+                        zone_id         = zid,
+                        offset          = offset,
+                        pos             = {
+                            x = center.x + offset.x,
+                            y = center.y + offset.y,
+                            z = center.z + offset.z,
+                        },
+                        dir             = parse_vec3(r_str(ini, sid, "dir", "0, 0, 1"), 0, 0, 1),
+                        allowed_types   = allowed,
+                        allowed_map     = allowed_map,
+                    }
+                    map_cfg.sockets[sid] = sock_rec
+                    zone_sockets[#zone_sockets + 1] = sid
+                end
+            end
+
+            map_cfg.zones[zid] = {
+                id              = zid,
+                display_name    = r_str(ini, zid, "display_name", zid),
+                smart_terrain   = smart_name,
+                ltx_center      = ltx_center,
+                center          = center,
+                capture_radius  = r_num(ini, zid, "capture_radius", 30),
+                income_rubles   = r_num(ini, zid, "income_rubles", 100),
+                income_supplies = r_num(ini, zid, "income_supplies", 10),
+                income_food     = r_num(ini, zid, "income_food", 2),
+                sockets         = zone_sockets,
+            }
+        end
+    end
+
+    local node_ids = split_csv(r_str(ini, root_sec, "nodes", ""), true)
+    for i = 1, #node_ids do
+        local nid = node_ids[i]
+        if ini:section_exist(nid) then
+            local smart_name = r_opt_str(ini, nid, "smart_terrain")
+            local ltx_center = parse_vec3(r_str(ini, nid, "center", "0, 0, 0"))
+            local live_center = get_smart_world_pos(smart_name)
+            map_cfg.nodes[nid] = {
+                id            = nid,
+                display_name  = r_str(ini, nid, "display_name", nid),
+                smart_terrain = smart_name,
+                node_type     = r_str(ini, nid, "node_type", "salvage"),
+                ltx_center    = ltx_center,
+                center        = live_center or ltx_center,
+            }
+        end
+    end
+
+    return map_cfg
+end
+
+local function autodiscover_map_config(level_name)
+    if not (SIMBOARD and SIMBOARD.smarts_by_names and alife and game_graph) then
+        return nil
+    end
+
+    local sim = alife()
+    local gg = game_graph()
+    if not (sim and gg) then return nil end
+
+    local map_cfg = {
+        level_name      = level_name,
+        auto_discovered = true,
+        bounds_min      = { x = -400, y = -50, z = -400 },
+        bounds_max      = { x = 400, y = 150, z = 400 },
+        default_cam_pos = { x = 0, y = 45, z = 0 },
+        faction_starts  = {},
+        zones           = {},
+        sockets         = {},
+        nodes           = {},
+    }
+
+    local found = 0
+    local min_x, min_y, min_z = 999999, 999999, 999999
+    local max_x, max_y, max_z = -999999, -999999, -999999
+    local first_center = nil
+
+    for smart_name, smart in pairs(SIMBOARD.smarts_by_names) do
+        if smart and smart.m_game_vertex_id and smart.position then
+            local ok_lvl, lvl_id = pcall(function()
+                return gg:vertex(smart.m_game_vertex_id):level_id()
+            end)
+            if ok_lvl and lvl_id and sim:level_name(lvl_id) == level_name then
+                found = found + 1
+                local p = smart.position
+                local center = { x = p.x, y = p.y, z = p.z }
+                if not first_center then
+                    first_center = center
+                end
+                min_x = math_min(min_x, p.x)
+                min_y = math_min(min_y, p.y)
+                min_z = math_min(min_z, p.z)
+                max_x = math_max(max_x, p.x)
+                max_y = math_max(max_y, p.y)
+                max_z = math_max(max_z, p.z)
+
+                local zid = "zone_" .. smart_name
+                local s_hq = "sock_" .. smart_name .. "_hq"
+                local s_brk = "sock_" .. smart_name .. "_barracks"
+                local s_wt = "sock_" .. smart_name .. "_watchtower"
+
+                map_cfg.sockets[s_hq] = {
+                    id            = s_hq,
+                    zone_id       = zid,
+                    offset        = { x = 0, y = 0, z = 0 },
+                    pos           = { x = center.x, y = center.y, z = center.z },
+                    dir           = { x = 0, y = 0, z = 1 },
+                    allowed_types = { "hq", "trader_post" },
+                    allowed_map   = { hq = true, trader_post = true },
+                }
+                map_cfg.sockets[s_brk] = {
+                    id            = s_brk,
+                    zone_id       = zid,
+                    offset        = { x = -6, y = 0, z = 5 },
+                    pos           = { x = center.x - 6, y = center.y, z = center.z + 5 },
+                    dir           = { x = 0, y = 0, z = 1 },
+                    allowed_types = { "barracks", "workshop" },
+                    allowed_map   = { barracks = true, workshop = true },
+                }
+                map_cfg.sockets[s_wt] = {
+                    id            = s_wt,
+                    zone_id       = zid,
+                    offset        = { x = 6, y = 0, z = -5 },
+                    pos           = { x = center.x + 6, y = center.y, z = center.z - 5 },
+                    dir           = { x = 0, y = 0, z = 1 },
+                    allowed_types = { "watchtower" },
+                    allowed_map   = { watchtower = true },
+                }
+
+                map_cfg.zones[zid] = {
+                    id              = zid,
+                    display_name    = smart_name,
+                    smart_terrain   = smart_name,
+                    ltx_center      = center,
+                    center          = center,
+                    capture_radius  = 30,
+                    income_rubles   = 120,
+                    income_supplies = 12,
+                    income_food     = 3,
+                    sockets         = { s_hq, s_brk, s_wt },
+                }
+            end
+        end
+    end
+
+    if found == 0 then
+        return nil
+    end
+
+    map_cfg.bounds_min = { x = min_x - 120, y = min_y - 30, z = min_z - 120 }
+    map_cfg.bounds_max = { x = max_x + 120, y = max_y + 90, z = max_z + 120 }
+    map_cfg.default_cam_pos = {
+        x = first_center.x,
+        y = first_center.y + 45,
+        z = first_center.z - 18,
+    }
+
+    zftl_events.log("registry", "Auto-discovered %d smart terrain zones for map '%s'.", found, level_name)
+    return map_cfg
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle & Loading
+-- ---------------------------------------------------------------------------
+local function count_keys(tbl)
+    local n = 0
+    for _ in pairs(tbl) do
+        n = n + 1
+    end
+    return n
+end
+
+function is_loaded()
+    return loaded
+end
+
+function load_all(force)
+    if loaded and not force then
+        return true
+    end
+    if loading_now then
+        return false
+    end
+    loading_now = true
+
+    factions      = {}
+    units         = {}
+    buildings     = {}
+    techs         = {}
+    rank_loadouts = {}
+    economy_cfg   = {
+        general   = {},
+        resources = {},
+        nodes     = {},
+        trades    = {},
+    }
+    map_configs   = {}
+
+    parse_factions_ini(open_ini(PATH_FACTIONS))
+    parse_units_ini(open_ini(PATH_UNITS))
+    parse_buildings_ini(open_ini(PATH_BUILDINGS))
+    parse_economy_ini(open_ini(PATH_ECONOMY))
+    parse_tech_ini(open_ini(PATH_TECH))
+
+    scan_addon_configs()
+
+    loaded = true
+    loading_now = false
+
+    -- Allow Lua addons to register or override content dynamically
+    if zftl_events and zftl_events.emit then
+        zftl_events.emit("zftl_on_register_content", zftl_registry)
+    end
+
+    zftl_events.log(
+        "registry",
+        "Loaded registry: %d factions, %d units, %d buildings, %d techs, %d trades.",
+        count_keys(factions),
+        count_keys(units),
+        count_keys(buildings),
+        count_keys(techs),
+        count_keys(economy_cfg.trades)
+    )
+    return true
+end
+
+local function ensure_loaded()
+    if not loaded then
+        load_all(false)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Public Getters
+-- ---------------------------------------------------------------------------
+function get_factions()
+    ensure_loaded()
+    return factions
+end
+
+function get_faction(id)
+    ensure_loaded()
+    if not id then return nil end
+    if factions[id] then return factions[id] end
+    local short_id = string_gsub(id, "^zftl_faction_", "")
+    return factions[short_id]
+end
+
+function get_units()
+    ensure_loaded()
+    return units
+end
+
+function get_unit(id)
+    ensure_loaded()
+    if not id then return nil end
+    if units[id] then return units[id] end
+    local short_id = string_gsub(id, "^zftl_unit_", "")
+    return units[short_id]
+end
+
+function get_units_for_faction(faction_id, include_shared)
+    ensure_loaded()
+    local result = {}
+    if include_shared == nil then
+        include_shared = true
+    end
+    for id, u in pairs(units) do
+        if u.faction == faction_id or (include_shared and u.faction == "any") then
+            result[id] = u
+        end
+    end
+    return result
+end
+
+function get_buildings()
+    ensure_loaded()
+    return buildings
+end
+
+function get_building(id)
+    ensure_loaded()
+    if not id then return nil end
+    if buildings[id] then return buildings[id] end
+    local short_id = string_gsub(id, "^zftl_bldg_", "")
+    return buildings[short_id]
+end
+
+function get_techs()
+    ensure_loaded()
+    return techs
+end
+
+function get_tech(id)
+    ensure_loaded()
+    if not id then return nil end
+    if techs[id] then return techs[id] end
+    local short_id = string_gsub(id, "^zftl_tech_", "")
+    if techs[short_id] then return techs[short_id] end
+    if techs["tech_" .. short_id] then return techs["tech_" .. short_id] end
+    return nil
+end
+
+function get_rank_loadout(tier)
+    ensure_loaded()
+    local t = tonumber(tier)
+    if not t then return nil end
+    return rank_loadouts[t]
+end
+
+function get_economy_cfg()
+    ensure_loaded()
+    return economy_cfg
+end
+
+function get_map_config(level_name)
+    ensure_loaded()
+    local lvl = level_name or (level and level.name and level.name()) or nil
+    if not lvl or lvl == "" then
+        return nil
+    end
+
+    if map_configs[lvl] then
+        return map_configs[lvl]
+    end
+
+    local map_path = PATH_MAPS_DIR .. "zftl_map_" .. lvl .. ".ltx"
+    local ini = open_ini(map_path)
+    if ini then
+        local cfg = parse_map_ini(lvl, ini)
+        if cfg then
+            map_configs[lvl] = cfg
+            zftl_events.debug_log("registry", "Loaded map config '%s' (%d zones, %d nodes).",
+                map_path, count_keys(cfg.zones), count_keys(cfg.nodes))
+            return cfg
+        end
+    end
+
+    local discovered = autodiscover_map_config(lvl)
+    if discovered then
+        map_configs[lvl] = discovered
+        return discovered
+    end
+
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Public Mutators (for Addons via `zftl_on_register_content`)
+-- ---------------------------------------------------------------------------
+function register_faction(id, data)
+    if not id or type(data) ~= "table" then return false end
+    local clean_id = string_gsub(tostring(id), "^zftl_faction_", "")
+    data.id = clean_id
+    factions[clean_id] = data
+    return true
+end
+
+function register_unit(id, data)
+    if not id or type(data) ~= "table" then return false end
+    local clean_id = string_gsub(tostring(id), "^zftl_unit_", "")
+    data.id = clean_id
+    if not data.resolved_section then
+        data.resolved_section = validate_sys_section(
+            data.squad_section,
+            data.fallback_section,
+            "stalker_sim_squad_novice"
+        )
+    end
+    units[clean_id] = data
+    return true
+end
+
+function register_building(id, data)
+    if not id or type(data) ~= "table" then return false end
+    local clean_id = string_gsub(tostring(id), "^zftl_bldg_", "")
+    data.id = clean_id
+    if not data.resolved_prop_section then
+        data.resolved_prop_section = validate_sys_section(
+            data.prop_section,
+            data.fallback_prop,
+            "box_metall_01"
+        )
+    end
+    buildings[clean_id] = data
+    return true
+end
+
+function register_tech(id, data)
+    if not id or type(data) ~= "table" then return false end
+    local clean_id = tostring(id)
+    data.id = clean_id
+    techs[clean_id] = data
+    return true
+end
+
+function register_resource(id, data)
+    if not id then return false end
+    local clean_id = tostring(id)
+    local rec = type(data) == "table" and data or {}
+    rec.id = clean_id
+    economy_cfg.resources[clean_id] = rec
+
+    if not economy_cfg.general.resources then
+        economy_cfg.general.resources = {}
+    end
+    local exists = false
+    for i = 1, #economy_cfg.general.resources do
+        if economy_cfg.general.resources[i] == clean_id then
+            exists = true
+            break
+        end
+    end
+    if not exists then
+        economy_cfg.general.resources[#economy_cfg.general.resources + 1] = clean_id
+    end
+    return true
+end
+
+function register_map_zone(level_name, zone_id, data)
+    if not level_name or not zone_id or type(data) ~= "table" then
+        return false
+    end
+    local cfg = map_configs[level_name]
+    if not cfg then
+        cfg = get_map_config(level_name)
+    end
+    if not cfg then
+        cfg = {
+            level_name      = level_name,
+            auto_discovered = false,
+            bounds_min      = { x = -400, y = -50, z = -400 },
+            bounds_max      = { x = 400, y = 150, z = 400 },
+            default_cam_pos = { x = 0, y = 45, z = 0 },
+            faction_starts  = {},
+            zones           = {},
+            sockets         = {},
+            nodes           = {},
+        }
+        map_configs[level_name] = cfg
+    end
+
+    data.id = zone_id
+    if data.smart_terrain and not data.center then
+        data.center = get_smart_world_pos(data.smart_terrain) or { x = 0, y = 0, z = 0 }
+    end
+    cfg.zones[zone_id] = data
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Engine Callbacks
+-- ---------------------------------------------------------------------------
+local function actor_on_first_update()
+    -- Ensure all scripts have completed on_game_start() before loading & emitting
+    -- `zftl_on_register_content`, then refresh current level map config.
+    load_all(false)
+    if level and level.name then
+        get_map_config(level.name())
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+end
+

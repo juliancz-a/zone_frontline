@@ -1,0 +1,755 @@
+; =============================================================================
+; Zone Frontline — Unit & Squad Templates (gamedata/configs/zftl/zftl_units.ltx)
+; Addon authors can patch or add units via DLTX (mod_zftl_units_*.ltx)
+; or via zftl_on_register_content(zftl_registry).
+; =============================================================================
+
+[zftl_units]
+units               = stalker_novice, stalker_advanced, stalker_veteran, stalker_alpha, bandit_novice, bandit_advanced, bandit_veteran, bandit_alpha, army_novice, army_advanced, army_veteran, army_sniper, dolg_novice, dolg_advanced, dolg_veteran, dolg_alpha, freedom_novice, freedom_advanced, freedom_veteran, freedom_alpha, killer_novice, killer_advanced, killer_veteran, killer_alpha, ecolog_novice, ecolog_advanced, ecolog_veteran, csky_novice, csky_advanced, csky_veteran, csky_alpha, worker_general, engineer, food_hunter, artifact_hunter, bounty_hunter, trader, squad_leader
+
+; -----------------------------------------------------------------------------
+; Loners (stalker)
+; -----------------------------------------------------------------------------
+[zftl_unit_stalker_novice]
+faction             = stalker
+kind                = squad
+role                = combat
+squad_section       = stalker_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_stalker_novice
+rank_tier           = 1
+cost_rubles         = 650
+cost_supplies       = 30
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 8
+required_building   = hq
+required_tech       = none
+sight_radius        = 65
+upkeep_food         = 1
+upkeep_supplies     = 2
+
+[zftl_unit_stalker_advanced]
+faction             = stalker
+kind                = squad
+role                = combat
+squad_section       = stalker_sim_squad_advanced
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_stalker_advanced
+rank_tier           = 2
+cost_rubles         = 1250
+cost_supplies       = 60
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 12
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 75
+upkeep_food         = 2
+upkeep_supplies     = 4
+
+[zftl_unit_stalker_veteran]
+faction             = stalker
+kind                = squad
+role                = combat
+squad_section       = stalker_sim_squad_veteran
+fallback_section    = stalker_sim_squad_advanced
+display_name        = st_zftl_unit_stalker_veteran
+rank_tier           = 3
+cost_rubles         = 2200
+cost_supplies       = 110
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 18
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 85
+upkeep_food         = 3
+upkeep_supplies     = 6
+
+[zftl_unit_stalker_alpha]
+faction             = stalker
+kind                = squad
+role                = combat
+squad_section       = stalker_sim_squad_alpha
+fallback_section    = stalker_sim_squad_veteran
+display_name        = st_zftl_unit_stalker_alpha
+rank_tier           = 4
+cost_rubles         = 3800
+cost_supplies       = 180
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 25
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 95
+upkeep_food         = 4
+upkeep_supplies     = 9
+
+; -----------------------------------------------------------------------------
+; Bandits (bandit)
+; -----------------------------------------------------------------------------
+[zftl_unit_bandit_novice]
+faction             = bandit
+kind                = squad
+role                = combat
+squad_section       = bandit_sim_squad_novice
+fallback_section    = bandit_sim_squad_novice
+display_name        = st_zftl_unit_bandit_novice
+rank_tier           = 1
+cost_rubles         = 550
+cost_supplies       = 25
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 7
+required_building   = hq
+required_tech       = none
+sight_radius        = 62
+upkeep_food         = 1
+upkeep_supplies     = 2
+
+[zftl_unit_bandit_advanced]
+faction             = bandit
+kind                = squad
+role                = combat
+squad_section       = bandit_sim_squad_advanced
+fallback_section    = bandit_sim_squad_novice
+display_name        = st_zftl_unit_bandit_advanced
+rank_tier           = 2
+cost_rubles         = 1150
+cost_supplies       = 55
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 11
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 72
+upkeep_food         = 2
+upkeep_supplies     = 4
+
+[zftl_unit_bandit_veteran]
+faction             = bandit
+kind                = squad
+role                = combat
+squad_section       = bandit_sim_squad_veteran
+fallback_section    = bandit_sim_squad_advanced
+display_name        = st_zftl_unit_bandit_veteran
+rank_tier           = 3
+cost_rubles         = 2050
+cost_supplies       = 100
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 17
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 82
+upkeep_food         = 3
+upkeep_supplies     = 6
+
+[zftl_unit_bandit_alpha]
+faction             = bandit
+kind                = squad
+role                = combat
+squad_section       = bandit_sim_squad_alpha
+fallback_section    = bandit_sim_squad_veteran
+display_name        = st_zftl_unit_bandit_alpha
+rank_tier           = 4
+cost_rubles         = 3500
+cost_supplies       = 165
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 24
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 90
+upkeep_food         = 4
+upkeep_supplies     = 8
+
+; -----------------------------------------------------------------------------
+; Military (army)
+; -----------------------------------------------------------------------------
+[zftl_unit_army_novice]
+faction             = army
+kind                = squad
+role                = combat
+squad_section       = army_sim_squad_novice
+fallback_section    = army_sim_squad_novice
+display_name        = st_zftl_unit_army_novice
+rank_tier           = 1
+cost_rubles         = 750
+cost_supplies       = 40
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 9
+required_building   = hq
+required_tech       = none
+sight_radius        = 70
+upkeep_food         = 1
+upkeep_supplies     = 3
+
+[zftl_unit_army_advanced]
+faction             = army
+kind                = squad
+role                = combat
+squad_section       = army_sim_squad_advanced
+fallback_section    = army_sim_squad_novice
+display_name        = st_zftl_unit_army_advanced
+rank_tier           = 2
+cost_rubles         = 1400
+cost_supplies       = 75
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 13
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 78
+upkeep_food         = 2
+upkeep_supplies     = 5
+
+[zftl_unit_army_veteran]
+faction             = army
+kind                = squad
+role                = combat
+squad_section       = army_sim_squad_veteran
+fallback_section    = army_sim_squad_advanced
+display_name        = st_zftl_unit_army_veteran
+rank_tier           = 3
+cost_rubles         = 2400
+cost_supplies       = 125
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 19
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 88
+upkeep_food         = 3
+upkeep_supplies     = 7
+
+[zftl_unit_army_sniper]
+faction             = army
+kind                = squad
+role                = combat
+squad_section       = army_sim_squad_sniper
+fallback_section    = army_sim_squad_veteran
+display_name        = st_zftl_unit_army_sniper
+rank_tier           = 4
+cost_rubles         = 3900
+cost_supplies       = 190
+cost_food           = 4
+cost_artifacts      = 2
+build_time          = 25
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 110
+upkeep_food         = 4
+upkeep_supplies     = 9
+
+; -----------------------------------------------------------------------------
+; Duty (dolg)
+; -----------------------------------------------------------------------------
+[zftl_unit_dolg_novice]
+faction             = dolg
+kind                = squad
+role                = combat
+squad_section       = duty_sim_squad_novice
+fallback_section    = duty_sim_squad_novice
+display_name        = st_zftl_unit_dolg_novice
+rank_tier           = 1
+cost_rubles         = 750
+cost_supplies       = 40
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 9
+required_building   = hq
+required_tech       = none
+sight_radius        = 68
+upkeep_food         = 1
+upkeep_supplies     = 3
+
+[zftl_unit_dolg_advanced]
+faction             = dolg
+kind                = squad
+role                = combat
+squad_section       = duty_sim_squad_advanced
+fallback_section    = duty_sim_squad_novice
+display_name        = st_zftl_unit_dolg_advanced
+rank_tier           = 2
+cost_rubles         = 1450
+cost_supplies       = 75
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 13
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 76
+upkeep_food         = 2
+upkeep_supplies     = 5
+
+[zftl_unit_dolg_veteran]
+faction             = dolg
+kind                = squad
+role                = combat
+squad_section       = duty_sim_squad_veteran
+fallback_section    = duty_sim_squad_advanced
+display_name        = st_zftl_unit_dolg_veteran
+rank_tier           = 3
+cost_rubles         = 2500
+cost_supplies       = 130
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 19
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 85
+upkeep_food         = 3
+upkeep_supplies     = 7
+
+[zftl_unit_dolg_alpha]
+faction             = dolg
+kind                = squad
+role                = combat
+squad_section       = dolg_sim_squad_alpha
+fallback_section    = duty_sim_squad_veteran
+display_name        = st_zftl_unit_dolg_alpha
+rank_tier           = 4
+cost_rubles         = 4100
+cost_supplies       = 200
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 26
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 95
+upkeep_food         = 4
+upkeep_supplies     = 10
+
+; -----------------------------------------------------------------------------
+; Freedom (freedom)
+; -----------------------------------------------------------------------------
+[zftl_unit_freedom_novice]
+faction             = freedom
+kind                = squad
+role                = combat
+squad_section       = freedom_sim_squad_novice
+fallback_section    = freedom_sim_squad_novice
+display_name        = st_zftl_unit_freedom_novice
+rank_tier           = 1
+cost_rubles         = 700
+cost_supplies       = 35
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 8
+required_building   = hq
+required_tech       = none
+sight_radius        = 70
+upkeep_food         = 1
+upkeep_supplies     = 2
+
+[zftl_unit_freedom_advanced]
+faction             = freedom
+kind                = squad
+role                = combat
+squad_section       = freedom_sim_squad_advanced
+fallback_section    = freedom_sim_squad_novice
+display_name        = st_zftl_unit_freedom_advanced
+rank_tier           = 2
+cost_rubles         = 1350
+cost_supplies       = 65
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 12
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 80
+upkeep_food         = 2
+upkeep_supplies     = 4
+
+[zftl_unit_freedom_veteran]
+faction             = freedom
+kind                = squad
+role                = combat
+squad_section       = freedom_sim_squad_veteran
+fallback_section    = freedom_sim_squad_advanced
+display_name        = st_zftl_unit_freedom_veteran
+rank_tier           = 3
+cost_rubles         = 2300
+cost_supplies       = 115
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 18
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 90
+upkeep_food         = 3
+upkeep_supplies     = 6
+
+[zftl_unit_freedom_alpha]
+faction             = freedom
+kind                = squad
+role                = combat
+squad_section       = freedom_sim_squad_alpha
+fallback_section    = freedom_sim_squad_veteran
+display_name        = st_zftl_unit_freedom_alpha
+rank_tier           = 4
+cost_rubles         = 3900
+cost_supplies       = 185
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 25
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 100
+upkeep_food         = 4
+upkeep_supplies     = 9
+
+; -----------------------------------------------------------------------------
+; Mercenaries (killer)
+; -----------------------------------------------------------------------------
+[zftl_unit_killer_novice]
+faction             = killer
+kind                = squad
+role                = combat
+squad_section       = merc_sim_squad_novice
+fallback_section    = merc_sim_squad_novice
+display_name        = st_zftl_unit_killer_novice
+rank_tier           = 1
+cost_rubles         = 800
+cost_supplies       = 45
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 9
+required_building   = hq
+required_tech       = none
+sight_radius        = 72
+upkeep_food         = 1
+upkeep_supplies     = 3
+
+[zftl_unit_killer_advanced]
+faction             = killer
+kind                = squad
+role                = combat
+squad_section       = merc_sim_squad_advanced
+fallback_section    = merc_sim_squad_novice
+display_name        = st_zftl_unit_killer_advanced
+rank_tier           = 2
+cost_rubles         = 1500
+cost_supplies       = 80
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 13
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 82
+upkeep_food         = 2
+upkeep_supplies     = 5
+
+[zftl_unit_killer_veteran]
+faction             = killer
+kind                = squad
+role                = combat
+squad_section       = merc_sim_squad_veteran
+fallback_section    = merc_sim_squad_advanced
+display_name        = st_zftl_unit_killer_veteran
+rank_tier           = 3
+cost_rubles         = 2600
+cost_supplies       = 135
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 19
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 92
+upkeep_food         = 3
+upkeep_supplies     = 7
+
+[zftl_unit_killer_alpha]
+faction             = killer
+kind                = squad
+role                = combat
+squad_section       = killer_sim_squad_alpha
+fallback_section    = merc_sim_squad_veteran
+display_name        = st_zftl_unit_killer_alpha
+rank_tier           = 4
+cost_rubles         = 4200
+cost_supplies       = 205
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 26
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 105
+upkeep_food         = 4
+upkeep_supplies     = 10
+
+; -----------------------------------------------------------------------------
+; Ecologists (ecolog) & Clear Sky (csky)
+; -----------------------------------------------------------------------------
+[zftl_unit_ecolog_novice]
+faction             = ecolog
+kind                = squad
+role                = combat
+squad_section       = ecolog_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_ecolog_novice
+rank_tier           = 1
+cost_rubles         = 700
+cost_supplies       = 30
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 9
+required_building   = hq
+required_tech       = none
+sight_radius        = 75
+upkeep_food         = 1
+upkeep_supplies     = 2
+
+[zftl_unit_ecolog_advanced]
+faction             = ecolog
+kind                = squad
+role                = combat
+squad_section       = ecolog_sim_squad_advanced
+fallback_section    = ecolog_sim_squad_novice
+display_name        = st_zftl_unit_ecolog_advanced
+rank_tier           = 2
+cost_rubles         = 1300
+cost_supplies       = 60
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 13
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 85
+upkeep_food         = 2
+upkeep_supplies     = 4
+
+[zftl_unit_ecolog_veteran]
+faction             = ecolog
+kind                = squad
+role                = combat
+squad_section       = ecolog_sim_squad_veteran
+fallback_section    = ecolog_sim_squad_advanced
+display_name        = st_zftl_unit_ecolog_veteran
+rank_tier           = 3
+cost_rubles         = 2250
+cost_supplies       = 110
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 18
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 95
+upkeep_food         = 3
+upkeep_supplies     = 6
+
+[zftl_unit_csky_novice]
+faction             = csky
+kind                = squad
+role                = combat
+squad_section       = csky_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_csky_novice
+rank_tier           = 1
+cost_rubles         = 680
+cost_supplies       = 32
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 8
+required_building   = hq
+required_tech       = none
+sight_radius        = 68
+upkeep_food         = 1
+upkeep_supplies     = 2
+
+[zftl_unit_csky_advanced]
+faction             = csky
+kind                = squad
+role                = combat
+squad_section       = csky_sim_squad_advanced
+fallback_section    = csky_sim_squad_novice
+display_name        = st_zftl_unit_csky_advanced
+rank_tier           = 2
+cost_rubles         = 1300
+cost_supplies       = 62
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 12
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 78
+upkeep_food         = 2
+upkeep_supplies     = 4
+
+[zftl_unit_csky_veteran]
+faction             = csky
+kind                = squad
+role                = combat
+squad_section       = csky_sim_squad_veteran
+fallback_section    = csky_sim_squad_advanced
+display_name        = st_zftl_unit_csky_veteran
+rank_tier           = 3
+cost_rubles         = 2250
+cost_supplies       = 115
+cost_food           = 4
+cost_artifacts      = 1
+build_time          = 18
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 88
+upkeep_food         = 3
+upkeep_supplies     = 6
+
+[zftl_unit_csky_alpha]
+faction             = csky
+kind                = squad
+role                = combat
+squad_section       = csky_sim_squad_alpha
+fallback_section    = csky_sim_squad_veteran
+display_name        = st_zftl_unit_csky_alpha
+rank_tier           = 4
+cost_rubles         = 3850
+cost_supplies       = 180
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 25
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 98
+upkeep_food         = 4
+upkeep_supplies     = 9
+
+; -----------------------------------------------------------------------------
+; Specialists & Workers (kind = individual, faction = any)
+; -----------------------------------------------------------------------------
+[zftl_unit_worker_general]
+faction             = any
+kind                = individual
+role                = worker
+squad_section       = stalker_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_worker_general
+rank_tier           = 1
+cost_rubles         = 300
+cost_supplies       = 10
+cost_food           = 1
+cost_artifacts      = 0
+build_time          = 6
+required_building   = hq
+required_tech       = none
+sight_radius        = 55
+upkeep_food         = 1
+upkeep_supplies     = 0
+
+[zftl_unit_engineer]
+faction             = any
+kind                = individual
+role                = engineer
+squad_section       = stalker_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_engineer
+rank_tier           = 1
+cost_rubles         = 450
+cost_supplies       = 25
+cost_food           = 1
+cost_artifacts      = 0
+build_time          = 8
+required_building   = hq
+required_tech       = none
+sight_radius        = 60
+upkeep_food         = 1
+upkeep_supplies     = 1
+
+[zftl_unit_food_hunter]
+faction             = any
+kind                = individual
+role                = food_hunter
+squad_section       = stalker_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_food_hunter
+rank_tier           = 1
+cost_rubles         = 400
+cost_supplies       = 20
+cost_food           = 1
+cost_artifacts      = 0
+build_time          = 7
+required_building   = hq
+required_tech       = none
+sight_radius        = 70
+upkeep_food         = 0
+upkeep_supplies     = 1
+
+[zftl_unit_artifact_hunter]
+faction             = any
+kind                = individual
+role                = artifact_hunter
+squad_section       = ecolog_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_artifact_hunter
+rank_tier           = 2
+cost_rubles         = 750
+cost_supplies       = 30
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 10
+required_building   = workshop
+required_tech       = none
+sight_radius        = 68
+upkeep_food         = 1
+upkeep_supplies     = 1
+
+[zftl_unit_bounty_hunter]
+faction             = any
+kind                = individual
+role                = bounty_hunter
+squad_section       = merc_sim_squad_advanced
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_bounty_hunter
+rank_tier           = 2
+cost_rubles         = 950
+cost_supplies       = 45
+cost_food           = 2
+cost_artifacts      = 0
+build_time          = 12
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 85
+upkeep_food         = 1
+upkeep_supplies     = 2
+
+[zftl_unit_trader]
+faction             = any
+kind                = individual
+role                = trader
+squad_section       = stalker_sim_squad_novice
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_trader
+rank_tier           = 1
+cost_rubles         = 600
+cost_supplies       = 20
+cost_food           = 1
+cost_artifacts      = 0
+build_time          = 10
+required_building   = trader_post
+required_tech       = none
+sight_radius        = 55
+upkeep_food         = 1
+upkeep_supplies     = 0
+
+[zftl_unit_squad_leader]
+faction             = any
+kind                = individual
+role                = leader
+squad_section       = stalker_sim_squad_veteran
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_squad_leader
+rank_tier           = 3
+cost_rubles         = 1600
+cost_supplies       = 60
+cost_food           = 3
+cost_artifacts      = 1
+build_time          = 16
+required_building   = barracks
+required_tech       = tech_tier_3
+sight_radius        = 95
+upkeep_food         = 2
+upkeep_supplies     = 3
+

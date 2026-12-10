@@ -207,6 +207,9 @@ function ZFTL_HudWnd:InitControls()
     self.txt_cam   = xml:InitTextWnd("top_bar:cam_info", self.top_bar)
     self.txt_hover = xml:InitTextWnd("top_bar:hover_info", self.top_bar)
 
+    self.btn_skirmish = xml:Init3tButton("top_bar:btn_skirmish", self.top_bar)
+    self:Register(self.btn_skirmish, "zftl_btn_skirmish")
+
     self.btn_reset = xml:Init3tButton("top_bar:btn_reset", self.top_bar)
     self:Register(self.btn_reset, "zftl_btn_reset")
 
@@ -271,15 +274,29 @@ function ZFTL_HudWnd:InitControls()
     self.bottom_hint = xml:InitStatic("bottom_hint", self)
     xml:InitStatic("bottom_hint:bg", self.bottom_hint)
     xml:InitTextWnd("bottom_hint:txt", self.bottom_hint)
+
+    -- Match Summary Overlay
+    self.match_panel = xml:InitStatic("match_panel", self)
+    xml:InitStatic("match_panel:bg", self.match_panel)
+    self.txt_match_title  = xml:InitTextWnd("match_panel:title", self.match_panel)
+    self.txt_match_detail = xml:InitTextWnd("match_panel:detail", self.match_panel)
+    self.btn_match_restart = xml:Init3tButton("match_panel:btn_restart", self.match_panel)
+    self:Register(self.btn_match_restart, "zftl_btn_match_restart")
+    self.btn_match_close = xml:Init3tButton("match_panel:btn_close", self.match_panel)
+    self:Register(self.btn_match_close, "zftl_btn_match_close")
+    self.match_panel:Show(false)
 end
 
 function ZFTL_HudWnd:InitCallbacks()
-    self:AddCallback("zftl_btn_reset",       ui_events.BUTTON_CLICKED, self.OnBtnReset,      self)
-    self:AddCallback("zftl_btn_exit",        ui_events.BUTTON_CLICKED, self.OnBtnExit,       self)
-    self:AddCallback("zftl_btn_attack",      ui_events.BUTTON_CLICKED, self.OnBtnAttack,     self)
-    self:AddCallback("zftl_btn_hold",        ui_events.BUTTON_CLICKED, self.OnBtnHold,       self)
-    self:AddCallback("zftl_btn_spawn_ally",  ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly,  self)
-    self:AddCallback("zftl_btn_spawn_enemy", ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy, self)
+    self:AddCallback("zftl_btn_skirmish",      ui_events.BUTTON_CLICKED, self.OnBtnSkirmish,     self)
+    self:AddCallback("zftl_btn_reset",         ui_events.BUTTON_CLICKED, self.OnBtnReset,        self)
+    self:AddCallback("zftl_btn_exit",          ui_events.BUTTON_CLICKED, self.OnBtnExit,         self)
+    self:AddCallback("zftl_btn_attack",        ui_events.BUTTON_CLICKED, self.OnBtnAttack,       self)
+    self:AddCallback("zftl_btn_hold",          ui_events.BUTTON_CLICKED, self.OnBtnHold,         self)
+    self:AddCallback("zftl_btn_spawn_ally",    ui_events.BUTTON_CLICKED, self.OnBtnSpawnAlly,    self)
+    self:AddCallback("zftl_btn_spawn_enemy",   ui_events.BUTTON_CLICKED, self.OnBtnSpawnEnemy,   self)
+    self:AddCallback("zftl_btn_match_restart", ui_events.BUTTON_CLICKED, self.OnBtnMatchRestart, self)
+    self:AddCallback("zftl_btn_match_close",   ui_events.BUTTON_CLICKED, self.OnBtnMatchClose,   self)
 
     for i = 1, MAX_SEL_CARDS do
         local idx = i
@@ -343,7 +360,28 @@ function ZFTL_HudWnd:IsCursorOverHud()
     if self.sel_panel   and self.sel_panel:IsShown() and self.sel_panel:IsCursorOverWindow() then
         return true
     end
+    if self.match_panel and self.match_panel:IsShown() and self.match_panel:IsCursorOverWindow() then
+        return true
+    end
     return false
+end
+
+function ZFTL_HudWnd:OnBtnSkirmish()
+    if self.match_panel then self.match_panel:Show(false) end
+    if zftl_core and zftl_core.start_skirmish then
+        zftl_core.start_skirmish()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnMatchRestart()
+    if self.match_panel then self.match_panel:Show(false) end
+    if zftl_core and zftl_core.start_skirmish then
+        zftl_core.start_skirmish()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnMatchClose()
+    if self.match_panel then self.match_panel:Show(false) end
 end
 
 function ZFTL_HudWnd:OnBtnReset()
@@ -798,6 +836,27 @@ function set_armed_command(cmd)
     if GUI then
         GUI:RefreshCmdHeader()
     end
+end
+
+function show_match_result(result)
+    if not (GUI and GUI.match_panel) then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local is_win = result and (result.winner_faction == p_fac)
+    if GUI.txt_match_title then
+        local key = is_win and "st_zftl_match_victory" or "st_zftl_match_defeat"
+        local label = game and game.translate_string and game.translate_string(key) or key
+        GUI.txt_match_title:SetText(label)
+    end
+    if GUI.txt_match_detail then
+        local elapsed = result and result.stats and result.stats.elapsed_sec or 0
+        local mins = math_floor(elapsed / 60)
+        local secs = math_floor(elapsed % 60)
+        GUI.txt_match_detail:SetText(string_format("Winner: %s\nReason: %s\nDuration: %02d:%02d",
+            tostring(result and result.winner_faction or "?"),
+            tostring(result and result.reason or "Match complete"),
+            mins, secs))
+    end
+    GUI.match_panel:Show(true)
 end
 
 function on_game_start()

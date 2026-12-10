@@ -115,11 +115,82 @@
 		<text>Display floating damage popups above stalkers and mutants when hit in RTS mode.</text>
 	</string>
 
+	<string id="ui_mcm_zftl_skirmish_auto_start">
+		<text>Auto-Start Skirmish on New Game (Cordon)</text>
+	</string>
+	<string id="ui_mcm_zftl_skirmish_auto_start_desc">
+		<text>Automatically initialize Zone Frontline RTS Skirmish mode when starting a new game on Cordon.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_hybrid_mode_default">
+		<text>Toggle Into Hybrid FPS-RTS Mode</text>
+	</string>
+	<string id="ui_mcm_zftl_hybrid_mode_default_desc">
+		<text>When pressing F8 outside an active Skirmish, keep your physical stalker in the world (Hybrid mode) instead of Invisible Commander mode.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_ai_difficulty">
+		<text>AI Commander Difficulty</text>
+	</string>
+	<string id="ui_mcm_zftl_ai_difficulty_desc">
+		<text>Controls rival AI faction economy pace, wave frequency, and aggression in Skirmish and Campaign modes.</text>
+	</string>
+	<string id="ui_mcm_zftl_diff_easy">
+		<text>Easy</text>
+	</string>
+	<string id="ui_mcm_zftl_diff_normal">
+		<text>Normal</text>
+	</string>
+	<string id="ui_mcm_zftl_diff_hard">
+		<text>Hard</text>
+	</string>
+
+	<string id="ui_mcm_zftl_fog_of_war_enabled">
+		<text>Enable Tactical Fog of War</text>
+	</string>
+	<string id="ui_mcm_zftl_fog_of_war_enabled_desc">
+		<text>Hide enemy markers and minimap blips outside friendly unit, zone, and watchtower sight radii.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_ui_scale">
+		<text>HUD Overlay Scale</text>
+	</string>
+	<string id="ui_mcm_zftl_ui_scale_desc">
+		<text>Scale factor for world-projected unit health bars and selection markers.</text>
+	</string>
+
+	<string id="ui_mcm_zftl_debug_imgui_enabled">
+		<text>Enable ImGui Debug Panel (-dbg)</text>
+	</string>
+	<string id="ui_mcm_zftl_debug_imgui_enabled_desc">
+		<text>Show the Zone Frontline developer and map-socket exporter panel when Anomaly is launched with -dbg.</text>
+	</string>
+
 	<string id="ui_mcm_zftl_debug_log">
 		<text>Verbose Debug Logging</text>
 	</string>
 	<string id="ui_mcm_zftl_debug_log_desc">
 		<text>Write detailed [ZFTL] diagnostics to the Anomaly xray log file.</text>
+	</string>
+
+	<!-- General HUD & Match Strings -->
+	<string id="st_zftl_hud_title">
+		<text>ZONE FRONTLINE</text>
+	</string>
+	<string id="st_zftl_btn_skirmish">
+		<text>Skirmish</text>
+	</string>
+	<string id="st_zftl_btn_reset">
+		<text>Reset</text>
+	</string>
+	<string id="st_zftl_btn_exit">
+		<text>Exit [F8]</text>
+	</string>
+	<string id="st_zftl_match_victory">
+		<text>VICTORY - ZONE SECURED</text>
+	</string>
+	<string id="st_zftl_match_defeat">
+		<text>DEFEAT - HQ LOST</text>
 	</string>
 </string_table>
 

@@ -1,0 +1,254 @@
+; =============================================================================
+; Zone Frontline — Cordon Map Definition (gamedata/configs/zftl/maps/zftl_map_l01_escape.ltx)
+; Zones and nodes anchor dynamically to SIMBOARD.smarts_by_names[smart_terrain]
+; at runtime, falling back to `center` if offline/unavailable.
+; =============================================================================
+
+[zftl_map_l01_escape]
+bounds_min          = -320, -25, -420
+bounds_max          = 360, 120, 680
+default_cam_pos     = -195, 45, -135
+zones               = zone_rookie_village, zone_car_park, zone_grain_mill, zone_rail_bridge, zone_farmstead, zone_north_outpost, zone_south_checkpoint
+nodes               = node_rv_hunting, node_underpass_salvage, node_abandoned_salvage, node_anom_trash, node_anom_crusher, node_anom_eater
+faction_starts      = stalker:zone_rookie_village, bandit:zone_north_outpost, army:zone_south_checkpoint
+
+; -----------------------------------------------------------------------------
+; Strategic Zones
+; -----------------------------------------------------------------------------
+[zone_rookie_village]
+display_name        = st_zftl_zone_rookie_village
+smart_terrain       = esc_smart_terrain_2_12
+center              = -210.5, -20.0, -142.3
+capture_radius      = 35
+income_rubles       = 160
+income_supplies     = 15
+income_food         = 4
+sockets             = sock_rv_hq, sock_rv_barracks, sock_rv_workshop, sock_rv_trader, sock_rv_watchtower
+
+[zone_car_park]
+display_name        = st_zftl_zone_car_park
+smart_terrain       = esc_smart_terrain_7_11
+center              = 55.0, 2.5, -55.0
+capture_radius      = 32
+income_rubles       = 140
+income_supplies     = 20
+income_food         = 2
+sockets             = sock_cp_barracks, sock_cp_workshop, sock_cp_watchtower
+
+[zone_grain_mill]
+display_name        = st_zftl_zone_grain_mill
+smart_terrain       = esc_smart_terrain_5_9
+center              = 25.0, 1.5, 95.0
+capture_radius      = 28
+income_rubles       = 120
+income_supplies     = 12
+income_food         = 5
+sockets             = sock_gm_workshop, sock_gm_watchtower
+
+[zone_rail_bridge]
+display_name        = st_zftl_zone_rail_bridge
+smart_terrain       = esc_smart_terrain_6_8
+center              = 45.0, 16.5, 165.0
+capture_radius      = 30
+income_rubles       = 150
+income_supplies     = 18
+income_food         = 2
+sockets             = sock_rb_barracks, sock_rb_watchtower
+
+[zone_farmstead]
+display_name        = st_zftl_zone_farmstead
+smart_terrain       = esc_smart_terrain_5_7
+center              = -15.0, 4.0, 275.0
+capture_radius      = 32
+income_rubles       = 140
+income_supplies     = 15
+income_food         = 4
+sockets             = sock_fm_barracks, sock_fm_trader, sock_fm_watchtower
+
+[zone_north_outpost]
+display_name        = st_zftl_zone_north_outpost
+smart_terrain       = esc_smart_terrain_5_2
+center              = -25.0, 15.0, 615.0
+capture_radius      = 35
+income_rubles       = 160
+income_supplies     = 15
+income_food         = 4
+sockets             = sock_no_hq, sock_no_barracks, sock_no_workshop, sock_no_trader, sock_no_watchtower
+
+[zone_south_checkpoint]
+display_name        = st_zftl_zone_south_checkpoint
+smart_terrain       = esc_smart_terrain_3_16
+center              = -155.0, -28.0, -355.0
+capture_radius      = 35
+income_rubles       = 160
+income_supplies     = 18
+income_food         = 3
+sockets             = sock_sc_hq, sock_sc_barracks, sock_sc_workshop, sock_sc_trader, sock_sc_watchtower
+
+; -----------------------------------------------------------------------------
+; Building Sockets (offsets relative to parent zone center)
+; -----------------------------------------------------------------------------
+[sock_rv_hq]
+offset              = 0.0, 0.0, 0.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = hq
+
+[sock_rv_barracks]
+offset              = -8.0, 0.0, 6.0
+dir                 = 0.7, 0.0, 0.7
+allowed_types       = barracks, workshop
+
+[sock_rv_workshop]
+offset              = 8.0, 0.0, 6.0
+dir                 = -0.7, 0.0, 0.7
+allowed_types       = workshop, barracks
+
+[sock_rv_trader]
+offset              = -6.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = trader_post
+
+[sock_rv_watchtower]
+offset              = 7.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+[sock_cp_barracks]
+offset              = -6.0, 0.0, 4.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = barracks, workshop
+
+[sock_cp_workshop]
+offset              = 6.0, 0.0, 4.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = workshop, trader_post
+
+[sock_cp_watchtower]
+offset              = 0.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+[sock_gm_workshop]
+offset              = -5.0, 0.0, 4.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = workshop, trader_post
+
+[sock_gm_watchtower]
+offset              = 5.0, 0.0, -4.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+[sock_rb_barracks]
+offset              = -6.0, 0.0, 0.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = barracks, workshop
+
+[sock_rb_watchtower]
+offset              = 6.0, 0.0, 0.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = watchtower
+
+[sock_fm_barracks]
+offset              = -6.0, 0.0, 5.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = barracks, workshop
+
+[sock_fm_trader]
+offset              = 6.0, 0.0, 5.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = trader_post, workshop
+
+[sock_fm_watchtower]
+offset              = 0.0, 0.0, -6.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+[sock_no_hq]
+offset              = 0.0, 0.0, 0.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = hq
+
+[sock_no_barracks]
+offset              = -8.0, 0.0, -6.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = barracks, workshop
+
+[sock_no_workshop]
+offset              = 8.0, 0.0, -6.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = workshop, barracks
+
+[sock_no_trader]
+offset              = -6.0, 0.0, 7.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = trader_post
+
+[sock_no_watchtower]
+offset              = 7.0, 0.0, 7.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = watchtower
+
+[sock_sc_hq]
+offset              = 0.0, 0.0, 0.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = hq
+
+[sock_sc_barracks]
+offset              = -8.0, 0.0, 6.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = barracks, workshop
+
+[sock_sc_workshop]
+offset              = 8.0, 0.0, 6.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = workshop, barracks
+
+[sock_sc_trader]
+offset              = -6.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = trader_post
+
+[sock_sc_watchtower]
+offset              = 7.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+; -----------------------------------------------------------------------------
+; Resource Nodes
+; -----------------------------------------------------------------------------
+[node_rv_hunting]
+display_name        = st_zftl_node_rv_hunting
+smart_terrain       = esc_smart_terrain_2_14
+node_type           = hunting_ground
+center              = -205.0, -19.0, -45.0
+
+[node_underpass_salvage]
+display_name        = st_zftl_node_underpass_salvage
+smart_terrain       = esc_smart_terrain_4_9
+node_type           = salvage
+center              = -55.0, -7.0, 125.0
+
+[node_abandoned_salvage]
+display_name        = st_zftl_node_abandoned_salvage
+smart_terrain       = esc_smart_terrain_6_6
+node_type           = salvage
+center              = 105.0, 6.0, 310.0
+
+[node_anom_trash]
+display_name        = st_zftl_node_anom_trash
+smart_terrain       = esc_smart_terrain_1_11
+node_type           = anomaly_field
+center              = -245.0, -14.0, 20.0
+
+[node_anom_crusher]
+display_name        = st_zftl_node_anom_crusher
+smart_terrain       = esc_smart_terrain_8_9
+node_type           = anomaly_field
+center              = 175.0, 8.0, 80.0
+
+[node_anom_eater]
+display_name        = st_zftl_node_anom_eater
+smart_terrain       = esc_smart_terrain_5_4
+node_type           = anomaly_field
+center              = 35.0, 12.0, 470.0
+
