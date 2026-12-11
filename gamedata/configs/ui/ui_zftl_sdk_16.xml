@@ -17,7 +17,7 @@
 			<texture>ui_button_ordinary</texture>
 		</btn_fow>
 		<btn_nvg x="240" y="4" width="60" height="24" stretch="1">
-			<text r="130" g="245" b="155" font="letterica16" align="c" vert_align="c">NVG</text>
+			<text r="130" g="245" b="155" font="letterica16" align="c" vert_align="c">Phys:FRZ</text>
 			<texture>ui_button_ordinary</texture>
 		</btn_nvg>
 		<btn_spawn x="304" y="4" width="76" height="24" stretch="1">

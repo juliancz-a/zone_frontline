@@ -81,6 +81,11 @@ local function reset_obj_shaders(obj_id)
 end
 
 function clear_all()
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        zone_rings      = {}
+        construct_props = {}
+        return
+    end
     if alife_object and alife_release then
         for zid, rec in pairs(zone_rings) do
             if rec and type(rec.proxy_ids) == "table" then

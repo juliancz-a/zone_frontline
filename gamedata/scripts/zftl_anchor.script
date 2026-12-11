@@ -365,8 +365,9 @@ function exit()
     active = false
     clear_follow_unit()
 
-    -- Restore actor state symmetrically according to active strategy
-    if db.actor then
+    -- Restore actor state symmetrically according to active strategy (skip during engine teardown)
+    local tearing_down = (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) == true
+    if db.actor and (not tearing_down) then
         if strategy == STRATEGY_INVISIBLE then
             if saved.actor_pos then
                 pcall(function()

@@ -405,6 +405,11 @@ local function flush_pending_ghost_releases(force_now)
 end
 
 local function clear_placement_ghost()
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        ghost_state.prop_ids        = {}
+        ghost_state.pending_release = {}
+        return
+    end
     local tg = time_global()
     if type(ghost_state.prop_ids) == "table" then
         for i = 1, #ghost_state.prop_ids do

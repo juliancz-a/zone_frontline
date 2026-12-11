@@ -19,6 +19,7 @@ local state = STATE_INACTIVE
 local mode_name = "skirmish"
 
 local initialized       = false
+local shutting_down     = false
 local pending_restore   = nil
 local debug_mode_active = false
 local ai_frozen         = false
@@ -55,6 +56,10 @@ local saved_survival = {
 -- ---------------------------------------------------------------------------
 function is_active()
     return state == STATE_ACTIVE
+end
+
+function is_shutting_down()
+    return shutting_down == true
 end
 
 function get_state()
@@ -233,6 +238,7 @@ end
 -- Enter / Exit RTS Mode
 -- ---------------------------------------------------------------------------
 function enter_rts(target_mode)
+    shutting_down = false
     if state == STATE_ACTIVE then return true end
     if not (level.present() and db.actor and db.actor:alive()) then
         zftl_events.log("core", "Cannot enter RTS mode: actor not ready.")
@@ -841,6 +847,7 @@ local function on_before_level_changing()
 end
 
 local function actor_on_net_destroy()
+    shutting_down = true
     if is_active() then
         exit_rts()
     end

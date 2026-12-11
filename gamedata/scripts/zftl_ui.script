@@ -1802,14 +1802,15 @@ end
 
 function ZFTL_HudWnd:UpdateDebugOverlays()
     local dbg_on = (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
-    if not dbg_on then
+    local gizmo_o = (zftl_sdk_studio and zftl_sdk_studio.get_gizmo_origin and zftl_sdk_studio.get_gizmo_origin()) or nil
+    if (not dbg_on) and (not gizmo_o) then
         if self.dbg_was_shown then
             self:HideAllDebugOverlays()
         end
         return
     end
     self.dbg_was_shown = true
-    if self.dbg_banner then self.dbg_banner:Show(true) end
+    if self.dbg_banner then self.dbg_banner:Show(dbg_on) end
 
     if not (zftl_raycast and zftl_raycast.world_to_ui_many) then return end
 
@@ -1847,8 +1848,23 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- 1. Unit AI Paths & Floating GOAP/Worker Telemetry
-    local units = (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
+    -- 0. Live 3D Axis Gizmo (Red +X, Green +Y, Blue +Z) for SDK Studio active part (#5)
+    if gizmo_o then
+        local gx_end = vector():set(gizmo_o.x + 2.2, gizmo_o.y, gizmo_o.z)
+        local gy_end = vector():set(gizmo_o.x, gizmo_o.y + 2.2, gizmo_o.z)
+        local gz_end = vector():set(gizmo_o.x, gizmo_o.y, gizmo_o.z + 2.2)
+        push_segment(gizmo_o, gx_end, GetARGB(250, 255, 75, 70), 6)
+        push_segment(gizmo_o, gy_end, GetARGB(250, 80, 255, 110), 6)
+        push_segment(gizmo_o, gz_end, GetARGB(250, 80, 170, 255), 6)
+        if #lbl_positions + 3 <= MAX_DBG_LABELS then
+            lbl_positions[#lbl_positions + 1] = gx_end; lbl_texts[#lbl_texts + 1] = "+X"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 255, 95, 85)
+            lbl_positions[#lbl_positions + 1] = gy_end; lbl_texts[#lbl_texts + 1] = "+Y"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 255, 120)
+            lbl_positions[#lbl_positions + 1] = gz_end; lbl_texts[#lbl_texts + 1] = "+Z"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 185, 255)
+        end
+    end
+
+    -- 1. Unit AI Paths & Floating GOAP/Worker Telemetry (only when F8 Debug Mode is active)
+    local units = dbg_on and (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
     local sel_map = {}
     if zftl_selection and zftl_selection.get_selected_ids then
         local sids = zftl_selection.get_selected_ids() or {}

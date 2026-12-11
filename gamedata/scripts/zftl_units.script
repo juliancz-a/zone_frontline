@@ -262,9 +262,9 @@ local function enforce_worker_loadout(obj, handle)
     if not WORKER_ROLE_SET[handle.role] then return end
     handle.worker_geared = true
 
-    local has_pm    = false
-    local has_knife = false
-    local to_strip  = {}
+    local has_pm         = false
+    local has_knife      = false
+    local to_strip       = {}
 
     pcall(function()
         obj:iterate_inventory(function(_, item)
@@ -318,10 +318,10 @@ function refresh_tracked_units()
             local friendly = is_commandable_npc(obj)
             local hostile  = (not friendly) and is_hostile_entity(obj)
             if friendly or hostile then
-                n              = n + 1
-                local is_stk   = IsStalker(obj)
-                local sq       = friendly and get_object_squad and get_object_squad(obj) or nil
-                local handle   = get_handle_by_npc(id)
+                n            = n + 1
+                local is_stk = IsStalker(obj)
+                local sq     = friendly and get_object_squad and get_object_squad(obj) or nil
+                local handle = get_handle_by_npc(id)
                 if is_stk and handle and not handle.worker_geared and WORKER_ROLE_SET[handle.role] then
                     enforce_worker_loadout(obj, handle)
                 end
@@ -329,7 +329,7 @@ function refresh_tracked_units()
                 local is_mut   = IsMonster(obj)
                 local head_off = is_mut and 0.85 or 1.95
                 local rinfo    = is_stk and get_unit_rank_info(obj) or
-                { tier = 1, tag = "MUT", label = "Mutant" }
+                    { tier = 1, tag = "MUT", label = "Mutant" }
                 local rec      = {
                     id          = id,
                     squad_id    = (sq and sq.id) or (handle and handle.squad_id) or nil,
@@ -686,7 +686,7 @@ local function check_building_requirement(faction_id, tpl, building_uid)
                 for _, b in pairs(bldgs) do
                     local btype = b.building_type or b.type or b.template_id
                     local done = (b.completed == true) or (b.state == "completed") or
-                    (b.progress == nil or b.progress >= 1.0)
+                        (b.progress == nil or b.progress >= 1.0)
                     if btype == req and done then
                         has_req = true
                         if not building_uid then
@@ -950,7 +950,7 @@ function tick_production(dt)
                     zftl_events.log("units", "Production spawn failed for '%s' (%s); refunding.",
                         tostring(head.template_id), tostring(faction_id))
                     local tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(head.template_id) or
-                    nil
+                        nil
                     if tpl then
                         refund_costs(faction_id, build_template_costs(tpl), "failed_spawn:" .. tostring(head.template_id))
                     end
