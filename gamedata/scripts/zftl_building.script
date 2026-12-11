@@ -618,7 +618,27 @@ local function sync_socket_pads()
                     if sock.pad_shader_key ~= want_sh then
                         freeze_prop_id(sock.pad_prop_id, true)
                         if obj.set_shader then
-                            pcall(function() obj:set_shader(want_sh) end)
+                            local applied = false
+                            if obj.get_default_shaders then
+                                local ok_d, defs = pcall(function() return obj:get_default_shaders(false) end)
+                                if not (ok_d and type(defs) == "table") then
+                                    ok_d, defs = pcall(function() return obj:get_default_shaders() end)
+                                end
+                                if ok_d and type(defs) == "table" then
+                                    for raw_idx, info in pairs(defs) do
+                                        local idx = tonumber(raw_idx)
+                                        if idx ~= nil then
+                                            local tex = (type(info) == "table" and info.texture) or GHOST_FALLBACK_TEX
+                                            if pcall(function() obj:set_shader(idx, want_sh, tex, false) end) then
+                                                applied = true
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if not applied then
+                                pcall(function() obj:set_shader(0, want_sh, GHOST_FALLBACK_TEX, false) end)
+                            end
                         end
                         sock.pad_shader_key = want_sh
                     end
