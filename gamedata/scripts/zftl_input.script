@@ -113,10 +113,19 @@ function on_key_event(dik, is_pressed, is_over_hud)
         keys[dik] = true
     end
 
-    -- Left Mouse Button: armed command target, click select, or marquee drag
+    -- Left Mouse Button: SDK 3D gizmo drag, armed command target, click select, or marquee drag
     if dik == DIK_keys.MOUSE_1 then
         lmb_last_event_tg = time_global()
         local cx, cy = get_cursor_xy()
+        -- While 3D SDK Studio is open, route viewport LMB clicks to the 3D gizmo (never close SDK!)
+        if zftl_sdk_studio and zftl_sdk_studio.is_open and zftl_sdk_studio.is_open() then
+            if (not is_over_hud) or (not is_pressed) then
+                if zftl_sdk_studio.on_viewport_lmb then
+                    zftl_sdk_studio.on_viewport_lmb(cx, cy, is_pressed)
+                end
+            end
+            return
+        end
         if is_pressed then
             if not is_over_hud then
                 -- If building placement preview is active (Tier A socket OR Tier B defense), confirm on LMB press

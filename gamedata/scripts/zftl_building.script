@@ -511,6 +511,28 @@ function rotate_placement_ghost(delta_deg)
     return true
 end
 
+-- Live-replace all already-built structures of `bldg_type` with the updated prefab from zftl_registry!
+function rebuild_buildings_of_type(bldg_type)
+    if not bldg_type then return 0 end
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bldg_type) or nil
+    if not tpl then return 0 end
+    local count = 0
+    for uid, b in pairs(buildings_by_uid) do
+        if b and (b.bldg_type == bldg_type or b.type == bldg_type) and (b.hp or 0) > 0 and b.completed and b.pos then
+            release_building_props(b)
+            local main_id, pids = spawn_prop_object(tpl, b.pos, b.lvid, tpl.root_yaw or 0)
+            b.prop_id  = main_id
+            b.prop_ids = pids or {}
+            for i = 1, #b.prop_ids do
+                prop_to_uid[b.prop_ids[i]] = uid
+            end
+            count = count + 1
+        end
+    end
+    zftl_events.log("building", "Live-rebuilt %d existing '%s' structure(s) with updated SDK prefab.", count, tostring(bldg_type))
+    return count
+end
+
 local function release_prop_object(prop_id)
     if not prop_id then return end
     prop_to_uid[prop_id] = nil

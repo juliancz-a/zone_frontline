@@ -3,12 +3,15 @@
 struct v2p_zftl_scale
 {
 	float2 tc0  : TEXCOORD0;
+	float3 Nv   : TEXCOORD1;
 	float4 hpos : SV_Position;
 };
 
+// Forward-lit textured pixel shader for visually scaled decorative SDK props
 float4 main(v2p_zftl_scale I) : SV_Target
 {
 	float4 base = s_base.Sample(smp_base, I.tc0);
-	return float4(base.rgb * 0.85, base.a);
+	float3 N = normalize(I.Nv);
+	float ndotl = 0.48 + 0.52 * saturate(dot(N, normalize(float3(0.35, 0.85, 0.35))));
+	return float4(base.rgb * ndotl, 1.0);
 }
-

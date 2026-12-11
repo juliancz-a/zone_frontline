@@ -1848,18 +1848,18 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- 0. Live 3D Axis Gizmo (Red +X, Green +Y, Blue +Z) for SDK Studio active part (#5)
+    -- 0. Live 3D Axis Gizmo (Solid Red +X, Green +Y, Blue +Z draggable handles) for SDK Studio (#5)
     if gizmo_o then
         local gx_end = vector():set(gizmo_o.x + 2.2, gizmo_o.y, gizmo_o.z)
         local gy_end = vector():set(gizmo_o.x, gizmo_o.y + 2.2, gizmo_o.z)
         local gz_end = vector():set(gizmo_o.x, gizmo_o.y, gizmo_o.z + 2.2)
-        push_segment(gizmo_o, gx_end, GetARGB(250, 255, 75, 70), 6)
-        push_segment(gizmo_o, gy_end, GetARGB(250, 80, 255, 110), 6)
-        push_segment(gizmo_o, gz_end, GetARGB(250, 80, 170, 255), 6)
+        push_segment(gizmo_o, gx_end, GetARGB(255, 255, 70, 65), 14)
+        push_segment(gizmo_o, gy_end, GetARGB(255, 75, 255, 105), 14)
+        push_segment(gizmo_o, gz_end, GetARGB(255, 75, 165, 255), 14)
         if #lbl_positions + 3 <= MAX_DBG_LABELS then
-            lbl_positions[#lbl_positions + 1] = gx_end; lbl_texts[#lbl_texts + 1] = "+X"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 255, 95, 85)
-            lbl_positions[#lbl_positions + 1] = gy_end; lbl_texts[#lbl_texts + 1] = "+Y"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 255, 120)
-            lbl_positions[#lbl_positions + 1] = gz_end; lbl_texts[#lbl_texts + 1] = "+Z"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 185, 255)
+            lbl_positions[#lbl_positions + 1] = gx_end; lbl_texts[#lbl_texts + 1] = "[+X]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 255, 95, 85)
+            lbl_positions[#lbl_positions + 1] = gy_end; lbl_texts[#lbl_texts + 1] = "[+Y]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 255, 120)
+            lbl_positions[#lbl_positions + 1] = gz_end; lbl_texts[#lbl_texts + 1] = "[+Z]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 185, 255)
         end
     end
 

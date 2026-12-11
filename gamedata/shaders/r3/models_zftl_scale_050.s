@@ -1,5 +1,5 @@
 local function build_s(shader, t_base)
-	shader:begin("zftl_scale_050", "zftl_scale"):fog(true):zb(true, true):sorting(1, false)
+	shader:begin("zftl_scale_050", "zftl_scale"):fog(true):zb(true, true):sorting(2, false)
 	shader:dx10texture("s_base", t_base):dx10sampler("smp_base")
 end
 function normal(shader, t_base) build_s(shader, t_base) end

@@ -45,12 +45,14 @@ local SEL_SHADER         = "models\\zftl_sdk_sel"
 local FALLBACK_TEX       = "act\\act_stalker_neutral_1"
 
 -- Dynamically populated from ALL safe vanilla Anomaly physics props in ini_sys!
--- Categories: [1]=All, [2]=Struct/Furniture/Cover, [3]=Crates/Barrels, [4]=Tech/Comms/Lamps
+-- Categories: [1]=All, [2]=Struct, [3]=Vehicles, [4]=Furniture, [5]=Crates/Barrels, [6]=Tech/Comms
 local PROP_CATEGORIES    = {
     [1] = {},
     [2] = {},
     [3] = {},
     [4] = {},
+    [5] = {},
+    [6] = {},
 }
 local props_scanned      = false
 
@@ -72,7 +74,7 @@ local function ensure_vanilla_props_scanned()
     if props_scanned then return end
     props_scanned = true
 
-    local all_list, struct_list, crate_list, tech_list = {}, {}, {}, {}
+    local all_list, struct_list, veh_list, furn_list, crate_list, tech_list = {}, {}, {}, {}, {}, {}
     local seen = {}
 
     local function classify_and_add(sec)
@@ -96,7 +98,21 @@ local function ensure_vanilla_props_scanned()
         seen[sec] = true
         all_list[#all_list + 1] = sec
 
-        if string.find(low, "box", 1, true) or string.find(low, "crate", 1, true)
+        if string.find(low, "btr", 1, true) or string.find(low, "kamaz", 1, true)
+            or string.find(low, "zil", 1, true) or string.find(low, "uaz", 1, true)
+            or string.find(low, "gaz66", 1, true) or string.find(low, "bus_", 1, true)
+            or string.find(low, "tractor", 1, true) or string.find(low, "niva", 1, true)
+            or string.find(low, "mi24", 1, true) or string.find(low, "veh_", 1, true) then
+            veh_list[#veh_list + 1] = sec
+        elseif string.find(low, "table", 1, true) or string.find(low, "stolik", 1, true)
+            or string.find(low, "chair", 1, true) or string.find(low, "stul", 1, true)
+            or string.find(low, "bed", 1, true) or string.find(low, "krovat", 1, true)
+            or string.find(low, "shkaf", 1, true) or string.find(low, "cabinet", 1, true)
+            or string.find(low, "sofa", 1, true) or string.find(low, "bench", 1, true)
+            or string.find(low, "miska", 1, true) or string.find(low, "krujka", 1, true)
+            or string.find(low, "lojka", 1, true) or string.find(low, "tarelka", 1, true) then
+            furn_list[#furn_list + 1] = sec
+        elseif string.find(low, "box", 1, true) or string.find(low, "crate", 1, true)
             or string.find(low, "bochka", 1, true) or string.find(low, "barrel", 1, true)
             or string.find(low, "balon", 1, true) or string.find(low, "bidon", 1, true)
             or string.find(low, "kanistra", 1, true) or string.find(low, "bag", 1, true)
@@ -132,15 +148,19 @@ local function ensure_vanilla_props_scanned()
 
     table_sort(all_list)
     table_sort(struct_list)
+    table_sort(veh_list)
+    table_sort(furn_list)
     table_sort(crate_list)
     table_sort(tech_list)
 
     PROP_CATEGORIES[1] = all_list
     PROP_CATEGORIES[2] = struct_list
-    PROP_CATEGORIES[3] = crate_list
-    PROP_CATEGORIES[4] = tech_list
-    zftl_events.log("sdk_studio", "Scanned %d safe vanilla + ZFTL props (Struct=%d, Crates=%d, Tech=%d).",
-        #all_list, #struct_list, #crate_list, #tech_list)
+    PROP_CATEGORIES[3] = veh_list
+    PROP_CATEGORIES[4] = furn_list
+    PROP_CATEGORIES[5] = crate_list
+    PROP_CATEGORIES[6] = tech_list
+    zftl_events.log("sdk_studio", "Scanned %d props (Struct=%d, Veh=%d, Furn=%d, Box=%d, Tech=%d).",
+        #all_list, #struct_list, #veh_list, #furn_list, #crate_list, #tech_list)
 end
 
 -- Studio UI & Editor State
@@ -392,6 +412,90 @@ function get_gizmo_origin()
     return nil
 end
 
+local gizmo_drag = nil
+
+-- Interactive 3D Axis Gizmo drag in the open center viewport (#1: never closes SDK!)
+function on_viewport_lmb(cx, cy, is_pressed)
+    if not (is_shown and zftl_raycast and zftl_raycast.world_to_ui_many) then return end
+    if is_pressed then
+        local o = get_gizmo_origin()
+        if not o then return end
+        local pts = {
+            o,
+            vector():set(o.x + 2.2, o.y, o.z),
+            vector():set(o.x, o.y + 2.2, o.z),
+            vector():set(o.x, o.y, o.z + 2.2),
+        }
+        local proj = zftl_raycast.world_to_ui_many(pts, false)
+        if not (proj and proj[1] and proj[1].z > 0.5) then return end
+        local o_ui = proj[1]
+        local axes = { "x", "y", "z" }
+        local best_axis, best_d2, best_end = nil, 24.0 * 24.0, nil
+        for i = 1, 3 do
+            local p = proj[i + 1]
+            if p and p.z > 0.5 then
+                local dx, dy = p.x - cx, p.y - cy
+                local d2 = dx * dx + dy * dy
+                if d2 < best_d2 then
+                    best_d2   = d2
+                    best_axis = axes[i]
+                    best_end  = p
+                end
+            end
+        end
+        if best_axis and best_end then
+            local vx, vy = best_end.x - o_ui.x, best_end.y - o_ui.y
+            local vlen = math.sqrt(vx * vx + vy * vy)
+            if vlen > 4.0 then
+                gizmo_drag = {
+                    axis     = best_axis,
+                    start_cx = cx,
+                    start_cy = cy,
+                    ux       = vx / vlen,
+                    uy       = vy / vlen,
+                    px_per_m = vlen / 2.2,
+                }
+                status_msg = "Dragging +" .. string.upper(best_axis) .. " axis..."
+                refresh()
+            end
+        end
+    else
+        if gizmo_drag then
+            local g = gizmo_drag
+            gizmo_drag = nil
+            local proj_px = (cx - g.start_cx) * g.ux + (cy - g.start_cy) * g.uy
+            local raw_m = proj_px / math_max(6.0, g.px_per_m)
+            local step = MOVE_STEPS[step_idx] or 0.5
+            local snapped = math_floor((raw_m / step) + 0.5) * step
+            if math.abs(snapped) >= step * 0.5 then
+                if active_mode == 1 then
+                    if sel_part_idx == 0 then
+                        stage_pos = stage_pos or get_cam_focus()
+                        stage_pos[g.axis] = stage_pos[g.axis] + snapped
+                        respawn_stage(stage_pos)
+                    elseif cur_parts[sel_part_idx] then
+                        local p = cur_parts[sel_part_idx]
+                        local key = (g.axis == "x" and "dx") or (g.axis == "y" and "dy") or "dz"
+                        p[key] = (p[key] or 0) + snapped
+                        respawn_single_part(sel_part_idx)
+                    end
+                elseif active_mode == 2 and cur_map_id then
+                    local target = (cur_map_kind == "socket" and zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id])
+                        or (cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()[cur_map_id]) or nil
+                    if target and target.pos then
+                        target.pos[g.axis] = target.pos[g.axis] + snapped
+                        if cur_map_kind == "node" then target.gather_slots = nil end
+                    end
+                end
+                status_msg = string_format("Moved %s %+.2fm", string.upper(g.axis), snapped)
+            else
+                status_msg = "Drag gizmo handle further to move"
+            end
+            refresh()
+        end
+    end
+end
+
 local function load_building(bldg_id, auto_stage)
     local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bldg_id) or nil
     if not tpl then return end
@@ -440,7 +544,11 @@ local function apply_prefab_to_registry()
             scale   = p.scale,
         }
     end
-    status_msg = "Applied live to '" .. tostring(cur_bldg_id) .. "'"
+    local rebuilt = 0
+    if zftl_building and zftl_building.rebuild_buildings_of_type then
+        rebuilt = zftl_building.rebuild_buildings_of_type(cur_bldg_id) or 0
+    end
+    status_msg = string_format("Applied '%s' (rebuilt %d live!)", tostring(cur_bldg_id), rebuilt)
 end
 
 local function export_active_ltx()
@@ -995,7 +1103,7 @@ function init(parent_wnd)
     local btn_catmode = add_w(cat_widgets, reg(xml:Init3tButton("sdk_right:btn_catmode", right_dock), "zftl_sdk_catmode", function()
         cat_swap_mode = not cat_swap_mode
     end))
-    for c = 1, 4 do
+    for c = 1, 6 do
         add_w(cat_widgets, reg(xml:Init3tButton("sdk_right:cat_" .. c, right_dock), "zftl_sdk_cat_" .. c, function()
             cat_idx  = c
             cat_page = 1

@@ -138,10 +138,12 @@
 		<cat_hdr x="8" y="218" width="150" height="18" stretch="1"><text r="235" g="205" b="110" font="letterica16" align="l" vert_align="c">PROP CATALOG</text></cat_hdr>
 		<btn_catmode x="160" y="216" width="84" height="20" stretch="1"><text r="130" g="245" b="255" font="letterica16" align="c" vert_align="c">Mode: +Add</text><texture>ui_button_ordinary</texture></btn_catmode>
 
-		<cat_1 x="8"   y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">All</text><texture>ui_button_ordinary</texture></cat_1>
-		<cat_2 x="68"  y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Struct</text><texture>ui_button_ordinary</texture></cat_2>
-		<cat_3 x="128" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Crates</text><texture>ui_button_ordinary</texture></cat_3>
-		<cat_4 x="188" y="240" width="56" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Tech</text><texture>ui_button_ordinary</texture></cat_4>
+		<cat_1 x="8"   y="240" width="38" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">All</text><texture>ui_button_ordinary</texture></cat_1>
+		<cat_2 x="48"  y="240" width="38" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Strct</text><texture>ui_button_ordinary</texture></cat_2>
+		<cat_3 x="88"  y="240" width="38" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Veh</text><texture>ui_button_ordinary</texture></cat_3>
+		<cat_4 x="128" y="240" width="38" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Furn</text><texture>ui_button_ordinary</texture></cat_4>
+		<cat_5 x="168" y="240" width="38" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Box</text><texture>ui_button_ordinary</texture></cat_5>
+		<cat_6 x="208" y="240" width="36" height="20" stretch="1"><text r="215" g="225" b="215" font="letterica16" align="c" vert_align="c">Tech</text><texture>ui_button_ordinary</texture></cat_6>
 
 		<cat_row x="8" y="264" width="236" height="22" stretch="1">
 			<text r="220" g="228" b="220" font="letterica16" align="l" vert_align="c"></text>
