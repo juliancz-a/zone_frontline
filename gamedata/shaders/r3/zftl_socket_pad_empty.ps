@@ -1,0 +1,61 @@
+#include "common.h"
+
+struct v2p_zftl_socket
+{
+	float3 center_w : TEXCOORD0;
+	float4 clip_p   : TEXCOORD1;
+	float2 fwd_xz   : TEXCOORD2;
+	float4 hpos     : SV_Position;
+};
+
+// Reconstruct exact terrain Pw and evaluate a crisp rotated square pad (half-size = 3.6m -> 7.2m square)
+float eval_socket_square(float4 hpos, float4 clip_p, float3 center_w, float2 fwd_xz, float half_sz)
+{
+#ifndef USE_MSAA
+	float4 P_raw = s_position.Load(int3(hpos.xy, 0));
+#else
+	float4 P_raw = s_position.Load(int3(hpos.xy, 0), 0);
+#endif
+	if (P_raw.z <= 0.05)
+		discard;
+
+	float2 ndc    = clip_p.xy / max(0.0001, clip_p.w);
+	float3 P_view = float3(
+		P_raw.z * ndc.x / m_P._11,
+		P_raw.z * ndc.y / m_P._22,
+		P_raw.z
+	);
+	float3 Pw = eye_position + mul(P_view, (float3x3)m_V);
+
+	float dy = abs(Pw.y - center_w.y);
+	if (dy > 3.8)
+		discard;
+
+	float2 d     = Pw.xz - center_w.xz;
+	float2 fwd   = normalize(fwd_xz);
+	float2 right = float2(fwd.y, -fwd.x);
+	float  lx    = dot(d, right);
+	float  lz    = dot(d, fwd);
+	float  ax    = abs(lx);
+	float  az    = abs(lz);
+	float  edge  = max(ax, az);
+	if (edge > half_sz)
+		discard;
+
+	float vfade  = 1.0 - smoothstep(2.0, 3.8, dy);
+	// Crisp outer border (0.24m thick) + subtle interior fill + brighter corner L-brackets
+	float border = smoothstep(half_sz - 0.28, half_sz - 0.14, edge);
+	float corner = border * step(half_sz - 1.05, min(ax, az));
+	// Subtle forward direction chevron notch along +Z edge
+	float notch  = step(half_sz - 0.55, lz) * (1.0 - smoothstep(0.25, 0.55, ax));
+
+	float alpha  = saturate(0.14 + border * 0.30 + corner * 0.18 + notch * 0.25) * vfade;
+	return alpha;
+}
+
+// Empty Socket Pad: Tactical Cool Gray
+float4 main(v2p_zftl_socket I) : SV_Target
+{
+	float a = eval_socket_square(I.hpos, I.clip_p, I.center_w, I.fwd_xz, 3.6);
+	return float4(0.70, 0.74, 0.78, a);
+}

@@ -314,6 +314,8 @@ local function export_current_map_ltx()
                     s.pos.x - zc.x, s.pos.y - zc.y, s.pos.z - zc.z)
             end
             lines[#lines + 1] = string_format("pos                 = %.2f, %.2f, %.2f", s.pos.x, s.pos.y, s.pos.z)
+            local sd = s.dir or { x = 0.0, y = 0.0, z = 1.0 }
+            lines[#lines + 1] = string_format("dir                 = %.3f, 0.000, %.3f", tonumber(sd.x) or 0.0, tonumber(sd.z) or 1.0)
             lines[#lines + 1] = string_format("rally_lvid          = %d", tonumber(s.rally_lvid or s.lvid) or 0)
             lines[#lines + 1] = "allowed_types       = " .. (#types_list > 0 and table_concat(types_list, ", ") or "hq, barracks, workshop, trader_post, watchtower")
             lines[#lines + 1] = ""

@@ -68,6 +68,7 @@ local SKIP_PROP_SECTIONS = {
     physic_destroyable_object = true,
     physic_door               = true,
     zftl_ring_proxy           = true,
+    zftl_socket_pad_proxy     = true,
 }
 
 local function ensure_vanilla_props_scanned()
@@ -115,7 +116,8 @@ local function ensure_vanilla_props_scanned()
         elseif string.find(low, "box", 1, true) or string.find(low, "crate", 1, true)
             or string.find(low, "bochka", 1, true) or string.find(low, "barrel", 1, true)
             or string.find(low, "balon", 1, true) or string.find(low, "bidon", 1, true)
-            or string.find(low, "kanistra", 1, true) or string.find(low, "bag", 1, true)
+            or string.find(low, "kanistra", 1, true)
+            or (string.find(low, "bag", 1, true) and not string.find(low, "sandbag", 1, true))
             or string.find(low, "vedro", 1, true) or string.find(low, "case", 1, true) then
             crate_list[#crate_list + 1] = sec
         elseif string.find(low, "gen", 1, true) or string.find(low, "radio", 1, true)
@@ -298,7 +300,9 @@ local function apply_physics_freeze(obj)
         if freeze_physics then
             pcall(function() ps:block_breaking() end)
             pcall(function() ps:freeze() end)
+            pcall(function() ps:disable_collision() end)
         else
+            pcall(function() ps:enable_collision() end)
             pcall(function() ps:unfreeze() end)
         end
     end
@@ -414,28 +418,69 @@ end
 
 local gizmo_drag = nil
 
--- Interactive 3D Axis Gizmo drag in the open center viewport (#1: never closes SDK!)
+function is_dragging_gizmo()
+    return gizmo_drag ~= nil
+end
+
+-- Returns 3D facing arrow endpoints for the currently selected socket in Map mode (#4)
+function get_socket_facing_arrow()
+    if not (is_shown and active_mode == 2 and cur_map_kind == "socket" and cur_map_id) then return nil end
+    local sock = zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id] or nil
+    if not (sock and sock.pos) then return nil end
+    local yaw_deg = (zftl_building.get_socket_yaw_deg and zftl_building.get_socket_yaw_deg(sock)) or 0
+    local rad = math.rad(yaw_deg)
+    local fx, fz = math.sin(rad), math.cos(rad)
+    local rx, rz = fz, -fx
+    local ox, oy, oz = sock.pos.x, sock.pos.y + 0.35, sock.pos.z
+    local len = 3.8
+    local tx, tz = ox + fx * len, oz + fz * len
+    return {
+        origin  = vector():set(ox, oy, oz),
+        tip     = vector():set(tx, oy, tz),
+        wing_l  = vector():set(tx - fx * 0.9 - rx * 0.65, oy, tz - fz * 0.9 - rz * 0.65),
+        wing_r  = vector():set(tx - fx * 0.9 + rx * 0.65, oy, tz - fz * 0.9 + rz * 0.65),
+        yaw_deg = math_floor(yaw_deg + 0.5) % 360,
+    }
+end
+
+local function point_seg_dist2(px, py, ax, ay, bx, by)
+    local vx, vy = bx - ax, by - ay
+    local l2 = vx * vx + vy * vy
+    if l2 < 1e-4 then
+        local dx, dy = px - ax, py - ay
+        return dx * dx + dy * dy
+    end
+    local t = ((px - ax) * vx + (py - ay) * vy) / l2
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    local cx, cy = ax + vx * t, ay + vy * t
+    local dx, dy = px - cx, py - cy
+    return dx * dx + dy * dy
+end
+
+-- Interactive 3D Axis Gizmo drag in the open center viewport (#1/#5: never closes SDK or zooms!)
 function on_viewport_lmb(cx, cy, is_pressed)
     if not (is_shown and zftl_raycast and zftl_raycast.world_to_ui_many) then return end
     if is_pressed then
         local o = get_gizmo_origin()
         if not o then return end
+        -- Match exact +0.35m Y visual height used by ZFTL_HudWnd:UpdateDebugOverlays()
+        local ov = vector():set(o.x, o.y + 0.35, o.z)
         local pts = {
-            o,
-            vector():set(o.x + 2.2, o.y, o.z),
-            vector():set(o.x, o.y + 2.2, o.z),
-            vector():set(o.x, o.y, o.z + 2.2),
+            ov,
+            vector():set(ov.x + 2.2, ov.y, ov.z),
+            vector():set(ov.x, ov.y + 2.2, ov.z),
+            vector():set(ov.x, ov.y, ov.z + 2.2),
         }
         local proj = zftl_raycast.world_to_ui_many(pts, false)
         if not (proj and proj[1] and proj[1].z > 0.5) then return end
         local o_ui = proj[1]
         local axes = { "x", "y", "z" }
-        local best_axis, best_d2, best_end = nil, 24.0 * 24.0, nil
+        local best_axis, best_d2, best_end = nil, 26.0 * 26.0, nil
         for i = 1, 3 do
             local p = proj[i + 1]
             if p and p.z > 0.5 then
-                local dx, dy = p.x - cx, p.y - cy
-                local d2 = dx * dx + dy * dy
+                -- Check distance to the ENTIRE axis shaft + tip so clicking anywhere on the arrow grabs it
+                local d2 = point_seg_dist2(cx, cy, o_ui.x, o_ui.y, p.x, p.y)
                 if d2 < best_d2 then
                     best_d2   = d2
                     best_axis = axes[i]
@@ -484,7 +529,11 @@ function on_viewport_lmb(cx, cy, is_pressed)
                         or (cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()[cur_map_id]) or nil
                     if target and target.pos then
                         target.pos[g.axis] = target.pos[g.axis] + snapped
-                        if cur_map_kind == "node" then target.gather_slots = nil end
+                        if cur_map_kind == "socket" and zftl_building.refresh_socket_pad then
+                            zftl_building.refresh_socket_pad(cur_map_id)
+                        elseif cur_map_kind == "node" then
+                            target.gather_slots = nil
+                        end
                     end
                 end
                 status_msg = string_format("Moved %s %+.2fm", string.upper(g.axis), snapped)
@@ -662,9 +711,18 @@ local function adjust_transform(axis, sign)
         elseif cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes then
             target = zftl_workers.get_nodes()[cur_map_id]
         end
-        if target and target.pos and (axis == "x" or axis == "y" or axis == "z") then
+        if target and cur_map_kind == "socket" and axis == "yaw" and zftl_building.set_socket_yaw_deg then
+            local cur_y = (zftl_building.get_socket_yaw_deg and zftl_building.get_socket_yaw_deg(target)) or 0
+            local new_y = (cur_y + sign * rstep) % 360
+            zftl_building.set_socket_yaw_deg(cur_map_id, new_y)
+            status_msg = string_format("Rotated %s -> %d deg", tostring(cur_map_id), math_floor(new_y + 0.5))
+        elseif target and target.pos and (axis == "x" or axis == "y" or axis == "z") then
             target.pos[axis] = target.pos[axis] + sign * step
-            if cur_map_kind == "node" then target.gather_slots = nil end
+            if cur_map_kind == "socket" and zftl_building.refresh_socket_pad then
+                zftl_building.refresh_socket_pad(cur_map_id)
+            elseif cur_map_kind == "node" then
+                target.gather_slots = nil
+            end
             status_msg = string_format("Moved %s", tostring(cur_map_id))
         end
     end
@@ -912,9 +970,14 @@ function refresh()
         ui.val_x:SetText(string_format("%.1f", tp.x))
         ui.val_y:SetText(string_format("%.1f", tp.y))
         ui.val_z:SetText(string_format("%.1f", tp.z))
-        ui.val_rot:SetText("-")
+        if cur_map_kind == "socket" and target and zftl_building and zftl_building.get_socket_yaw_deg then
+            ui.val_rot:SetText(string_format("%d deg", math_floor(zftl_building.get_socket_yaw_deg(target) + 0.5) % 360))
+            ui.stat_info:SetText("Use X/Y/Z & Yaw +/- to move\\nand rotate socket (gold arrow).")
+        else
+            ui.val_rot:SetText("-")
+            ui.stat_info:SetText("Use X/Y/Z +/- to reposition\\nsocket or resource node live.")
+        end
         ui.val_sc:SetText("-")
-        ui.stat_info:SetText("Use X/Y/Z +/- to reposition\\nsocket or resource node live.")
     elseif active_mode == 3 and cur_unit_id then
         ui.sel_name:SetText("UNIT: " .. tostring(cur_unit_id))
         local tpl = zftl_registry and zftl_registry.get_units and zftl_registry.get_units()[cur_unit_id] or nil

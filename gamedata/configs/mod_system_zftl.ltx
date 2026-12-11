@@ -6,13 +6,16 @@
 ; =============================================================================
 
 ; --- Primary Building Props ---
-[zftl_prop_hq]:ph_tent
+[zftl_prop_hq]:physic_object
+visual              = zftl\buildings\hq.ogf
+fixed_bones         = bone
 zftl_tag            = true
 zftl_prop_type      = hq
-inv_weight          = 500.0
+inv_weight          = 800.0
 
 [zftl_prop_barracks]:physic_object
-visual              = dynamics\vehicles\veh_uaz_buhanka\veh_uaz_buhanka_u_01.ogf
+visual              = zftl\buildings\barracks.ogf
+fixed_bones         = bone
 zftl_tag            = true
 zftl_prop_type      = barracks
 inv_weight          = 800.0
@@ -22,20 +25,24 @@ zftl_tag            = true
 zftl_prop_type      = workshop
 inv_weight          = 350.0
 
-[zftl_prop_trader]:med_stolik_01
+[zftl_prop_trader]:physic_object
+visual              = zftl\buildings\market.ogf
+fixed_bones         = bone
 zftl_tag            = true
 zftl_prop_type      = trader_post
-inv_weight          = 250.0
+inv_weight          = 600.0
 
 [zftl_prop_watchtower]:wood_fence_1
 zftl_tag            = true
 zftl_prop_type      = watchtower
 inv_weight          = 300.0
 
-[zftl_prop_sandbag]:debris_01
+[zftl_prop_sandbag]:physic_object
+visual              = zftl\props\sandbags.ogf
+fixed_bones         = bone
 zftl_tag            = true
 zftl_prop_type      = sandbag_wall
-inv_weight          = 250.0
+inv_weight          = 400.0
 
 [zftl_prop_turret]:jup_b32_ph_scanner
 zftl_tag            = true
@@ -107,6 +114,14 @@ zftl_node_type      = anomaly_field
 ; zftl_ring.vs replaces vertices with the 38m bounding volume so the vehicle is never drawn.
 [zftl_ring_proxy]:physic_object
 visual              = dynamics\vehicles\veh_uaz_buhanka\veh_uaz_buhanka_u_01.ogf
+zftl_tag            = true
+inv_weight          = 1.0
+
+; --- Dedicated DX11 Ground-Projected Socket Pad Proxy (Gray = Empty, Green = Built) ---
+; Uses single-mesh sandbags.ogf (1 draw call = zero overdraw) with fixed_bones = bone.
+[zftl_socket_pad_proxy]:physic_object
+visual              = zftl\props\sandbags.ogf
+fixed_bones         = bone
 zftl_tag            = true
 inv_weight          = 1.0
 

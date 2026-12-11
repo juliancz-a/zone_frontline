@@ -305,6 +305,33 @@ local function resolve_clear_rally_point(bldg_pos, fallback_lvid)
     return fallback_lvid, bldg_pos
 end
 
+local function freeze_prop_id(pid, disable_coll)
+    if not (pid and level and level.object_by_id) then return false end
+    local obj = level.object_by_id(pid)
+    if not obj then return false end
+    if obj.get_physics_shell then
+        local ok_p, ps = pcall(function() return obj:get_physics_shell() end)
+        if ok_p and ps then
+            pcall(function() ps:block_breaking() end)
+            pcall(function() ps:freeze() end)
+            if disable_coll then
+                pcall(function() ps:disable_collision() end)
+            end
+        end
+    end
+    return true
+end
+
+function get_socket_yaw_deg(sock)
+    if not sock then return 0 end
+    if sock.yaw_deg ~= nil then return sock.yaw_deg end
+    local d = sock.dir
+    if d and (math.abs(d.x or 0) > 1e-4 or math.abs(d.z or 0) > 1e-4) then
+        return (math.deg(math.atan2(d.x or 0, d.z or 1)) % 360)
+    end
+    return 0
+end
+
 local function spawn_single_prop(sec, spawn_vec, lvid, gvid, yaw_rad)
     if not (sec and ini_sys and ini_sys:section_exist(sec)) then
         return nil
@@ -520,9 +547,12 @@ function rebuild_buildings_of_type(bldg_type)
     for uid, b in pairs(buildings_by_uid) do
         if b and (b.bldg_type == bldg_type or b.type == bldg_type) and (b.hp or 0) > 0 and b.completed and b.pos then
             release_building_props(b)
-            local main_id, pids = spawn_prop_object(tpl, b.pos, b.lvid, tpl.root_yaw or 0)
-            b.prop_id  = main_id
-            b.prop_ids = pids or {}
+            local sock = b.socket_id and sockets_by_id[b.socket_id] or nil
+            local yaw = ((sock and get_socket_yaw_deg(sock) or 0) + (tonumber(tpl.root_yaw) or 0)) % 360
+            local main_id, pids = spawn_prop_object(tpl, b.pos, b.lvid, yaw)
+            b.prop_id     = main_id
+            b.prop_ids    = pids or {}
+            b.phys_frozen = false
             for i = 1, #b.prop_ids do
                 prop_to_uid[b.prop_ids[i]] = uid
             end
@@ -556,6 +586,81 @@ local function release_building_props(b)
         release_prop_object(b.prop_id)
         b.prop_id = nil
     end
+end
+
+-- Dedicated DX11 Ground-Projected Socket Pad Proxies (Gray = Empty, Green = Built)
+local function release_socket_pad(sock)
+    if sock and sock.pad_prop_id then
+        release_prop_object(sock.pad_prop_id)
+        sock.pad_prop_id    = nil
+        sock.pad_shader_key = nil
+    end
+end
+
+local function sync_socket_pads()
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then return end
+    if not (alife_create and db and db.actor and level and level.object_by_id) then return end
+    local gvid = db.actor:game_vertex_id()
+    local fallback_lvid = db.actor:level_vertex_id()
+    for _, sock in pairs(sockets_by_id) do
+        if sock and sock.pos then
+            if not sock.pad_prop_id then
+                local lvid = (sock.rally_lvid and sock.rally_lvid < INVALID_LVID) and sock.rally_lvid or fallback_lvid
+                local yaw_rad = math_rad(get_socket_yaw_deg(sock))
+                local sp = vector():set(sock.pos.x, sock.pos.y, sock.pos.z)
+                sock.pad_prop_id    = spawn_single_prop("zftl_socket_pad_proxy", sp, lvid, gvid, yaw_rad)
+                sock.pad_shader_key = nil
+            end
+            if sock.pad_prop_id then
+                local obj = level.object_by_id(sock.pad_prop_id)
+                if obj then
+                    local want_sh = (sock.occupied_uid ~= nil) and "models\\zftl_socket_built" or "models\\zftl_socket_empty"
+                    if sock.pad_shader_key ~= want_sh then
+                        freeze_prop_id(sock.pad_prop_id, true)
+                        if obj.set_shader then
+                            pcall(function() obj:set_shader(want_sh) end)
+                        end
+                        sock.pad_shader_key = want_sh
+                    end
+                end
+            end
+        end
+    end
+end
+
+function refresh_socket_pad(socket_id)
+    local sock = socket_id and sockets_by_id[socket_id] or nil
+    if not sock then return end
+    release_socket_pad(sock)
+    sync_socket_pads()
+    -- If a completed building is already sitting on this socket, re-orient/reposition it live!
+    if sock.occupied_uid then
+        local b = buildings_by_uid[sock.occupied_uid]
+        if b and b.completed and (b.hp or 0) > 0 then
+            local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+            if tpl then
+                b.pos = { x = sock.pos.x, y = sock.pos.y, z = sock.pos.z }
+                release_building_props(b)
+                local yaw = (get_socket_yaw_deg(sock) + (tonumber(tpl.root_yaw) or 0)) % 360
+                local main_id, pids = spawn_prop_object(tpl, b.pos, b.rally_lvid or b.lvid, yaw)
+                b.prop_id     = main_id
+                b.prop_ids    = pids or {}
+                b.phys_frozen = false
+                for i = 1, #b.prop_ids do prop_to_uid[b.prop_ids[i]] = b.uid end
+            end
+        end
+    end
+end
+
+function set_socket_yaw_deg(socket_id, yaw_deg)
+    local sock = socket_id and sockets_by_id[socket_id] or nil
+    if not sock then return false end
+    local y = (tonumber(yaw_deg) or 0) % 360
+    sock.yaw_deg = y
+    local rad = math_rad(y)
+    sock.dir = { x = math.sin(rad), y = 0.0, z = math.cos(rad) }
+    refresh_socket_pad(socket_id)
+    return true
 end
 
 -- Small construction site marker (2 supply crates) spawned before worker completes the structure
@@ -745,6 +850,9 @@ function init_level(level_name)
     for _, b in pairs(buildings_by_uid) do
         release_building_props(b)
     end
+    for _, s in pairs(sockets_by_id) do
+        release_socket_pad(s)
+    end
 
     buildings_by_uid = {}
     sockets_by_id    = {}
@@ -917,7 +1025,8 @@ function place_starting_hq(faction_id, zone_id)
         fallback_prop    = "box_metall_01",
     }
 
-    local prop_id, prop_ids = spawn_prop_object(tpl, chosen_sock.pos, chosen_sock.rally_lvid)
+    local hq_yaw = (get_socket_yaw_deg(chosen_sock) + (tonumber(tpl.root_yaw) or 0)) % 360
+    local prop_id, prop_ids = spawn_prop_object(tpl, chosen_sock.pos, chosen_sock.rally_lvid, hq_yaw)
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "socket",
@@ -1437,9 +1546,12 @@ local function complete_building(b)
         local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
         if tpl and b.pos then
             release_building_props(b)
-            local prop_id, prop_ids = spawn_prop_object(tpl, b.pos, b.rally_lvid)
-            b.prop_id  = prop_id
-            b.prop_ids = prop_ids or {}
+            local sock = b.socket_id and sockets_by_id[b.socket_id] or nil
+            local byaw = ((sock and get_socket_yaw_deg(sock) or 0) + (tonumber(tpl.root_yaw) or 0)) % 360
+            local prop_id, prop_ids = spawn_prop_object(tpl, b.pos, b.rally_lvid, byaw)
+            b.prop_id     = prop_id
+            b.prop_ids    = prop_ids or {}
+            b.phys_frozen = false
             if prop_id then prop_to_uid[prop_id] = b.uid end
             for i = 1, #b.prop_ids do
                 prop_to_uid[b.prop_ids[i]] = b.uid
@@ -1650,6 +1762,7 @@ function on_medium_tick(dt)
     flush_pending_ghost_releases(false)
     if not dt or dt <= 0 then return end
     ensure_level_initialized()
+    sync_socket_pads()
 
     local tg = time_global and time_global() or 0
     local entities = collect_online_entities()
@@ -1664,6 +1777,16 @@ function on_medium_tick(dt)
         local uid = uids[i]
         local b = buildings_by_uid[uid]
         if b then
+            -- Keep all permanent building props frozen so physics collisions never knock them flying (#3)
+            if not b.phys_frozen and type(b.prop_ids) == "table" and #b.prop_ids > 0 then
+                local all_ok = true
+                for pi = 1, #b.prop_ids do
+                    if not freeze_prop_id(b.prop_ids[pi], false) then
+                        all_ok = false
+                    end
+                end
+                if all_ok then b.phys_frozen = true end
+            end
             -- Construction ONLY advances when an assigned Worker arrives and hammers (#2)
             local destroyed = false
             if b.completed then

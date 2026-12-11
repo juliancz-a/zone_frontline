@@ -780,6 +780,9 @@ function ZFTL_HudWnd:PollMouseWheel()
         if zftl_input and zftl_input.is_lmb_or_recent and zftl_input.is_lmb_or_recent() then
             return
         end
+        if zftl_sdk_studio and zftl_sdk_studio.is_dragging_gizmo and zftl_sdk_studio.is_dragging_gizmo() then
+            return
+        end
 
         if not self:IsCursorOverHud() and zftl_input and zftl_input.on_mouse_wheel then
             zftl_input.on_mouse_wheel(diff > 0 and 1 or -1)
@@ -1857,9 +1860,23 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         push_segment(gizmo_o, gy_end, GetARGB(255, 75, 255, 105), 14)
         push_segment(gizmo_o, gz_end, GetARGB(255, 75, 165, 255), 14)
         if #lbl_positions + 3 <= MAX_DBG_LABELS then
-            lbl_positions[#lbl_positions + 1] = gx_end; lbl_texts[#lbl_texts + 1] = "[+X]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 255, 95, 85)
-            lbl_positions[#lbl_positions + 1] = gy_end; lbl_texts[#lbl_texts + 1] = "[+Y]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 255, 120)
-            lbl_positions[#lbl_positions + 1] = gz_end; lbl_texts[#lbl_texts + 1] = "[+Z]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 185, 255)
+            lbl_positions[#lbl_positions + 1] = vector():set(gx_end.x, gx_end.y + 0.35, gx_end.z); lbl_texts[#lbl_texts + 1] = "[+X]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 255, 95, 85)
+            lbl_positions[#lbl_positions + 1] = vector():set(gy_end.x, gy_end.y + 0.35, gy_end.z); lbl_texts[#lbl_texts + 1] = "[+Y]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 255, 120)
+            lbl_positions[#lbl_positions + 1] = vector():set(gz_end.x, gz_end.y + 0.35, gz_end.z); lbl_texts[#lbl_texts + 1] = "[+Z]"; lbl_colors[#lbl_colors + 1] = GetARGB(255, 100, 185, 255)
+        end
+    end
+
+    -- 0b. Bright Gold 3D Socket Orientation Arrow when editing a Socket in SDK Map mode (#4)
+    local s_arr = zftl_sdk_studio and zftl_sdk_studio.get_socket_facing_arrow and zftl_sdk_studio.get_socket_facing_arrow() or nil
+    if s_arr then
+        local gold = GetARGB(255, 255, 215, 45)
+        push_segment(s_arr.origin, s_arr.tip, gold, 16)
+        push_segment(s_arr.tip, s_arr.wing_l, gold, 6)
+        push_segment(s_arr.tip, s_arr.wing_r, gold, 6)
+        if #lbl_positions < MAX_DBG_LABELS then
+            lbl_positions[#lbl_positions + 1] = vector():set(s_arr.tip.x, s_arr.tip.y + 0.55, s_arr.tip.z)
+            lbl_texts[#lbl_texts + 1] = string_format("FACING %d deg", s_arr.yaw_deg or 0)
+            lbl_colors[#lbl_colors + 1] = gold
         end
     end
 

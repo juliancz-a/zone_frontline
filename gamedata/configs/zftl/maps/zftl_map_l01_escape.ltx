@@ -25,7 +25,7 @@ capture_radius      = 35
 income_rubles       = 160
 income_supplies     = 15
 income_food         = 4
-sockets             = sock_rv_hq, sock_rv_barracks, sock_rv_workshop, sock_rv_trader, sock_rv_watchtower
+sockets             = sock_rv_hq, sock_rv_barracks, sock_rv_workshop, sock_rv_trader, sock_rv_watchtower, sock_rv_house_6, sock_rv_house_7
 
 [zone_car_park]
 display_name        = st_zftl_zone_car_park
@@ -91,29 +91,46 @@ sockets             = sock_sc_hq, sock_sc_barracks, sock_sc_workshop, sock_sc_tr
 ; Building Sockets (offsets relative to parent zone center)
 ; -----------------------------------------------------------------------------
 [sock_rv_hq]
+; House 1 — Central-North HQ plot (village core)
 offset              = 0.0, 0.0, 0.0
 dir                 = 0.0, 0.0, 1.0
 allowed_types       = hq
 
 [sock_rv_barracks]
-offset              = -10.5, 0.0, 3.5
-dir                 = 0.7, 0.0, 0.7
-allowed_types       = barracks, workshop
+; House 2 — West-North yard
+offset              = -12.0, 0.0, 13.0
+dir                 = 1.0, 0.0, 0.0
+allowed_types       = barracks, workshop, trader_post, watchtower
 
 [sock_rv_workshop]
-offset              = 10.0, 0.0, -3.5
-dir                 = -0.7, 0.0, 0.7
-allowed_types       = workshop, barracks
+; House 3 — East-North yard
+offset              = 11.5, 0.0, 14.0
+dir                 = -1.0, 0.0, 0.0
+allowed_types       = workshop, barracks, trader_post, watchtower
 
 [sock_rv_trader]
-offset              = -5.5, 0.0, -9.5
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = trader_post
+; House 4 — West-Mid yard (clear of house interior sector portal)
+offset              = -8.5, 0.0, -2.5
+dir                 = 1.0, 0.0, 0.0
+allowed_types       = trader_post, barracks, workshop, watchtower
 
 [sock_rv_watchtower]
-offset              = 11.5, 0.0, 7.5
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = watchtower
+; House 5 — East-Mid yard
+offset              = 11.5, 0.0, -2.5
+dir                 = -1.0, 0.0, 0.0
+allowed_types       = watchtower, barracks, workshop, trader_post
+
+[sock_rv_house_6]
+; House 6 — West-South yard
+offset              = -12.0, 0.0, -17.5
+dir                 = 1.0, 0.0, 0.0
+allowed_types       = barracks, workshop, trader_post, watchtower
+
+[sock_rv_house_7]
+; House 7 — East-South yard
+offset              = 11.5, 0.0, -17.5
+dir                 = -1.0, 0.0, 0.0
+allowed_types       = barracks, workshop, trader_post, watchtower
 
 [sock_cp_barracks]
 offset              = -6.0, 0.0, 4.0
