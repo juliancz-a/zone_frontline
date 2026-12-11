@@ -118,9 +118,10 @@ zftl_tag            = true
 inv_weight          = 1.0
 
 ; --- Dedicated DX11 Ground-Projected Socket Pad Proxy (Gray = Empty, Green = Built) ---
-; Uses single-mesh sandbags.ogf (1 draw call = zero overdraw) with fixed_bones = bone.
+; Dedicated single-mesh proxy with NoPhysics|NoPickable (0x05) + 12.5m bsphere so it
+; NEVER blocks clicks/bullets/NPCs and NEVER frustum-culls at any zoom or angle.
 [zftl_socket_pad_proxy]:physic_object
-visual              = zftl\props\sandbags.ogf
+visual              = zftl\props\socket_pad_proxy.ogf
 fixed_bones         = bone
 zftl_tag            = true
 inv_weight          = 1.0

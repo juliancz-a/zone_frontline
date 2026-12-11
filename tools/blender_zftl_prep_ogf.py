@@ -170,6 +170,7 @@ def prep_selected_for_ogf():
 
         xsh = bone.xray.shape
         xsh.type = '1'  # Box
+        xsh.flags = 0x05  # NoPickable (0x1) | NoPhysics (0x4): RTS buildings never block AI/bullets/clicks
         xsh.set_curver()
 
         # Match io_scene_xray's exact apply_shape() matrix convention

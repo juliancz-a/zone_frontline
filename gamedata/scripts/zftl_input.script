@@ -62,9 +62,12 @@ end
 -- ---------------------------------------------------------------------------
 -- Reset All Input State (Enter / Exit)
 -- ---------------------------------------------------------------------------
+local sdk_lmb_down = false
+
 function reset()
     keys              = {}
     lmb_down          = false
+    sdk_lmb_down      = false
     lmb_dragging      = false
     lmb_last_event_tg = 0
     mmb_down          = false
@@ -95,8 +98,13 @@ function trigger_ping(world_pos, mode)
     ping_timer      = zftl_config.get_number("zftl_input", "click_marker_duration", 1.25)
 end
 
+function cancel_marquee()
+    lmb_down     = false
+    lmb_dragging = false
+end
+
 function is_lmb_or_recent()
-    if lmb_down then return true end
+    if lmb_down or sdk_lmb_down then return true end
     return (time_global() - lmb_last_event_tg) < 160
 end
 
@@ -117,9 +125,11 @@ function on_key_event(dik, is_pressed, is_over_hud)
     if dik == DIK_keys.MOUSE_1 then
         lmb_last_event_tg = time_global()
         local cx, cy = get_cursor_xy()
-        -- While 3D SDK Studio is open, route viewport LMB clicks to the 3D gizmo (never close SDK or zoom!)
+        -- While 3D SDK Studio is open, route viewport LMB clicks to the 3D gizmo (never open marquee or zoom!)
         if zftl_sdk_studio and zftl_sdk_studio.is_open and zftl_sdk_studio.is_open() then
-            lmb_down = is_pressed
+            sdk_lmb_down = is_pressed
+            lmb_down     = false
+            lmb_dragging = false
             if (not is_over_hud) or (not is_pressed) then
                 if zftl_sdk_studio.on_viewport_lmb then
                     zftl_sdk_studio.on_viewport_lmb(cx, cy, is_pressed)
@@ -127,6 +137,7 @@ function on_key_event(dik, is_pressed, is_over_hud)
             end
             return
         end
+        sdk_lmb_down = false
         if is_pressed then
             if not is_over_hud then
                 -- If building placement preview is active (Tier A socket OR Tier B defense), confirm on LMB press

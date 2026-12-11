@@ -751,7 +751,29 @@ local function nudge_raid_squads()
                         -- Only nudge stalkers via send_to_nearest_accessible_vertex;
                         -- monsters navigate via se_sq.assigned_target_id natively
                         -- (calling set_dest_level_vertex_id directly on monsters triggers C++ exceptions).
-                        if not has_enemy and IsStalker(obj) and utils_obj and utils_obj.send_to_nearest_accessible_vertex then
+                        if not has_enemy and IsMonster(obj) and db and db.storage then
+                            -- Wake idle raid mutants (e.g. timid fleshes) by alerting them to nearest stalker within 35m (#8)
+                            local opos = obj:position()
+                            if opos then
+                                local best_s, best_d2 = nil, 35.0 * 35.0
+                                for sid, st in pairs(db.storage) do
+                                    local so = st and st.object or nil
+                                    if so and IsStalker(so) and so:alive() and so:id() ~= 0 then
+                                        local sp = so:position()
+                                        if sp then
+                                            local d2 = dist_sqr_pos(opos, sp)
+                                            if d2 < best_d2 then
+                                                best_d2 = d2
+                                                best_s  = so
+                                            end
+                                        end
+                                    end
+                                end
+                                if best_s and obj.make_object_visible_somewhen then
+                                    pcall(function() obj:make_object_visible_somewhen(best_s) end)
+                                end
+                            end
+                        elseif not has_enemy and IsStalker(obj) and utils_obj and utils_obj.send_to_nearest_accessible_vertex then
                             local opos = obj:position()
                             if opos and dist_sqr_pos(opos, tpos) > RAID_NUDGE_DIST_SQR then
                                 pcall(utils_obj.send_to_nearest_accessible_vertex, obj, tlvid, "zftl_mutant_raid")

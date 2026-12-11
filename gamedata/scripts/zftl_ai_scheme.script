@@ -166,14 +166,21 @@ end
 local function execute_direct_fire(npc, target, prefer_crouch)
     if not (npc and npc:alive() and target and target:alive()) then return false end
     spot_enemy(npc, target)
+    local is_mon = IsMonster and IsMonster(target)
     local fire_state = prefer_crouch and "hide_fire" or "threat_fire"
     state_mgr.set_state(npc, fire_state, nil, nil, { look_object = target }, FAST_SET_EXTRA)
     pcall(function()
+        if is_mon and target.center then
+            npc:set_sight(look.fire_point, target:center())
+        end
         local wpn = npc:best_weapon()
         if wpn then
             local mag = wpn.get_ammo_in_magazine and wpn:get_ammo_in_magazine() or 1
             if mag and mag <= 0 then
                 npc:set_item(object.aim1, wpn)
+            elseif is_mon then
+                -- Rapid 5-round burst against fast-moving mutants (dogs/snorks) (#7)
+                npc:set_item(object.fire1, wpn, 5, 120)
             else
                 npc:set_item(object.fire1, wpn)
             end
@@ -1048,7 +1055,7 @@ local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
     if npc then
         local be = npc:best_enemy()
         if be and IsMonster(be) then
-            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.45)
+            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.16)
             mult = mult * mmult
         end
     end

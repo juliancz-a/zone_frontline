@@ -8,9 +8,13 @@ struct v2p_zftl_socket
 	float4 hpos     : SV_Position;
 };
 
-// Reconstruct exact terrain Pw and evaluate a crisp rotated square pad (half-size = 3.6m -> 7.2m square)
-float eval_socket_square(float4 hpos, float4 clip_p, float3 center_w, float2 fwd_xz, float half_sz)
+// Reconstruct exact terrain Pw and paint ONLY flat ground (never walls, fences, trees, or NPCs)
+float eval_socket_square(float4 hpos, float4 clip_p, float3 center_w, float2 fwd_xz, float half_sz, out float border_out, out float corner_out, out float notch_out)
 {
+	border_out = 0.0;
+	corner_out = 0.0;
+	notch_out  = 0.0;
+
 #ifndef USE_MSAA
 	float4 P_raw = s_position.Load(int3(hpos.xy, 0));
 #else
@@ -27,8 +31,14 @@ float eval_socket_square(float4 hpos, float4 clip_p, float3 center_w, float2 fwd
 	);
 	float3 Pw = eye_position + mul(P_view, (float3x3)m_V);
 
+	// Geometric surface normal from screen-space derivatives: reject vertical walls, fences, trees, and NPCs!
+	float3 dpx = ddx(Pw);
+	float3 dpy = ddy(Pw);
+	float3 n_w = normalize(cross(dpy, dpx) + float3(0.0, 1e-5, 0.0));
+	float  flat_mask = smoothstep(0.62, 0.84, abs(n_w.y));
+
 	float dy = abs(Pw.y - center_w.y);
-	if (dy > 3.8)
+	if (dy > 0.72 || flat_mask <= 0.01)
 		discard;
 
 	float2 d     = Pw.xz - center_w.xz;
@@ -42,20 +52,18 @@ float eval_socket_square(float4 hpos, float4 clip_p, float3 center_w, float2 fwd
 	if (edge > half_sz)
 		discard;
 
-	float vfade  = 1.0 - smoothstep(2.0, 3.8, dy);
-	// Crisp outer border (0.24m thick) + subtle interior fill + brighter corner L-brackets
-	float border = smoothstep(half_sz - 0.28, half_sz - 0.14, edge);
-	float corner = border * step(half_sz - 1.05, min(ax, az));
-	// Subtle forward direction chevron notch along +Z edge
-	float notch  = step(half_sz - 0.55, lz) * (1.0 - smoothstep(0.25, 0.55, ax));
-
-	float alpha  = saturate(0.14 + border * 0.30 + corner * 0.18 + notch * 0.25) * vfade;
-	return alpha;
+	float vfade = (1.0 - smoothstep(0.32, 0.72, dy)) * flat_mask;
+	border_out  = smoothstep(half_sz - 0.18, half_sz - 0.07, edge);
+	corner_out  = border_out * step(half_sz - 0.90, min(ax, az));
+	notch_out   = step(half_sz - 0.45, lz) * (1.0 - smoothstep(0.20, 0.45, ax));
+	return vfade;
 }
 
-// Empty Socket Pad: Tactical Cool Gray
+// Empty Socket Pad: Very Subtle Tactical Cool Gray (ground-only)
 float4 main(v2p_zftl_socket I) : SV_Target
 {
-	float a = eval_socket_square(I.hpos, I.clip_p, I.center_w, I.fwd_xz, 3.6);
-	return float4(0.70, 0.74, 0.78, a);
+	float border, corner, notch;
+	float mask = eval_socket_square(I.hpos, I.clip_p, I.center_w, I.fwd_xz, 3.5, border, corner, notch);
+	float a    = saturate(0.045 + border * 0.14 + corner * 0.08 + notch * 0.10) * mask;
+	return float4(0.72, 0.76, 0.80, a);
 }

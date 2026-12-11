@@ -768,35 +768,67 @@ function refresh()
             }
         end
     elseif active_mode == 2 then
-        ui.list_hdr:SetText("SOCKETS & RESOURCE NODES")
+        ui.list_hdr:SetText("BASES -> SOCKETS & NODES")
         local socks = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
-        for _, sid in pairs(sorted_keys(socks)) do
-            local s = socks[sid]
+        local zones = (zftl_territory and zftl_territory.get_zones and zftl_territory.get_zones()) or {}
+        -- Group sockets by Base / Strategic Zone (#1)
+        local by_zone = {}
+        for sid, s in pairs(socks) do
+            local zid = (s and s.zone_id) or "unassigned"
+            by_zone[zid] = by_zone[zid] or {}
+            by_zone[zid][#by_zone[zid] + 1] = sid
+        end
+        for _, zid in ipairs(sorted_keys(by_zone)) do
+            local z = zones[zid]
+            local zlabel = string.upper(string.gsub(tostring(zid), "^zone_", ""))
             left_entries[#left_entries + 1] = {
-                label = ((cur_map_id == sid) and "> [S] " or "  [S] ") .. sid,
+                label = "== " .. zlabel .. " ==",
                 fn    = function()
-                    cur_map_kind, cur_map_id = "socket", sid
-                    if s and s.pos and zftl_camera and zftl_camera.focus_on then
-                        zftl_camera.focus_on(vector():set(s.pos.x, s.pos.y, s.pos.z))
+                    local zc = z and (z.center or z.pos) or nil
+                    if zc and zftl_camera and zftl_camera.focus_on then
+                        zftl_camera.focus_on(vector():set(zc.x, zc.y, zc.z))
                     end
-                    status_msg = "Socket: " .. sid
+                    status_msg = "Base: " .. zlabel
                 end,
             }
-        end
-        local nodes = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
-        for _, nid in pairs(sorted_keys(nodes)) do
-            local n = nodes[nid]
-            if n and n.node_type ~= "carcass" then
+            table_sort(by_zone[zid])
+            for _, sid in ipairs(by_zone[zid]) do
+                local s = socks[sid]
+                local short_s = string.gsub(sid, "^sock_", "")
+                local built_tag = (s and s.occupied_uid ~= nil) and "*" or ""
                 left_entries[#left_entries + 1] = {
-                    label = ((cur_map_id == nid) and "> [N] " or "  [N] ") .. nid,
+                    label = ((cur_map_id == sid) and "> " or "  ") .. short_s .. built_tag,
                     fn    = function()
-                        cur_map_kind, cur_map_id = "node", nid
-                        if n.pos and zftl_camera and zftl_camera.focus_on then
-                            zftl_camera.focus_on(vector():set(n.pos.x, n.pos.y, n.pos.z))
+                        cur_map_kind, cur_map_id = "socket", sid
+                        if s and s.pos and zftl_camera and zftl_camera.focus_on then
+                            zftl_camera.focus_on(vector():set(s.pos.x, s.pos.y, s.pos.z))
                         end
-                        status_msg = "Node: " .. nid
+                        status_msg = "Socket: " .. sid
                     end,
                 }
+            end
+        end
+        local nodes = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+        local nkeys = sorted_keys(nodes)
+        if #nkeys > 0 then
+            left_entries[#left_entries + 1] = {
+                label = "== RESOURCE NODES ==",
+                fn    = function() status_msg = "Resource Nodes" end,
+            }
+            for _, nid in ipairs(nkeys) do
+                local n = nodes[nid]
+                if n and n.node_type ~= "carcass" then
+                    left_entries[#left_entries + 1] = {
+                        label = ((cur_map_id == nid) and "> [N] " or "  [N] ") .. string.gsub(nid, "^node_", ""),
+                        fn    = function()
+                            cur_map_kind, cur_map_id = "node", nid
+                            if n.pos and zftl_camera and zftl_camera.focus_on then
+                                zftl_camera.focus_on(vector():set(n.pos.x, n.pos.y, n.pos.z))
+                            end
+                            status_msg = "Node: " .. nid
+                        end,
+                    }
+                end
             end
         end
     elseif active_mode == 3 then
@@ -1130,10 +1162,10 @@ function init(parent_wnd)
     local val_z = add_w(tfm_widgets, xml:InitTextWnd("sdk_right:val_z", right_dock))
     add_w(tfm_widgets, reg(xml:Init3tButton("sdk_right:btn_zp", right_dock), "zftl_sdk_zp", function() adjust_transform("z", 1) end))
 
-    add_w(prefab_only, xml:InitTextWnd("sdk_right:lbl_rot", right_dock))
-    add_w(prefab_only, reg(xml:Init3tButton("sdk_right:btn_rm", right_dock), "zftl_sdk_rm", function() adjust_transform("yaw", -1) end))
-    local val_rot = add_w(prefab_only, xml:InitTextWnd("sdk_right:val_rot", right_dock))
-    add_w(prefab_only, reg(xml:Init3tButton("sdk_right:btn_rp", right_dock), "zftl_sdk_rp", function() adjust_transform("yaw", 1) end))
+    add_w(tfm_widgets, xml:InitTextWnd("sdk_right:lbl_rot", right_dock))
+    add_w(tfm_widgets, reg(xml:Init3tButton("sdk_right:btn_rm", right_dock), "zftl_sdk_rm", function() adjust_transform("yaw", -1) end))
+    local val_rot = add_w(tfm_widgets, xml:InitTextWnd("sdk_right:val_rot", right_dock))
+    add_w(tfm_widgets, reg(xml:Init3tButton("sdk_right:btn_rp", right_dock), "zftl_sdk_rp", function() adjust_transform("yaw", 1) end))
 
     add_w(prefab_only, xml:InitTextWnd("sdk_right:lbl_sc", right_dock))
     add_w(prefab_only, reg(xml:Init3tButton("sdk_right:btn_sm", right_dock), "zftl_sdk_sm", function() adjust_transform("scale", -1) end))
@@ -1274,6 +1306,7 @@ end
 
 function open()
     if not ui then return end
+    if zftl_input and zftl_input.cancel_marquee then zftl_input.cancel_marquee() end
     if zftl_pda and zftl_pda.close then zftl_pda.close() end
     if zftl_ui and zftl_ui.set_sdk_hud_hidden then zftl_ui.set_sdk_hud_hidden(true) end
     is_shown = true
@@ -1287,6 +1320,7 @@ end
 
 function close()
     if not ui then return end
+    if zftl_input and zftl_input.cancel_marquee then zftl_input.cancel_marquee() end
     is_shown = false
     ui.toolbar:Show(false)
     ui.left_dock:Show(false)
