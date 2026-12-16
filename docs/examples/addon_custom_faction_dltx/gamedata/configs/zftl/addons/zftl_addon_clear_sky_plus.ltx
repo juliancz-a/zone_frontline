@@ -1,0 +1,62 @@
+; =============================================================================
+; Zone Frontline — Example Addon: Clear Sky Expanded Roster
+; Install path: gamedata/configs/zftl/addons/zftl_addon_clear_sky_plus.ltx
+;
+; Automatically discovered and merged by `zftl_registry.script` on startup.
+; Extends `[zftl_faction_csky]` starter forces and registers two Clear Sky
+; combat squads using verified Anomaly squad sections with safe fallbacks.
+; =============================================================================
+
+[zftl_factions]
+factions            = csky
+
+[zftl_faction_csky]
+display_name        = st_zftl_fac_csky
+color_rgb           = 85, 210, 240
+default_hq_unit     = csky_novice
+starter_squads      = csky_novice, csky_swamp_recon_sq
+starter_workers     = worker_general, artifact_hunter
+ai_aggression       = 0.55
+default_enemies     = bandit, army, killer
+default_allies      = stalker, ecolog
+
+[zftl_units]
+units               = csky_swamp_recon_sq, csky_exo_sq
+
+[zftl_unit_csky_swamp_recon_sq]
+faction             = csky
+kind                = squad
+role                = combat
+squad_section       = csky_sim_squad_advanced
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_csky_swamp_recon_sq
+rank_tier           = 2
+cost_rubles         = 1350
+cost_supplies       = 65
+cost_food           = 3
+cost_artifacts      = 0
+build_time          = 12
+required_building   = barracks
+required_tech       = tech_tier_2
+sight_radius        = 92
+upkeep_food         = 2
+upkeep_supplies     = 4
+
+[zftl_unit_csky_exo_sq]
+faction             = csky
+kind                = squad
+role                = combat
+squad_section       = csky_sim_squad_alpha
+fallback_section    = stalker_sim_squad_novice
+display_name        = st_zftl_unit_csky_exo_sq
+rank_tier           = 4
+cost_rubles         = 4000
+cost_supplies       = 190
+cost_food           = 5
+cost_artifacts      = 2
+build_time          = 26
+required_building   = barracks
+required_tech       = tech_tier_4
+sight_radius        = 100
+upkeep_food         = 4
+upkeep_supplies     = 9

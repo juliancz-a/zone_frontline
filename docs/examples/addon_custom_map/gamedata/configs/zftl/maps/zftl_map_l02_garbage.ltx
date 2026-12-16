@@ -1,0 +1,183 @@
+; =============================================================================
+; Zone Frontline — Example Map Definition: Garbage (l02_garbage)
+; Install path: gamedata/configs/zftl/maps/zftl_map_l02_garbage.ltx
+;
+; Zones and resource nodes dynamically resolve live world coordinates from
+; `SIMBOARD.smarts_by_names[smart_terrain]` at runtime, falling back to `center`
+; if a smart terrain is offline or unavailable.
+; =============================================================================
+
+[zftl_map_l02_garbage]
+bounds_min          = -260, -20, -300
+bounds_max          = 280, 90, 340
+default_cam_pos     = -85, 45, 15
+zones               = zone_gar_depot, zone_gar_flea, zone_gar_graveyard, zone_gar_outpost, zone_gar_busstop
+nodes               = node_gar_scrap_salvage, node_gar_boar_hunting, node_gar_slag_anomaly
+faction_starts      = stalker:zone_gar_depot, bandit:zone_gar_flea
+
+; -----------------------------------------------------------------------------
+; Strategic Zones (5 Verified Garbage Smart Terrains)
+; -----------------------------------------------------------------------------
+[zone_gar_depot]
+display_name        = st_zftl_zone_gar_depot
+smart_terrain       = gar_smart_terrain_3_5
+center              = -92.0, 2.0, 22.0
+capture_radius      = 36
+income_rubles       = 170
+income_supplies     = 22
+income_food         = 4
+sockets             = sock_depot_hq, sock_depot_barracks, sock_depot_workshop, sock_depot_trader, sock_depot_watchtower
+
+[zone_gar_flea]
+display_name        = st_zftl_zone_gar_flea
+smart_terrain       = gar_smart_terrain_6_3
+center              = 64.0, 1.0, 138.0
+capture_radius      = 35
+income_rubles       = 180
+income_supplies     = 16
+income_food         = 4
+sockets             = sock_flea_hq, sock_flea_barracks, sock_flea_workshop, sock_flea_trader, sock_flea_watchtower
+
+[zone_gar_graveyard]
+display_name        = st_zftl_zone_gar_graveyard
+smart_terrain       = gar_smart_terrain_3_7
+center              = -108.0, 1.5, -142.0
+capture_radius      = 34
+income_rubles       = 140
+income_supplies     = 26
+income_food         = 2
+sockets             = sock_gy_barracks, sock_gy_workshop, sock_gy_watchtower
+
+[zone_gar_outpost]
+display_name        = st_zftl_zone_gar_outpost
+smart_terrain       = gar_smart_terrain_5_2
+center              = 18.0, 4.0, 255.0
+capture_radius      = 32
+income_rubles       = 155
+income_supplies     = 18
+income_food         = 3
+sockets             = sock_op_barracks, sock_op_trader, sock_op_watchtower
+
+[zone_gar_busstop]
+display_name        = st_zftl_zone_gar_busstop
+smart_terrain       = gar_smart_terrain_4_5
+center              = -34.0, 0.5, 48.0
+capture_radius      = 28
+income_rubles       = 125
+income_supplies     = 14
+income_food         = 4
+sockets             = sock_bs_workshop, sock_bs_watchtower
+
+; -----------------------------------------------------------------------------
+; Building Sockets (offsets relative to parent zone center)
+; -----------------------------------------------------------------------------
+[sock_depot_hq]
+offset              = 0.0, 0.0, 0.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = hq
+
+[sock_depot_barracks]
+offset              = -8.0, 0.0, 6.0
+dir                 = 0.7, 0.0, 0.7
+allowed_types       = barracks, workshop
+
+[sock_depot_workshop]
+offset              = 8.0, 0.0, 6.0
+dir                 = -0.7, 0.0, 0.7
+allowed_types       = workshop, barracks
+
+[sock_depot_trader]
+offset              = -6.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = trader_post
+
+[sock_depot_watchtower]
+offset              = 7.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+[sock_flea_hq]
+offset              = 0.0, 0.0, 0.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = hq
+
+[sock_flea_barracks]
+offset              = -8.0, 0.0, -6.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = barracks, workshop
+
+[sock_flea_workshop]
+offset              = 8.0, 0.0, -6.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = workshop, barracks
+
+[sock_flea_trader]
+offset              = -6.0, 0.0, 7.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = trader_post
+
+[sock_flea_watchtower]
+offset              = 7.0, 0.0, 7.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = watchtower
+
+[sock_gy_barracks]
+offset              = -6.0, 0.0, 5.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = barracks, workshop
+
+[sock_gy_workshop]
+offset              = 6.0, 0.0, 5.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = workshop, trader_post
+
+[sock_gy_watchtower]
+offset              = 0.0, 0.0, -7.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+[sock_op_barracks]
+offset              = -6.0, 0.0, -5.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = barracks, workshop
+
+[sock_op_trader]
+offset              = 6.0, 0.0, -5.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = trader_post, workshop
+
+[sock_op_watchtower]
+offset              = 0.0, 0.0, 6.0
+dir                 = 0.0, 0.0, -1.0
+allowed_types       = watchtower
+
+[sock_bs_workshop]
+offset              = -5.0, 0.0, 4.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = workshop, trader_post
+
+[sock_bs_watchtower]
+offset              = 5.0, 0.0, -4.0
+dir                 = 0.0, 0.0, 1.0
+allowed_types       = watchtower
+
+; -----------------------------------------------------------------------------
+; Resource Nodes (salvage, hunting_ground, anomaly_field)
+; -----------------------------------------------------------------------------
+[node_gar_scrap_salvage]
+display_name        = st_zftl_node_gar_scrap_salvage
+smart_terrain       = gar_smart_terrain_5_6
+node_type           = salvage
+center              = 28.0, 1.0, -35.0
+
+[node_gar_boar_hunting]
+display_name        = st_zftl_node_gar_boar_hunting
+smart_terrain       = gar_smart_terrain_1_7
+node_type           = hunting_ground
+center              = -175.0, 3.0, -120.0
+
+[node_gar_slag_anomaly]
+display_name        = st_zftl_node_gar_slag_anomaly
+smart_terrain       = gar_smart_terrain_6_7
+node_type           = anomaly_field
+center              = 95.0, 5.0, -155.0

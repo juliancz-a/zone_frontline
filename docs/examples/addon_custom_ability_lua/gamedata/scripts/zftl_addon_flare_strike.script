@@ -1,0 +1,360 @@
+--[[
+    Zone Frontline — Example Lua Addon: Flare Artillery Strike
+    Install path: gamedata/scripts/zftl_addon_flare_strike.script
+
+    Demonstrates how third-party addons extend Zone Frontline without modifying
+    any core `zftl_*` script or vanilla Anomaly file:
+      1. Hook `zftl_on_register_content(registry)` to register custom unit/ability metadata.
+      2. Hook `zftl_on_order_issued(order_ctx)` to track player/AI orders.
+      3. Hook `zftl_on_ui_render(ui_wnd)` to drive active ability timers inside RTS frames.
+      4. Trigger a custom Flare Strike ability via hotkey (`G`) or console/script call
+         using `zftl_raycast.screen_to_world`, `zftl_economy.spend`, and `zftl_events.log`.
+
+    Strictly Lua 5.1 / LuaJIT compliant.
+    Stores only numeric object IDs and plain coordinates (never `game_object` userdata).
+--]]
+
+local pairs               = pairs
+local type                = type
+local tonumber            = tonumber
+local tostring            = tostring
+local pcall               = pcall
+local math_floor          = math.floor
+local level               = level
+local db                  = db
+local vector              = vector
+local time_global         = time_global
+local ini_sys             = ini_sys
+local alife_create        = alife_create
+local alife_object        = alife_object
+local alife_release       = alife_release
+local GetCursorPosition   = GetCursorPosition
+local IsStalker           = IsStalker
+local IsMonster           = IsMonster
+local character_community = character_community
+local hit                 = hit
+local particles_object    = particles_object
+
+local INVALID_LVID = 4294967295
+local MOD_TAG      = "addon_flare_strike"
+
+-- Public ability metadata table (can be inspected by other addons/UIs)
+ABILITY_META = {
+    id            = "flare_artillery_strike",
+    display_name  = "Flare Artillery Strike",
+    hotkey        = "G",
+    cost          = { rubles = 800, supplies = 40 },
+    delay_ms      = 3500,
+    cooldown_ms   = 25000,
+    blast_radius  = 18.0,
+    blast_damage  = 160.0,
+    beacon_sec    = "zftl_prop_crate",
+    fallback_sec  = "inv_backpack",
+}
+
+-- Serializable addon state (primitives only; never store game_object userdata)
+local order_stats = {
+    total_orders     = 0,
+    offensive_orders = 0,
+}
+local last_cast_tg    = 0
+local pending_strikes = {} -- array of { x, y, z, lvid, faction_id, trigger_tg, marker_id }
+
+-- ---------------------------------------------------------------------------
+-- Internal Helpers
+-- ---------------------------------------------------------------------------
+local function is_valid_lvid(lvid)
+    return lvid ~= nil and lvid >= 0 and lvid < INVALID_LVID
+end
+
+local function resolve_spawn_section(primary, fallback)
+    if ini_sys then
+        if primary and ini_sys:section_exist(primary) then
+            return primary
+        end
+        if fallback and ini_sys:section_exist(fallback) then
+            return fallback
+        end
+        if ini_sys:section_exist("box_1a") then
+            return "box_1a"
+        end
+    end
+    return nil
+end
+
+local function get_player_faction()
+    if zftl_factions and zftl_factions.get_player_faction then
+        return zftl_factions.get_player_faction() or "stalker"
+    end
+    return "stalker"
+end
+
+local function is_hostile_entity(obj, caster_faction)
+    if not (obj and obj:alive()) then return false end
+    if obj:id() == (AC_ID or 0) then return false end
+
+    if IsMonster and IsMonster(obj) then
+        return true
+    end
+    if IsStalker and IsStalker(obj) and character_community then
+        local fac = character_community(obj)
+        if not fac or fac == caster_faction then
+            return false
+        end
+        if zftl_factions and zftl_factions.is_hostile then
+            return zftl_factions.is_hostile(caster_faction, fac) == true
+        end
+        return true
+    end
+    return false
+end
+
+local function play_particle_safe(name, pos_tbl)
+    if not (particles_object and pos_tbl) then return end
+    pcall(function()
+        local p = particles_object(name)
+        if p then
+            p:play_at_pos(vector():set(pos_tbl.x, pos_tbl.y + 0.5, pos_tbl.z))
+        end
+    end)
+end
+
+local function cleanup_marker(marker_id)
+    if not marker_id then return end
+    if alife_object and alife_release then
+        local se_obj = alife_object(marker_id)
+        if se_obj then
+            pcall(alife_release, se_obj)
+        end
+    end
+end
+
+local function detonate_strike(strike)
+    cleanup_marker(strike.marker_id)
+
+    local center = vector():set(strike.x, strike.y, strike.z)
+    play_particle_safe("explosions\\explosion_01", strike)
+
+    if not (db and type(db.storage) == "table" and hit) then
+        zftl_events.log(MOD_TAG, "Flare strike impacted at (%.1f, %.1f, %.1f).", strike.x, strike.y, strike.z)
+        return
+    end
+
+    local r_sqr = ABILITY_META.blast_radius * ABILITY_META.blast_radius
+    local hit_count = 0
+
+    for id, st in pairs(db.storage) do
+        local obj = st and st.object
+        if obj and is_hostile_entity(obj, strike.faction_id) then
+            local opos = obj:position()
+            if opos then
+                local d2 = opos:distance_to_sqr(center)
+                if d2 <= r_sqr then
+                    local falloff = 1.0 - (math_floor((d2 / r_sqr) * 50) / 100)
+                    local dmg = ABILITY_META.blast_damage * falloff
+                    pcall(function()
+                        local h = hit()
+                        h.type = hit.explosion
+                        h.power = dmg
+                        h.impulse = 110.0
+                        h.direction = vector():set(opos.x - strike.x, 0.35, opos.z - strike.z)
+                        h.draftsman = db.actor or obj
+                        obj:hit(h)
+                    end)
+                    hit_count = hit_count + 1
+                end
+            end
+        end
+    end
+
+    zftl_events.log(
+        MOD_TAG,
+        "Flare strike impacted at (%.1f, %.1f, %.1f); damaged %d hostile targets.",
+        strike.x, strike.y, strike.z, hit_count
+    )
+end
+
+-- ---------------------------------------------------------------------------
+-- Public Ability Trigger API
+-- ---------------------------------------------------------------------------
+function trigger_strike_at(world_pos, lvid)
+    if not world_pos then
+        zftl_events.log(MOD_TAG, "Cannot call flare strike: nil world position.")
+        return false
+    end
+    if not is_valid_lvid(lvid) then
+        zftl_events.log(MOD_TAG, "Cannot call flare strike: off-mesh destination (invalid lvid).")
+        return false
+    end
+
+    local tg = time_global()
+    local elapsed = tg - last_cast_tg
+    if last_cast_tg > 0 and elapsed < ABILITY_META.cooldown_ms then
+        local rem_sec = math_floor((ABILITY_META.cooldown_ms - elapsed) / 1000) + 1
+        zftl_events.log(MOD_TAG, "Flare strike on cooldown (%ds remaining).", rem_sec)
+        return false
+    end
+
+    local fac = get_player_faction()
+    if not (zftl_economy and zftl_economy.spend and zftl_economy.spend(fac, ABILITY_META.cost, "addon_flare_strike")) then
+        zftl_events.log(MOD_TAG, "Insufficient resources for flare strike (needs %d Rubles, %d Supplies).",
+            ABILITY_META.cost.rubles, ABILITY_META.cost.supplies)
+        return false
+    end
+
+    local marker_id = nil
+    local sec = resolve_spawn_section(ABILITY_META.beacon_sec, ABILITY_META.fallback_sec)
+    if sec and alife_create and db and db.actor then
+        local gvid = db.actor:game_vertex_id()
+        local ok, se_obj = pcall(alife_create, sec, vector():set(world_pos.x, world_pos.y, world_pos.z), lvid, gvid)
+        if ok and se_obj then
+            marker_id = se_obj.id
+        end
+    end
+
+    play_particle_safe("explosions\\explosion_flare_01", world_pos)
+
+    last_cast_tg = tg
+    pending_strikes[#pending_strikes + 1] = {
+        x          = world_pos.x,
+        y          = world_pos.y,
+        z          = world_pos.z,
+        lvid       = lvid,
+        faction_id = fac,
+        trigger_tg = tg + ABILITY_META.delay_ms,
+        marker_id  = marker_id,
+    }
+
+    zftl_events.log(
+        MOD_TAG,
+        "Flare strike requested by '%s' at (%.1f, %.1f, %.1f), impact in %.1fs.",
+        tostring(fac), world_pos.x, world_pos.y, world_pos.z, ABILITY_META.delay_ms / 1000.0
+    )
+    return true
+end
+
+function call_strike_at_cursor()
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        zftl_events.log(MOD_TAG, "Enter RTS mode before calling flare strike.")
+        return false
+    end
+    if not (GetCursorPosition and zftl_raycast and zftl_raycast.screen_to_world) then
+        return false
+    end
+
+    local cp = GetCursorPosition()
+    if not cp then return false end
+
+    local hit_res = zftl_raycast.screen_to_world(cp.x, cp.y)
+    if not (hit_res and hit_res.hit) then
+        zftl_events.log(MOD_TAG, "Cursor is not pointing at valid terrain.")
+        return false
+    end
+
+    local target_pos = hit_res.snapped_pos or hit_res.pos
+    return trigger_strike_at(target_pos, hit_res.lvid)
+end
+
+function get_order_stats()
+    return order_stats
+end
+
+-- ---------------------------------------------------------------------------
+-- Zone Frontline & Engine Callbacks
+-- ---------------------------------------------------------------------------
+local function on_register_content(registry)
+    if not (registry and registry.register_unit) then return end
+
+    -- Register a custom Recon Artillery Spotter unit alongside the ability
+    registry.register_unit("addon_artillery_spotter", {
+        faction           = "any",
+        kind              = "individual",
+        role              = "leader",
+        squad_section     = "stalker_sim_squad_veteran",
+        fallback_section  = "stalker_sim_squad_novice",
+        display_name      = "st_zftl_unit_addon_spotter",
+        rank_tier         = 2,
+        cost_rubles       = 850,
+        cost_supplies     = 35,
+        cost_food         = 2,
+        cost_artifacts    = 0,
+        build_time        = 10,
+        required_building = "barracks",
+        required_tech     = "none",
+        sight_radius      = 110,
+        upkeep_food       = 1,
+        upkeep_supplies   = 2,
+        ability_id        = ABILITY_META.id,
+    })
+
+    zftl_events.log(MOD_TAG, "Registered ability '%s' and unit 'addon_artillery_spotter'.", ABILITY_META.id)
+end
+
+local function on_order_issued(order_ctx)
+    if type(order_ctx) ~= "table" then return end
+    order_stats.total_orders = order_stats.total_orders + 1
+
+    if order_ctx.mode == "attack_move" or order_ctx.mode == "attack_target" then
+        order_stats.offensive_orders = order_stats.offensive_orders + 1
+        local count = (type(order_ctx.unit_ids) == "table") and #order_ctx.unit_ids or 0
+        zftl_events.debug_log(
+            MOD_TAG,
+            "Tracked offensive order (%s) for %d unit(s); total=%d.",
+            tostring(order_ctx.mode), count, order_stats.total_orders
+        )
+    end
+end
+
+local function on_ui_render(ui_wnd)
+    if not ui_wnd or #pending_strikes == 0 then
+        return
+    end
+
+    local tg = time_global()
+    local idx = 1
+    while idx <= #pending_strikes do
+        local strike = pending_strikes[idx]
+        if tg >= strike.trigger_tg then
+            table.remove(pending_strikes, idx)
+            detonate_strike(strike)
+        else
+            idx = idx + 1
+        end
+    end
+end
+
+local function on_key_press(dik)
+    if not (DIK_keys and dik == DIK_keys.DIK_G) then
+        return
+    end
+    if zftl_core and zftl_core.is_active and zftl_core.is_active() then
+        call_strike_at_cursor()
+    end
+end
+
+local function on_save_state(st)
+    if type(st) ~= "table" then return end
+    st.addon_flare_strike = {
+        total_orders     = order_stats.total_orders,
+        offensive_orders = order_stats.offensive_orders,
+    }
+end
+
+local function on_load_state(st)
+    local saved = (type(st) == "table") and st.addon_flare_strike or nil
+    if type(saved) == "table" then
+        order_stats.total_orders     = tonumber(saved.total_orders) or 0
+        order_stats.offensive_orders = tonumber(saved.offensive_orders) or 0
+    end
+    pending_strikes = {}
+    last_cast_tg    = 0
+end
+
+function on_game_start()
+    zftl_events.register("zftl_on_register_content", on_register_content)
+    zftl_events.register("zftl_on_order_issued", on_order_issued)
+    zftl_events.register("zftl_on_ui_render", on_ui_render)
+    zftl_events.register("zftl_on_save_state", on_save_state)
+    zftl_events.register("zftl_on_load_state", on_load_state)
+    RegisterScriptCallback("on_key_press", on_key_press)
+end
