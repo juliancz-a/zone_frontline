@@ -1,19 +1,148 @@
 ; =============================================================================
-; Zone Frontline — Manual UI Art, Icon & Background Registry
+; Zone Frontline — Semantic UI Art, Icon & Portrait Registry
 ; File: gamedata/configs/zftl/zftl_ui_assets.ltx
 ;
-; Zero-code art swapping workflow (No Generative AI):
-;   1. By default, every logical key below resolves to a verified vanilla
-;      S.T.A.L.K.E.R. Anomaly texture ID (100% lore-consistent).
-;   2. To replace any icon, portrait, or panel background with your own manual
-;      art (from GIMP / Photoshop / Paint.NET / CC0 tactical icon packs):
-;      - Place your sprite atlas at `gamedata/textures/ui/ui_zftl_atlas.dds`
-;        (save as uncompressed A8R8G8B8 or DXT5/BC3 for crisp UI edges).
-;      - Register its crop rect in `gamedata/configs/ui/textures_descr/ui_zftl_atlas.xml`.
-;      - Point the logical key below to your new texture ID!
-;   3. Supports DLTX overrides (`mod_zftl_ui_assets_*.ltx`) for UI skin packs.
+; Zero-code art swapping workflow:
+;   1. Every semantic ID below maps to a verified vanilla S.T.A.L.K.E.R. Anomaly
+;      texture ID out of the box (zero missing-texture warnings).
+;   2. To swap in custom artwork (`gamedata/textures/ui/ui_zftl_icons.dds`):
+;      - Declare <texture id="..."/> entries in `configs/ui/textures_descr/ui_zftl_atlas.xml`.
+;      - Point any logical key below to your custom texture ID (or use a DLTX
+;        override `mod_zftl_ui_assets_*.ltx`).
 ; =============================================================================
 
+[zftl_ui_icons]
+; --- Resources & Top Bar (recommended 32x32) ---
+zftl_ico_rubles                 = ui_hud_frame_money
+zftl_ico_supplies               = ui_btn_sort_ammo_e
+zftl_ico_food                   = ui_hud_icon_eat
+zftl_ico_artifacts              = ui_hud_icon_artefact
+zftl_ico_pop                    = ui_inGame2_PDA_icon_Stalker_companion
+zftl_ico_idle_worker            = ui_inGame2_PDA_icon_Stalker_machanik
+zftl_ico_diplomacy              = ui_inGame2_Diplomat
+zftl_ico_menu                   = ui_inGame2_PDA_icon_location_legend
+
+; --- Faction Patches (recommended 32x32 / 64x64) ---
+zftl_patch_stalker              = ui_mm_faction_stalker
+zftl_patch_bandit               = ui_mm_faction_bandit
+zftl_patch_army                 = ui_mm_faction_army
+zftl_patch_dolg                 = ui_mm_faction_dolg
+zftl_patch_freedom              = ui_mm_faction_freedom
+zftl_patch_killer               = ui_mm_faction_killer
+zftl_patch_ecolog               = ui_mm_faction_ecolog
+zftl_patch_csky                 = ui_mm_faction_csky
+
+; --- Unit Actions / Stances / Formations (recommended 64x64) ---
+zftl_ico_attack_move            = ui_companion_combat
+zftl_ico_patrol                 = ui_inGame2_Pervootkrivatel
+zftl_ico_hold                   = ui_inGame2_Iron_curtain
+zftl_ico_heal                   = ui_inGame2_PDA_icon_Stalker_Medic
+zftl_ico_stop                   = ui_pda2_close_e
+zftl_ico_retreat                = ui_inGame2_Gonets_pravosudiya
+
+zftl_ico_stance_agg             = ui_inGame2_Smash
+zftl_ico_stance_def             = ui_hud_icon_armour
+zftl_ico_stance_stand           = ui_companion_stealth
+zftl_ico_stance_pass            = ui_inGame2_Storonnik_ravnovesiya
+
+zftl_ico_form_line              = ui_inGame2_Master_boevih_sistem
+zftl_ico_form_box               = ui_companion_distance
+zftl_ico_form_spread            = ui_companion_movement
+zftl_ico_form_flank             = ui_inGame2_Lider
+
+; --- Worker & Building Actions (recommended 64x64) ---
+zftl_ico_build_socket           = ui_inGame2_Craft
+zftl_ico_build_defense          = ui_inGame2_Iron_curtain
+zftl_ico_deposit                = ui_companion_loot
+zftl_ico_repair                 = ui_bt_repair_e
+zftl_ico_rally                  = ui_pda2_center_e
+zftl_ico_salvage                = ui_inGame2_Disassembly
+zftl_ico_back                   = ui_inGame2_pda_Filtr_radio_btn_prev_e
+
+; --- Buildings (recommended 64x64) ---
+zftl_ico_bldg_hq                = ui_inGame2_DownToEarth
+zftl_ico_bldg_barracks          = ui_inGame2_Master_boevih_sistem
+zftl_ico_bldg_trader_post       = ui_inGame2_Sostoyatelniy_Klient
+zftl_ico_bldg_workshop          = ui_inGame2_Craft
+zftl_ico_bldg_watchtower        = ui_inGame2_Pervootkrivatel
+zftl_ico_bldg_sandbag_wall      = ui_inGame2_Iron_curtain
+zftl_ico_bldg_barbed_wire       = ui_inGame2_Disassembly
+zftl_ico_bldg_turret_post       = ui_btn_sort_weapon_e
+zftl_ico_bldg_supply_crate      = ui_inGame2_PDA_icon_Actor_Box
+zftl_ico_bldg_minefield         = ui_inGame2_PDA_icon_Player_Mine
+
+; --- Market Trades (recommended 64x64) ---
+zftl_ico_trade_sell_artifacts   = ui_btn_sort_arty_e
+zftl_ico_trade_buy_supplies     = ui_btn_sort_ammo_e
+zftl_ico_trade_buy_food         = ui_btn_sort_consumable_e
+zftl_ico_trade_sell_supplies    = ui_companion_trade
+zftl_ico_trade_buy_squad_upgrade = ui_btn_sort_outfit_e
+
+; --- Techs & Upgrades (recommended 64x64) ---
+zftl_ico_tech_tier_2            = ui_inGame2_Opitniy_stalker
+zftl_ico_tech_tier_3            = ui_inGame2_Master_boevih_sistem
+zftl_ico_tech_tier_4            = ui_inGame2_Master_visokih_tehnologiy
+zftl_ico_tech_detectors_adv     = ui_inGame2_Detector_icon_artefact
+zftl_ico_tech_fortifications    = ui_inGame2_Iron_curtain
+zftl_ico_tech_squad_training    = ui_inGame2_Lider
+
+; --- Minimap Controls (recommended 32x32) ---
+zftl_ico_pda                    = ui_hud_icon_PDA
+zftl_ico_mm_all                 = ui_btn_sort_all_e
+zftl_ico_mm_econ                = ui_inGame2_PDA_icon_Actor_Box
+zftl_ico_mm_combat              = ui_companion_combat
+
+; --- Unit Template Fallback Portraits (recommended 64x64) ---
+zftl_ico_unit_worker_general    = ui_inGame2_neutral_0
+zftl_ico_unit_engineer          = ui_inGame2_loner_tech
+zftl_ico_unit_food_hunter       = ui_inGame2_hunter
+zftl_ico_unit_artifact_hunter   = ui_inGame2_ecolog_guard
+zftl_ico_unit_bounty_hunter     = ui_inGame2_mercsnip
+zftl_ico_unit_trader            = ui_inGame2_sid
+zftl_ico_unit_squad_leader      = ui_inGame2_wolf
+
+zftl_ico_unit_stalker_novice    = ui_inGame2_neutral_1
+zftl_ico_unit_stalker_advanced  = ui_inGame2_neutral_2
+zftl_ico_unit_stalker_veteran   = ui_inGame2_neutral_3
+zftl_ico_unit_stalker_alpha     = ui_inGame2_neutral_4
+
+zftl_ico_unit_bandit_novice     = ui_inGame2_bandit_1
+zftl_ico_unit_bandit_advanced   = ui_inGame2_bandit_2
+zftl_ico_unit_bandit_veteran    = ui_inGame2_bandit_3
+zftl_ico_unit_bandit_alpha      = ui_inGame2_bandit_4
+
+zftl_ico_unit_army_novice       = ui_inGame2_Soldier_1
+zftl_ico_unit_army_advanced     = ui_inGame2_Soldier_2
+zftl_ico_unit_army_veteran      = ui_inGame2_Soldier_3
+zftl_ico_unit_army_sniper       = ui_inGame2_Soldier_4
+
+zftl_ico_unit_dolg_novice       = ui_inGame2_Dolg_1
+zftl_ico_unit_dolg_advanced     = ui_inGame2_Dolg_2
+zftl_ico_unit_dolg_veteran      = ui_inGame2_Dolg_3
+zftl_ico_unit_dolg_alpha        = ui_inGame2_Dolg_4
+
+zftl_ico_unit_freedom_novice    = ui_inGame2_Freedom_1
+zftl_ico_unit_freedom_advanced  = ui_inGame2_Freedom_2
+zftl_ico_unit_freedom_veteran   = ui_inGame2_Freedom_3
+zftl_ico_unit_freedom_alpha     = ui_inGame2_Freedom_4
+
+zftl_ico_unit_killer_novice     = ui_inGame2_merc_2
+zftl_ico_unit_killer_advanced   = ui_inGame2_merc_4
+zftl_ico_unit_killer_veteran    = ui_inGame2_merc_4a
+zftl_ico_unit_killer_alpha      = ui_inGame2_mercsnip
+
+zftl_ico_unit_ecolog_novice     = ui_inGame2_ecolog_orange
+zftl_ico_unit_ecolog_advanced   = ui_inGame2_ecolog_guard
+zftl_ico_unit_ecolog_veteran    = ui_inGame2_ecolog_military
+
+zftl_ico_unit_csky_novice       = ui_inGame2_csky_1
+zftl_ico_unit_csky_advanced     = ui_inGame2_csky_2
+zftl_ico_unit_csky_veteran      = ui_inGame2_csky_3
+zftl_ico_unit_csky_alpha        = ui_inGame2_csky_4
+
+; =============================================================================
+; Legacy / Category Aliases (kept compatible with get_texture(category, key))
+; =============================================================================
 [zftl_ui_backgrounds]
 top_bar             = ui_icons_PDA_tooltips
 command_card        = ui_icons_PDA_tooltips
@@ -25,43 +154,43 @@ scoreboard          = ui_icons_PDA_tooltips
 [zftl_ui_buttons]
 default             = ui_button_ordinary
 move                = ui_button_ordinary
-attack_move         = ui_button_ordinary
-hold                = ui_button_ordinary
-stop                = ui_button_ordinary
-build               = ui_button_ordinary
-gather              = ui_button_ordinary
-stance_aggressive   = ui_button_ordinary
-stance_defensive    = ui_button_ordinary
-stance_stand        = ui_button_ordinary
-stance_passive      = ui_button_ordinary
+attack_move         = ui_companion_combat
+hold                = ui_inGame2_Iron_curtain
+stop                = ui_pda2_close_e
+build               = ui_inGame2_Craft
+gather              = ui_companion_loot
+stance_aggressive   = ui_inGame2_Smash
+stance_defensive    = ui_hud_icon_armour
+stance_stand        = ui_companion_stealth
+stance_passive      = ui_inGame2_Storonnik_ravnovesiya
 
 [zftl_ui_resources]
-rubles              = ui_inGame2_white_rect
-supplies            = ui_inGame2_white_rect
-food                = ui_inGame2_white_rect
-artifacts           = ui_inGame2_white_rect
+rubles              = ui_hud_frame_money
+supplies            = ui_btn_sort_ammo_e
+food                = ui_hud_icon_eat
+artifacts           = ui_hud_icon_artefact
 
 [zftl_ui_units]
-combat              = ui_inGame2_white_rect
-worker              = ui_inGame2_white_rect
-engineer            = ui_inGame2_white_rect
-food_hunter         = ui_inGame2_white_rect
-artifact_hunter     = ui_inGame2_white_rect
-bounty_hunter       = ui_inGame2_white_rect
-trader              = ui_inGame2_white_rect
-leader              = ui_inGame2_white_rect
+combat              = ui_inGame2_neutral_1
+worker              = ui_inGame2_neutral_0
+engineer            = ui_inGame2_loner_tech
+food_hunter         = ui_inGame2_hunter
+artifact_hunter     = ui_inGame2_ecolog_guard
+bounty_hunter       = ui_inGame2_mercsnip
+trader              = ui_inGame2_sid
+leader              = ui_inGame2_wolf
 
 [zftl_ui_buildings]
-hq                  = ui_inGame2_white_rect
-barracks            = ui_inGame2_white_rect
-workshop            = ui_inGame2_white_rect
-trader_post         = ui_inGame2_white_rect
-watchtower          = ui_inGame2_white_rect
-sandbag_wall        = ui_inGame2_white_rect
-turret_post         = ui_inGame2_white_rect
-minefield           = ui_inGame2_white_rect
-supply_crate        = ui_inGame2_white_rect
-barbed_wire         = ui_inGame2_white_rect
+hq                  = ui_inGame2_DownToEarth
+barracks            = ui_inGame2_Master_boevih_sistem
+workshop            = ui_inGame2_Craft
+trader_post         = ui_inGame2_Sostoyatelniy_Klient
+watchtower          = ui_inGame2_Pervootkrivatel
+sandbag_wall        = ui_inGame2_Iron_curtain
+turret_post         = ui_btn_sort_weapon_e
+minefield           = ui_inGame2_PDA_icon_Player_Mine
+supply_crate        = ui_inGame2_PDA_icon_Actor_Box
+barbed_wire         = ui_inGame2_Disassembly
 
 [zftl_ui_minimap]
 unit_friend         = ui_inGame2_white_rect
@@ -70,4 +199,3 @@ unit_hostile        = ui_inGame2_white_rect
 zone_marker         = ui_inGame2_white_rect
 node_marker         = ui_inGame2_white_rect
 bldg_marker         = ui_inGame2_white_rect
-

@@ -108,6 +108,10 @@ function is_lmb_or_recent()
     return (time_global() - lmb_last_event_tg) < 160
 end
 
+function is_shift_down()
+    return (keys[DIK_keys.DIK_LSHIFT] == true) or (keys[DIK_keys.DIK_RSHIFT] == true)
+end
+
 -- ---------------------------------------------------------------------------
 -- Events From CUIScriptWnd (`zftl_ui.script`)
 -- ---------------------------------------------------------------------------
@@ -184,12 +188,19 @@ function on_key_event(dik, is_pressed, is_over_hud)
                     return
                 end
 
-                -- If a command mode (e.g. Attack-Move) is armed, execute on LMB press
+                -- If a command mode (e.g. Attack-Move, Patrol, Set Rally) is armed, execute on LMB press
                 if armed_command then
                     local cmd = armed_command
                     set_armed_command(nil)
                     local hit = zftl_raycast and zftl_raycast.screen_to_world(cx, cy) or nil
-                    if hit and hit.hit and zftl_orders and zftl_orders.issue_context_order then
+                    if cmd == "set_rally" then
+                        local sel_b = zftl_selection and zftl_selection.get_selected_building and zftl_selection.get_selected_building() or nil
+                        if sel_b and hit and hit.hit and zftl_building and zftl_building.set_rally_point then
+                            local rpos = hit.snapped_pos or hit.pos
+                            zftl_building.set_rally_point(sel_b.uid, rpos, hit.lvid)
+                            trigger_ping(rpos, "move")
+                        end
+                    elseif hit and hit.hit and zftl_orders and zftl_orders.issue_context_order then
                         zftl_orders.issue_context_order(hit, cmd, get_modifiers(), cx, cy)
                     end
                     return
@@ -382,6 +393,13 @@ function on_key_event(dik, is_pressed, is_over_hud)
             if zftl_orders and zftl_orders.issue_stop_selected then
                 zftl_orders.issue_stop_selected()
             end
+        elseif dik == DIK_keys.DIK_C then
+            set_armed_command(nil)
+            if zftl_orders and zftl_orders.issue_retreat_selected then
+                zftl_orders.issue_retreat_selected()
+            end
+        elseif dik == DIK_keys.DIK_G then
+            set_armed_command(armed_command == "patrol" and nil or "patrol")
         elseif dik == DIK_keys.DIK_Z then
             -- Z arms Attack-Move (keeps A free for WASD panning!)
             set_armed_command(armed_command == "attack_move" and nil or "attack_move")
@@ -389,10 +407,24 @@ function on_key_event(dik, is_pressed, is_over_hud)
             if zftl_ui and zftl_ui.toggle_worker_build then
                 zftl_ui.toggle_worker_build()
             end
+        elseif dik == DIK_keys.DIK_V then
+            if zftl_ui and zftl_ui.toggle_worker_defense then
+                zftl_ui.toggle_worker_defense()
+            end
+        elseif dik == DIK_keys.DIK_BACK then
+            if zftl_ui and zftl_ui.pop_worker_subpage then
+                zftl_ui.pop_worker_subpage()
+            end
         elseif dik == DIK_keys.DIK_R then
-            -- Rotate active 3D building placement ghost in 45-degree increments
-            if zftl_building and zftl_building.rotate_placement_ghost then
+            local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+            if pstate and pstate.active and zftl_building.rotate_placement_ghost then
+                -- Rotate active 3D building placement ghost in 45-degree increments
                 zftl_building.rotate_placement_ghost(45)
+            else
+                local sel_b = zftl_selection and zftl_selection.get_selected_building and zftl_selection.get_selected_building() or nil
+                if sel_b then
+                    set_armed_command(armed_command == "set_rally" and nil or "set_rally")
+                end
             end
         elseif dik == DIK_keys.DIK_N then
             if zftl_fow_3d and zftl_fow_3d.toggle_nvg then

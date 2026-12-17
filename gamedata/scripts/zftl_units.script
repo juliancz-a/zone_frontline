@@ -32,6 +32,13 @@ local VALID_STANCES       = {
     passive      = true,
 }
 
+local VALID_FORMATIONS    = {
+    line   = true,
+    box    = true,
+    spread = true,
+    flank  = true,
+}
+
 -- Veterancy XP thresholds -> rank_tier (1..4)
 local VET_TIER_THRESHOLDS = {
     { tier = 4, xp = 250 },
@@ -181,6 +188,7 @@ local function register_handle(params)
         faction_id   = tostring(params.faction_id or "stalker"),
         role         = tostring(params.role or "combat"),
         stance       = VALID_STANCES[params.stance] and params.stance or "aggressive",
+        formation    = VALID_FORMATIONS[params.formation] and params.formation or "box",
         rank_tier    = tonumber(params.rank_tier) or 1,
         vet_xp       = tonumber(params.vet_xp) or 0,
         zftl_managed = true,
@@ -503,6 +511,70 @@ function get_unit_stance(npc_id)
         handle = get_handle(npc_id)
     end
     return handle and handle.stance or "aggressive"
+end
+
+function set_unit_formation(npc_id, formation)
+    if not VALID_FORMATIONS[formation] then
+        return false
+    end
+    local handle = get_handle_by_npc(npc_id)
+    if not handle and type(npc_id) == "string" then
+        handle = get_handle(npc_id)
+    end
+    if not handle then
+        return false
+    end
+    handle.formation = formation
+    return true
+end
+
+function get_unit_formation(npc_id)
+    local handle = get_handle_by_npc(npc_id)
+    if not handle and type(npc_id) == "string" then
+        handle = get_handle(npc_id)
+    end
+    return (handle and VALID_FORMATIONS[handle.formation]) and handle.formation or "box"
+end
+
+local function resolve_item_short_name(sec)
+    if not (sec and sec ~= "" and ini_sys and ini_sys:section_exist(sec)) then
+        return sec or ""
+    end
+    local inv_name = ini_sys:r_string_ex(sec, "inv_name_short") or ini_sys:r_string_ex(sec, "inv_name") or sec
+    if game and game.translate_string then
+        local tr = game.translate_string(inv_name)
+        if tr and tr ~= "" and tr ~= inv_name then
+            return tr
+        end
+    end
+    return inv_name
+end
+
+function get_unit_gear_summary(npc_id)
+    local obj = npc_id and level and level.object_by_id and level.object_by_id(npc_id) or nil
+    if not obj then return "None", "Standard Gear" end
+    local wpn_name = "Sidearm"
+    local outfit_name = "Standard Suit"
+    pcall(function()
+        local wpn = (obj.active_item and obj:active_item()) or (obj.best_weapon and obj:best_weapon()) or nil
+        if wpn and IsWeapon and IsWeapon(wpn) then
+            wpn_name = resolve_item_short_name(wpn:section())
+        elseif obj.best_weapon then
+            local bw = obj:best_weapon()
+            if bw then wpn_name = resolve_item_short_name(bw:section()) end
+        end
+        local outfit = obj.get_current_outfit and obj:get_current_outfit() or nil
+        if outfit then
+            outfit_name = resolve_item_short_name(outfit:section())
+        elseif obj.iterate_inventory then
+            obj:iterate_inventory(function(_, item)
+                if item and IsOutfit and IsOutfit(item) then
+                    outfit_name = resolve_item_short_name(item:section())
+                end
+            end, obj)
+        end
+    end)
+    return wpn_name, outfit_name
 end
 
 -- ---------------------------------------------------------------------------
@@ -1075,6 +1147,16 @@ function enqueue_production(faction_id, template_id, building_uid)
         return false, "missing_building"
     end
 
+    local req_tech = tpl.required_tech
+    if req_tech and req_tech ~= "" and req_tech ~= "none" then
+        if zftl_tech and zftl_tech.is_researched and not zftl_tech.is_researched(faction_id, req_tech) then
+            if is_player and zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
+            zftl_events.debug_log("units", "enqueue_production blocked for '%s': missing required tech '%s'.",
+                tostring(template_id), tostring(req_tech))
+            return false, "missing_tech"
+        end
+    end
+
     if not check_pop_cap(faction_id, tpl) then
         if is_player and zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
         zftl_events.debug_log("units", "enqueue_production blocked for '%s': population cap reached for '%s'.",
@@ -1423,6 +1505,7 @@ function save_state(st)
             faction_id   = tostring(h.faction_id or "stalker"),
             role         = tostring(h.role or "combat"),
             stance       = tostring(h.stance or "aggressive"),
+            formation    = tostring(h.formation or "box"),
             rank_tier    = tonumber(h.rank_tier) or 1,
             vet_xp       = tonumber(h.vet_xp) or 0,
             zftl_managed = (h.zftl_managed ~= false),
@@ -1512,6 +1595,7 @@ function load_state(st)
                     faction_id   = tostring(h.faction_id or "stalker"),
                     role         = tostring(h.role or "combat"),
                     stance       = VALID_STANCES[h.stance] and h.stance or "aggressive",
+                    formation    = VALID_FORMATIONS[h.formation] and h.formation or "box",
                     rank_tier    = tonumber(h.rank_tier) or 1,
                     vet_xp       = tonumber(h.vet_xp) or 0,
                     zftl_managed = (h.zftl_managed ~= false),

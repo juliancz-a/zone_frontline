@@ -130,6 +130,107 @@ local function compute_line_formation_vertices(center_lvid, center_pos, count, f
     return result
 end
 
+local function compute_flank_formation_vertices(center_lvid, center_pos, count, facing_dir)
+    if count <= 1 or not (center_pos and zftl_raycast and zftl_raycast.find_nearest_lvid) then
+        return compute_formation_vertices(center_lvid, center_pos, count)
+    end
+    local fx, fz = (facing_dir and facing_dir.x) or 0, (facing_dir and facing_dir.z) or 1
+    local flen = math_sqrt(fx * fx + fz * fz)
+    if flen < 0.05 then fx, fz = 0, 1 else fx, fz = fx / flen, fz / flen end
+    local rx, rz = -fz, fx
+    local result = {}
+    local left_idx, right_idx = 0, 0
+    for i = 1, count do
+        local side = (i % 2 == 1) and -1 or 1
+        local row
+        if side < 0 then
+            row = left_idx
+            left_idx = left_idx + 1
+        else
+            row = right_idx
+            right_idx = right_idx + 1
+        end
+        local lat = side * (4.0 + (row % 2) * 1.5)
+        local depth = -math.floor(row / 2) * 2.2
+        local px = center_pos.x + rx * lat + fx * depth
+        local pz = center_pos.z + rz * lat + fz * depth
+        local probe = vector():set(px, center_pos.y, pz)
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(probe, 6.0)
+        if lvid and zftl_raycast.is_valid_lvid(lvid) and vpos and is_formation_slot_accessible(center_pos, vpos) then
+            result[i] = { lvid = lvid, pos = vpos }
+        else
+            result[i] = { lvid = center_lvid, pos = center_pos }
+        end
+    end
+    return result
+end
+
+local function compute_spread_formation_vertices(center_lvid, center_pos, count)
+    if count <= 1 or not (level.get_nearby_vertices and center_pos) then
+        return compute_formation_vertices(center_lvid, center_pos, count, false)
+    end
+    local radius = math_max(4.5, math.min(8.0, 3.0 + count * 0.55))
+    local raw_verts = level.get_nearby_vertices(center_pos, radius)
+    local candidates = {}
+    if type(raw_verts) == "table" then
+        for lvid, _ in pairs(raw_verts) do
+            if zftl_raycast.is_valid_lvid(lvid) then
+                local vpos = level.vertex_position(lvid)
+                if vpos and is_formation_slot_accessible(center_pos, vpos) then
+                    candidates[#candidates + 1] = {
+                        lvid = lvid,
+                        pos  = vpos,
+                        d2   = vpos:distance_to_sqr(center_pos),
+                    }
+                end
+            end
+        end
+    end
+    table.sort(candidates, function(a, b) return a.d2 > b.d2 end)
+    local result = { { lvid = center_lvid, pos = center_pos } }
+    local min_sep_sqr = 2.8 * 2.8
+    for i = 1, #candidates do
+        if #result >= count then break end
+        local c = candidates[i]
+        local ok = true
+        for j = 1, #result do
+            if c.pos:distance_to_sqr(result[j].pos) < min_sep_sqr then
+                ok = false
+                break
+            end
+        end
+        if ok then
+            result[#result + 1] = { lvid = c.lvid, pos = c.pos }
+        end
+    end
+    if #result < count then
+        local fallback = compute_formation_vertices(center_lvid, center_pos, count, false)
+        for i = #result + 1, count do
+            result[i] = fallback[i]
+        end
+    end
+    return result
+end
+
+local function compute_unit_facing_dir(unit_ids, anchor_pos)
+    local sx, sz, sc = 0, 0, 0
+    for i = 1, #unit_ids do
+        local obj = level.object_by_id and level.object_by_id(unit_ids[i]) or nil
+        if obj and obj.alive and obj:alive() then
+            local p = obj:position()
+            if p then sx = sx + p.x; sz = sz + p.z; sc = sc + 1 end
+        end
+    end
+    if sc > 0 and anchor_pos then
+        local fx, fz = anchor_pos.x - (sx / sc), anchor_pos.z - (sz / sc)
+        local fl = math_sqrt(fx * fx + fz * fz)
+        if fl > 0.5 then
+            return { x = fx / fl, y = 0, z = fz / fl }
+        end
+    end
+    return { x = 0, y = 0, z = 1 }
+end
+
 -- ---------------------------------------------------------------------------
 -- Core Order Dispatch
 -- ---------------------------------------------------------------------------
@@ -183,10 +284,22 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
 
     local anchor_pos = ctx.dest_pos or level.vertex_position(ctx.dest_lvid)
     local tight_move = (ctx.mode == "move" or ctx.mode == "retreat")
+    local active_form = (zftl_units and zftl_units.get_unit_formation and ctx.unit_ids[1])
+        and zftl_units.get_unit_formation(ctx.unit_ids[1]) or "box"
     local shared_corridor = (#ctx.unit_ids > 1) and (ctx.mode == "move" or ctx.mode == "attack_move" or ctx.mode == "retreat")
-    local slots = facing_dir
-        and compute_line_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, facing_dir)
-        or compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, tight_move)
+        and (active_form == "box")
+    local slots
+    if facing_dir then
+        slots = compute_line_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, facing_dir)
+    elseif active_form == "line" then
+        slots = compute_line_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, compute_unit_facing_dir(ctx.unit_ids, anchor_pos))
+    elseif active_form == "spread" then
+        slots = compute_spread_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids)
+    elseif active_form == "flank" then
+        slots = compute_flank_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, compute_unit_facing_dir(ctx.unit_ids, anchor_pos))
+    else
+        slots = compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, tight_move)
+    end
 
     -- Compute squad centroid + optional macro corridor waypoints for long (> 85m) Move/Attack-Move orders
     local macro_wps = nil
@@ -270,6 +383,20 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
             init_pos  = vector():set(anchor_pos.x, anchor_pos.y, anchor_pos.z)
         end
 
+        local patrol_a, patrol_b, patrol_leg = nil, nil, nil
+        if ctx.mode == "patrol" then
+            local obj = level.object_by_id and level.object_by_id(id) or nil
+            if obj and obj.alive and obj:alive() then
+                local op = obj:position()
+                local ol = obj:level_vertex_id()
+                if op and zftl_raycast.is_valid_lvid(ol) then
+                    patrol_a = { lvid = ol, pos = { x = op.x, y = op.y, z = op.z } }
+                    patrol_b = { lvid = slot.lvid, pos = { x = slot.pos.x, y = slot.pos.y, z = slot.pos.z } }
+                    patrol_leg = "B"
+                end
+            end
+        end
+
         zftl_ai_scheme.set_npc_order(id, {
             mode            = ctx.mode,
             target_lvid     = init_lvid,
@@ -281,6 +408,9 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
             slot_switched   = slot_switched,
             waypoints       = order_wps,
             wp_index        = wp_idx,
+            patrol_a        = patrol_a,
+            patrol_b        = patrol_b,
+            patrol_leg      = patrol_leg,
             target_id       = ctx.target_id,
             facing_pos      = fpos,
             issued_tg       = tg,
@@ -483,4 +613,89 @@ function issue_stop_selected()
     local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
     if #selected == 0 then return false end
     return issue_order(selected, "stop", nil, nil, nil)
+end
+
+function issue_retreat_selected()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 then return false end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local rpos, rlvid = nil, nil
+    if zftl_building and zftl_building.get_hq then
+        local hq = zftl_building.get_hq(p_fac)
+        if hq and (hq.hp or 0) > 0 then
+            rpos = hq.rally_pos or hq.pos
+            rlvid = hq.rally_lvid or hq.lvid
+        end
+    end
+    if not rpos and zftl_workers and zftl_workers.get_nearest_dropoff_pos then
+        local obj = level.object_by_id and level.object_by_id(selected[1]) or nil
+        if obj then rpos = zftl_workers.get_nearest_dropoff_pos(p_fac, obj:position()) end
+    end
+    if not rpos and zftl_camera and zftl_camera.get_focus_pos then
+        rpos = zftl_camera.get_focus_pos()
+    end
+    if not rpos then return false end
+    local dest_vec = vector():set(rpos.x, rpos.y or 0, rpos.z)
+    if (not zftl_raycast.is_valid_lvid(rlvid)) and zftl_raycast and zftl_raycast.find_nearest_lvid then
+        rlvid, dest_vec = zftl_raycast.find_nearest_lvid(dest_vec, 16.0)
+    end
+    if not zftl_raycast.is_valid_lvid(rlvid) then return false end
+    if zftl_input and zftl_input.trigger_ping then
+        zftl_input.trigger_ping(dest_vec, "move")
+    end
+    return issue_order(selected, "retreat", rlvid, dest_vec, nil)
+end
+
+local STANCE_CYCLE = { "aggressive", "defensive", "stand_ground", "passive" }
+
+function set_stance_selected(stance)
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 or not (zftl_units and zftl_units.set_unit_stance) then return false end
+    local any = false
+    for i = 1, #selected do
+        if zftl_units.set_unit_stance(selected[i], stance) then
+            any = true
+        end
+    end
+    if any and zftl_ui and zftl_ui.refresh_selection_ui then
+        zftl_ui.refresh_selection_ui()
+    end
+    return any
+end
+
+function cycle_stance_selected()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 or not (zftl_units and zftl_units.get_unit_stance) then return false end
+    local cur = zftl_units.get_unit_stance(selected[1])
+    local nxt = STANCE_CYCLE[1]
+    for i = 1, #STANCE_CYCLE do
+        if STANCE_CYCLE[i] == cur then
+            nxt = STANCE_CYCLE[(i % #STANCE_CYCLE) + 1]
+            break
+        end
+    end
+    return set_stance_selected(nxt)
+end
+
+function set_formation_selected(formation)
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected == 0 or not (zftl_units and zftl_units.set_unit_formation) then return false end
+    local any = false
+    for i = 1, #selected do
+        if zftl_units.set_unit_formation(selected[i], formation) then
+            any = true
+        end
+    end
+    if any and zftl_ui and zftl_ui.refresh_selection_ui then
+        zftl_ui.refresh_selection_ui()
+    end
+    return any
+end
+
+function get_selected_formation()
+    local selected = zftl_selection and zftl_selection.get_selected_ids() or {}
+    if #selected > 0 and zftl_units and zftl_units.get_unit_formation then
+        return zftl_units.get_unit_formation(selected[1])
+    end
+    return "box"
 end

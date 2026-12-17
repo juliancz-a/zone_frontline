@@ -1,20 +1,60 @@
 <w>
 	<!--
 		Zone Frontline — Custom Manual Sprite Atlas Descriptor
-		Place your manually authored sprite sheet at:
-			gamedata/textures/ui/ui_zftl_atlas.dds  (A8R8G8B8 or BC3/DXT5, power-of-2 e.g. 1024x1024)
-		Then uncomment / add <texture> entries below and reference their IDs in:
+		Place your custom icon atlas at:
+			gamedata/textures/ui/ui_zftl_icons.dds  (A8R8G8B8 or BC3/DXT5, power-of-2 e.g. 1024x1024)
+		Then uncomment / add <texture> entries below and point the matching semantic IDs in:
 			gamedata/configs/zftl/zftl_ui_assets.ltx
+
+		Semantic Icon IDs & Recommended Pixel Dimensions:
+		  [Top Bar & Minimap Controls — 32x32]
+		    zftl_ico_rubles, zftl_ico_supplies, zftl_ico_food, zftl_ico_artifacts,
+		    zftl_ico_pop, zftl_ico_idle_worker, zftl_ico_diplomacy, zftl_ico_menu,
+		    zftl_ico_pda, zftl_ico_mm_all, zftl_ico_mm_econ, zftl_ico_mm_combat
+
+		  [Faction Patches — 32x32 or 64x64]
+		    zftl_patch_stalker, zftl_patch_bandit, zftl_patch_army, zftl_patch_dolg,
+		    zftl_patch_freedom, zftl_patch_killer, zftl_patch_ecolog, zftl_patch_csky
+
+		  [Unit Actions, Stances & Formations — 64x64]
+		    zftl_ico_attack_move, zftl_ico_patrol, zftl_ico_hold, zftl_ico_heal,
+		    zftl_ico_stop, zftl_ico_retreat,
+		    zftl_ico_stance_agg, zftl_ico_stance_def, zftl_ico_stance_stand, zftl_ico_stance_pass,
+		    zftl_ico_form_line, zftl_ico_form_box, zftl_ico_form_spread, zftl_ico_form_flank
+
+		  [Worker & Building Actions — 64x64]
+		    zftl_ico_build_socket, zftl_ico_build_defense, zftl_ico_deposit,
+		    zftl_ico_repair, zftl_ico_rally, zftl_ico_salvage, zftl_ico_back
+
+		  [Buildings — 64x64]
+		    zftl_ico_bldg_hq, zftl_ico_bldg_barracks, zftl_ico_bldg_trader_post,
+		    zftl_ico_bldg_workshop, zftl_ico_bldg_watchtower, zftl_ico_bldg_sandbag_wall,
+		    zftl_ico_bldg_barbed_wire, zftl_ico_bldg_turret_post, zftl_ico_bldg_supply_crate,
+		    zftl_ico_bldg_minefield
+
+		  [Market Trades — 64x64]
+		    zftl_ico_trade_sell_artifacts, zftl_ico_trade_buy_supplies, zftl_ico_trade_buy_food,
+		    zftl_ico_trade_sell_supplies, zftl_ico_trade_buy_squad_upgrade
+
+		  [Techs & Upgrades — 64x64]
+		    zftl_ico_tech_tier_2, zftl_ico_tech_tier_3, zftl_ico_tech_tier_4,
+		    zftl_ico_tech_detectors_adv, zftl_ico_tech_fortifications, zftl_ico_tech_squad_training
+
+		  [Unit Portraits & Templates — 64x64]
+		    zftl_ico_unit_worker_general, zftl_ico_unit_bounty_hunter, zftl_ico_unit_trader,
+		    zftl_ico_unit_squad_leader, zftl_ico_unit_<faction>_<tier>
 	-->
-	<file name="ui\ui_zftl_atlas">
-		<!-- Example 64x64 Command Card & Minimap Icon Slots:
-		<texture id="zftl_ico_move"          x="0"   y="0"  width="64" height="64"/>
-		<texture id="zftl_ico_attack"        x="64"  y="0"  width="64" height="64"/>
-		<texture id="zftl_ico_hold"          x="128" y="0"  width="64" height="64"/>
-		<texture id="zftl_ico_build"         x="192" y="0"  width="64" height="64"/>
-		<texture id="zftl_ico_worker"        x="256" y="0"  width="64" height="64"/>
-		<texture id="zftl_ico_hq"            x="320" y="0"  width="64" height="64"/>
+	<file name="ui\ui_zftl_icons">
+		<!-- Example 64x64 & 32x32 custom atlas slots:
+		<texture id="zftl_ico_attack_move"   x="0"   y="0"   width="64" height="64"/>
+		<texture id="zftl_ico_patrol"        x="64"  y="0"   width="64" height="64"/>
+		<texture id="zftl_ico_hold"          x="128" y="0"   width="64" height="64"/>
+		<texture id="zftl_ico_heal"          x="192" y="0"   width="64" height="64"/>
+		<texture id="zftl_ico_stop"          x="256" y="0"   width="64" height="64"/>
+		<texture id="zftl_ico_rubles"        x="0"   y="64"  width="32" height="32"/>
+		<texture id="zftl_ico_supplies"      x="32"  y="64"  width="32" height="32"/>
+		<texture id="zftl_ico_food"          x="64"  y="64"  width="32" height="32"/>
+		<texture id="zftl_ico_artifacts"     x="96"  y="64"  width="32" height="32"/>
 		-->
 	</file>
 </w>
-

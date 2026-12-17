@@ -1971,6 +1971,14 @@ function has_cargo(npc_id)
     return c ~= nil and (c.amount or 0) > 0
 end
 
+function get_carried_cargo(npc_id)
+    local c = npc_id and carried_cargo[npc_id] or nil
+    if c and (c.amount or 0) > 0 then
+        return c.resource, c.amount
+    end
+    return nil, 0
+end
+
 function assign_dropoff(npc_id, building_uid)
     local npc, handle, role, faction_id = get_worker_info(npc_id)
     if not (npc and is_worker_role(role)) then return false end

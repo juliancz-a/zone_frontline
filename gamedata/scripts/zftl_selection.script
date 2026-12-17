@@ -147,6 +147,14 @@ function select_single_by_id(npc_id, center_camera)
     end
 end
 
+function deselect_by_id(npc_id)
+    if not npc_id or not selected_map[npc_id] then return false end
+    local prev = collect_ids(selected_map)
+    selected_map[npc_id] = nil
+    notify_changed(prev)
+    return true
+end
+
 -- ---------------------------------------------------------------------------
 -- Screen-Space Nearest Unit Picker (Works even through roofs/trees!)
 -- ---------------------------------------------------------------------------

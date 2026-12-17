@@ -201,25 +201,56 @@ local function build_list_entries()
         end
 
     elseif active_tab == 4 then
-        -- Diplomacy & Faction Intel
-        local facs = { "stalker", "bandit", "army", "dolg", "freedom", "killer", "ecolog", "csky" }
+        -- Diplomacy & Faction Intel (interactive in-PDA actions)
+        local facs = (zftl_factions and zftl_factions.get_active_factions and zftl_factions.get_active_factions())
+            or { "stalker", "bandit", "army", "dolg", "freedom", "killer", "ecolog", "csky" }
         local zones = (zftl_territory and zftl_territory.get_zones and zftl_territory.get_zones()) or {}
+        rows[#rows + 1] = {
+            text = "DIPLOMACY ACTIONS: Click a row below to propose Truce (800 R), Alliance (1800 R), War, or Shared Vision",
+        }
         for i = 1, #facs do
-            local f = facs[i]
-            if f ~= p_fac then
-                local rel = "NEUTRAL"
-                if game_relations and game_relations.is_factions_enemies and game_relations.is_factions_enemies(p_fac, f) then
-                    rel = "HOSTILE"
-                elseif game_relations and game_relations.is_factions_friends and game_relations.is_factions_friends(p_fac, f) then
-                    rel = "ALLIED"
-                end
+            local fid = facs[i]
+            if fid ~= p_fac then
+                local rel = (zftl_factions and zftl_factions.get_relation) and zftl_factions.get_relation(p_fac, fid) or "neutral"
+                local vis = (zftl_factions and zftl_factions.has_shared_vision) and zftl_factions.has_shared_vision(p_fac, fid) or false
                 local zcnt = 0
                 for _, z in pairs(zones) do
-                    if (z.owner or z.owner_faction) == f then zcnt = zcnt + 1 end
+                    if (z.owner or z.owner_faction) == fid then zcnt = zcnt + 1 end
+                end
+                local fname = string.upper(tostring(fid))
+                if zftl_registry and zftl_registry.get_faction then
+                    local fcfg = zftl_registry.get_faction(fid)
+                    if fcfg and fcfg.name then fname = fcfg.name end
                 end
                 rows[#rows + 1] = {
-                    text = string_format("[FACTION] %-10s | Relation: %-8s | Controlled Zones: %d", f, rel, zcnt),
+                    text = string_format("[%s] Relation: %s | Zones: %d | Vision: %s",
+                        fname, string.upper(tostring(rel)), zcnt, vis and "ON" or "OFF"),
                 }
+                if zftl_factions and zftl_factions.propose_diplomacy then
+                    if rel == "hostile" then
+                        rows[#rows + 1] = {
+                            text = string_format("   -> Propose Truce with %s (800 R)", fname),
+                            fn   = function() zftl_factions.propose_diplomacy(p_fac, fid, "neutral") end,
+                        }
+                    elseif rel == "neutral" then
+                        rows[#rows + 1] = {
+                            text = string_format("   -> Form Alliance with %s (1800 R)", fname),
+                            fn   = function() zftl_factions.propose_diplomacy(p_fac, fid, "allied") end,
+                        }
+                    end
+                    if rel ~= "hostile" then
+                        rows[#rows + 1] = {
+                            text = string_format("   -> Declare War on %s", fname),
+                            fn   = function() zftl_factions.propose_diplomacy(p_fac, fid, "hostile") end,
+                        }
+                    end
+                end
+                if zftl_factions and zftl_factions.set_shared_vision then
+                    rows[#rows + 1] = {
+                        text = string_format("   -> %s Shared Vision with %s", vis and "Disable" or "Enable", fname),
+                        fn   = function() zftl_factions.set_shared_vision(p_fac, fid, not vis) end,
+                    }
+                end
             end
         end
 
@@ -625,6 +656,10 @@ end
 
 function is_open()
     return is_shown == true
+end
+
+function get_active_tab()
+    return active_tab
 end
 
 function is_cursor_over()

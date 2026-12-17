@@ -1,19 +1,16 @@
 --[[
     Zone Frontline — Player RTS HUD & World Overlay (zftl_ui.script)
 
-    Built on X-Ray's native CUIScriptWnd + ui_zftl_hud[_16].xml (100% shader-safe):
-      - Native unlocked cursor in 1024x768 UI space (1:1 with `game.ui2world`
-        and `game.world2ui_many`) while keeping the 3D world running live.
-      - Click-safe offscreen-scrollbar CUIScrollView (`wheel_catcher`) for
-        smooth mouse-wheel zooming (1 normalized step per wheel notch).
-      - Real Cordon tactical minimap (`map\map_escape`) with 16x16 Fog of War
-        shroud, discovered resource pips, and 4-edge AoE2 camera viewport box.
-      - AoE2 Faction Scoreboard directly above the minimap.
-      - Custom DX11 depth-fail 3D rim outlines (`zftl_rim.script` + `models\zftl_rim_*`)
-        behind roofs/walls/trees (zero vanilla shader overwrites) + floating worker task labels.
-      - Building-driven contextual UI (HQ, Barracks, Market, Workshop, Defenses)
-        plus Worker Build UI with visible clickable map sockets.
-      - Visible color-coded Resource Node indicators (revealed via FoW scouting).
+    Unified AoE2-style S.T.A.L.K.E.R. RTS HUD built on native CUIScriptWnd:
+      - Compact Top-Left Resource Pill + clickable Idle Worker badge.
+      - Top-Right Camera shortcuts, Diplomacy (PDA Tab 4) & Game Menu icons.
+      - Background-free Faction Scoreboard with faction patch icons above minimap.
+      - Interactive Tactical Minimap with docked PDA + Econ/Combat layer filters.
+      - Unified Bottom Command Dock:
+          Left:         5x3 Icon Command Card (15 slots) + instant Hover Tooltip
+          Center/Right: Context-Aware Inspector (Unit Group 12x2 grid,
+                        Single Unit stats, or Building + Live Production/Research Queue)
+      - Zero floating modal popups for Market / Barracks / Workshop / Build.
 --]]
 
 local string_format      = string.format
@@ -32,14 +29,11 @@ GUI                      = nil
 local opened_tg          = 0
 local MAX_UNIT_MARKERS   = 48
 local MAX_MARKER_DEPTH   = 185.0
-local MAX_SEL_CARDS      = 10
+local MAX_GROUP_TILES    = 24
+local MAX_CMD_SLOTS      = 15
+local MAX_QUEUE_SLOTS    = 5
 local MAX_DMG_POPUPS     = 16
 local DMG_DURATION       = 0.85
-local MAX_RECRUIT_BTNS   = 8
-local MAX_MARKET_BTNS    = 5
-local MAX_BUILD_BTNS     = 10
-local MAX_TECH_BTNS      = 6
-local MAX_DIPLO_ROWS     = 6
 local MAX_SCORE_ROWS     = 4
 local MAX_ZONE_BANNERS   = 8
 local MAX_BLDG_MARKERS   = 16
@@ -52,8 +46,8 @@ local MAX_MM_NODES       = 18
 local MAX_MM_ZONES       = 12
 local MAX_MM_BLDGS       = 16
 local MAX_MM_UNITS       = 48
-local MM_RECT            = { x = 864, y = 500, w = 140, h = 144 }
-local MM_INNER_X         = 8
+local MM_RECT            = { x = 894, y = 536, w = 108, h = 214 }
+local MM_INNER_X         = 10
 local MM_INNER_Y         = 18
 
 -- Pre-computed ARGB colors
@@ -62,7 +56,6 @@ local CLR_FRIEND_IDLE    = GetARGB(210, 105, 205, 120)
 local CLR_WORKER_IDLE    = GetARGB(235, 240, 190, 65)
 local CLR_FRIEND_OCCL    = GetARGB(240, 80, 235, 255)
 local CLR_HOSTILE        = GetARGB(235, 240, 75, 70)
-local CLR_HOSTILE_OCCL   = GetARGB(235, 255, 95, 85)
 local CLR_TASK_TXT       = GetARGB(245, 250, 215, 110)
 local CLR_HP_MED         = GetARGB(235, 235, 190, 65)
 local CLR_HP_LOW         = GetARGB(240, 235, 75, 65)
@@ -80,6 +73,16 @@ local CLR_SOCK_OPEN      = GetARGB(215, 35, 155, 70)
 local CLR_SOCK_HOVER     = GetARGB(240, 225, 185, 45)
 local CLR_SOCK_CLOSED    = GetARGB(150, 55, 58, 56)
 
+local CLR_ICON_READY     = GetARGB(255, 255, 255, 255)
+local CLR_ICON_LOCKED    = GetARGB(145, 125, 125, 125)
+local CLR_HL_ACTIVE      = GetARGB(215, 245, 200, 70)
+local CLR_HL_ARMED       = GetARGB(225, 110, 235, 255)
+local CLR_IDLE_ON        = GetARGB(255, 255, 215, 90)
+local CLR_IDLE_OFF       = GetARGB(210, 160, 168, 160)
+local CLR_PROG_PROD      = GetARGB(240, 225, 185, 65)
+local CLR_PROG_TECH      = GetARGB(240, 95, 195, 245)
+local CLR_PROG_BUILD     = GetARGB(240, 115, 225, 130)
+
 -- Debug Mode (F8) overlay colors
 local CLR_DBG_MOVE       = GetARGB(235, 70, 225, 255)
 local CLR_DBG_ATTACK     = GetARGB(245, 255, 85, 75)
@@ -88,7 +91,6 @@ local CLR_DBG_STUCK      = GetARGB(255, 255, 70, 235)
 local CLR_DBG_SLOT_FREE  = GetARGB(215, 95, 245, 130)
 local CLR_DBG_SLOT_BUSY  = GetARGB(235, 255, 165, 65)
 
--- Resource node colors (Supplies = Amber, Food = Green, Carcass = Salmon-Red, Artifacts = Cyan)
 local NODE_COLORS        = {
     salvage        = GetARGB(245, 245, 185, 65),
     ration_cache   = GetARGB(245, 110, 230, 115),
@@ -104,21 +106,33 @@ local NODE_TAGS          = {
     anomaly_field  = "ART",
 }
 
-local ROLE_SHORT         = {
-    worker          = "WRK",
-    engineer        = "WRK",
-    food_hunter     = "WRK",
-    artifact_hunter = "WRK",
-    bounty_hunter   = "BNT",
-    trader          = "TRD",
-    leader          = "LDR",
+local FACTION_NICE       = {
+    stalker = "Loners",
+    bandit  = "Bandits",
+    army    = "Military",
+    dolg    = "Duty",
+    freedom = "Freedom",
+    killer  = "Mercenaries",
+    ecolog  = "Ecologists",
+    csky    = "Clear Sky",
 }
 
-local STANCE_SHORT       = {
-    aggressive   = "AGG",
-    defensive    = "DEF",
-    stand_ground = "STD",
-    passive      = "PAS",
+local ROLE_NICE          = {
+    combat          = "Combat Stalker",
+    worker          = "Worker",
+    engineer        = "Engineer",
+    food_hunter     = "Hunter",
+    artifact_hunter = "Artifact Hunter",
+    bounty_hunter   = "Bounty Hunter",
+    trader          = "Trader",
+    leader          = "Squad Leader",
+}
+
+local STANCE_NICE        = {
+    aggressive   = "Aggressive",
+    defensive    = "Defensive",
+    stand_ground = "Stand Ground",
+    passive      = "Passive",
 }
 
 local BLDG_NICE_NAME     = {
@@ -127,14 +141,43 @@ local BLDG_NICE_NAME     = {
     workshop     = "Workshop",
     trader_post  = "Market",
     watchtower   = "Watchtower",
-    sandbag_wall = "Barricade",
+    sandbag_wall = "Sandbag Wall",
     turret_post  = "Turret Post",
     minefield    = "Minefield",
-    supply_crate = "Supply Depot",
+    supply_crate = "Supply Crate",
     barbed_wire  = "Barbed Wire",
 }
 
--- Rank tier badge colors (Novice / Experienced / Veteran / Master)
+local BLDG_DESCS         = {
+    hq           = "Main headquarters. Trains Workers, advances Tech Tier 2, and accepts resource drop-offs.",
+    barracks     = "Military training post. Recruits Combat Squads, Bounty Hunters, and Squad Leaders.",
+    trader_post  = "Trade hub. Exchanges Rubles, Supplies, Food, and Artifacts (+sell bonus).",
+    workshop     = "Engineering facility. Researches Tier 3/4, Detectors, Fortifications, and Squad Training.",
+    watchtower   = "Elevated recon tower. Large Fog of War vision (145m) and light perimeter rifle fire.",
+    sandbag_wall = "Field barricade. Provides durable cover and blocks hostile paths.",
+    turret_post  = "Automated defensive emplacement with rapid suppressive fire.",
+    minefield    = "Hidden explosive perimeter trap that detonates on enemy contact.",
+    supply_crate = "Forward resource drop-off depot for nearby Workers.",
+    barbed_wire  = "Low-cost perimeter obstacle that slows hostile advances.",
+}
+
+local TECH_INFO          = {
+    tech_tier_2         = { title = "Tech Tier 2",          tag = "T2",  desc = "Unlocks Advanced Squads, Workshop upgrades, and promotes combat squads to Tier 2." },
+    tech_tier_3         = { title = "Tech Tier 3",          tag = "T3",  desc = "Unlocks Veteran Squads and Squad Leaders. Promotes combat squads to Tier 3." },
+    tech_tier_4         = { title = "Tech Tier 4",          tag = "T4",  desc = "Unlocks Alpha / Elite Squads and Master-tier equipment loadouts." },
+    tech_detectors_adv  = { title = "Advanced Detectors",   tag = "DET", desc = "Increases Worker artifact scanning speed by +65%." },
+    tech_fortifications = { title = "Reinforced Defenses",  tag = "DEF", desc = "Increases all friendly building and defense max HP by +45%." },
+    tech_squad_training = { title = "Combat Drills",        tag = "TRN", desc = "Immediately promotes active combat squads by +1 rank tier." },
+}
+
+local TRADE_INFO         = {
+    buy_food          = { title = "Buy Food",          desc = "Spend 250 Rubles to purchase 15 Food." },
+    buy_supplies      = { title = "Buy Supplies",      desc = "Spend 400 Rubles to purchase 50 Supplies." },
+    sell_supplies     = { title = "Sell Supplies",     desc = "Sell 50 Supplies for Rubles (boosted by Market bonus)." },
+    sell_artifacts    = { title = "Sell Artifact",     desc = "Sell 1 Artifact for Rubles (boosted by Market bonus)." },
+    buy_squad_upgrade = { title = "Squad Gear Kit",    desc = "Repair gear and grant +350 Veterancy XP to selected/combat squads." },
+}
+
 local RANK_COLORS        = {
     [1] = GetARGB(235, 165, 180, 160),
     [2] = GetARGB(240, 95, 200, 225),
@@ -146,21 +189,21 @@ local RANK_COLORS        = {
 local scratch_pos        = vector2()
 local scratch_size       = vector2()
 local scratch_positions  = {}
-local scratch_body_pos   = {}
 
 -- Cached UI state
 local cur_selected_count = 0
 local cur_selected_bldg  = nil
 local cur_armed_cmd      = nil
-local cur_recruit_filter = nil -- nil | "hq" | "barracks" | "workshop" | "trader_post"
+local worker_page        = "main" -- "main" | "tier_a" | "tier_b"
+local mm_filter_mode     = "all"  -- "all" | "econ" | "combat"
 
--- Floating damage popup pool (world-space entries) & pre-hit HP snapshot
+-- Floating damage popup pool & pre-hit HP snapshot
 local dmg_entries        = {}
 local dmg_next_idx       = 1
 local pre_hit_hp         = {}
 
--- Staggered camera-to-unit occlusion state + minimap combat alert ping
-local occluded_units     = {} -- { [npc_id] = true }
+-- Occlusion & minimap alert state
+local occluded_units     = {}
 local occl_cursor        = 1
 local mm_alert_pos       = nil
 local mm_alert_until     = 0
@@ -188,6 +231,79 @@ local alert_color        = CLR_ALERT_MAP.building_complete
 local last_alert_pos     = nil
 local alert_cooldown_tg  = {}
 local last_alert_dedup   = nil
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+local function translate_or(key, fallback)
+    if key and key ~= "" and game and game.translate_string then
+        local tr = game.translate_string(key)
+        if tr and tr ~= "" and tr ~= key then
+            return tr
+        end
+    end
+    return fallback or key or ""
+end
+
+local function get_faction_name(fac)
+    local fid = tostring(fac or "stalker")
+    if zftl_registry and zftl_registry.get_faction then
+        local fcfg = zftl_registry.get_faction(fid)
+        if fcfg and fcfg.display_name then
+            local tr = translate_or(fcfg.display_name, "")
+            if tr ~= "" then return tr end
+        end
+    end
+    return FACTION_NICE[fid] or string.upper(fid)
+end
+
+local function get_faction_color(fac)
+    if zftl_registry and zftl_registry.get_faction then
+        local fcfg = zftl_registry.get_faction(tostring(fac or "stalker"))
+        if fcfg and type(fcfg.color_rgb) == "table" then
+            local c = fcfg.color_rgb
+            return GetARGB(245, c.r or 220, c.g or 220, c.b or 220)
+        end
+    end
+    return GetARGB(245, 225, 225, 215)
+end
+
+local function format_costs(tbl)
+    if not tbl then return "Free" end
+    local parts = {}
+    local r = math_floor(tonumber(tbl.cost_rubles) or 0)
+    local s = math_floor(tonumber(tbl.cost_supplies) or 0)
+    local f = math_floor(tonumber(tbl.cost_food) or 0)
+    local a = math_floor(tonumber(tbl.cost_artifacts) or 0)
+    if r > 0 then parts[#parts + 1] = "R: " .. r end
+    if s > 0 then parts[#parts + 1] = "S: " .. s end
+    if f > 0 then parts[#parts + 1] = "F: " .. f end
+    if a > 0 then parts[#parts + 1] = "A: " .. a end
+    if #parts == 0 then return "Free" end
+    return table.concat(parts, "  |  ")
+end
+
+local function apply_icon_safe(ctrl, semantic_id, fallback)
+    if not ctrl then return end
+    if zftl_ui_assets and zftl_ui_assets.apply_icon then
+        zftl_ui_assets.apply_icon(ctrl, semantic_id, fallback)
+    elseif ctrl.InitTexture and fallback then
+        pcall(function() ctrl:InitTexture(fallback) end)
+    end
+end
+
+local function get_selected_worker_ids()
+    local out = {}
+    if not (zftl_selection and zftl_units and zftl_workers) then return out end
+    local ids = zftl_selection.get_selected_ids() or {}
+    for i = 1, #ids do
+        local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(ids[i]) or nil
+        if h and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role) then
+            out[#out + 1] = ids[i]
+        end
+    end
+    return out
+end
 
 function trigger_alert(category, msg, world_pos, opts)
     if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return false end
@@ -286,9 +402,6 @@ function spawn_heal_popup(npc_id, pct_healed)
     dmg_next_idx = (dmg_next_idx % MAX_DMG_POPUPS) + 1
 end
 
--- ---------------------------------------------------------------------------
--- True 0-100 HP Damage Popup Spawner
--- ---------------------------------------------------------------------------
 local function on_entity_before_hit(obj)
     if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
         return
@@ -347,7 +460,6 @@ local function on_entity_hit(obj, amount, local_dir, who, bone_index)
     if is_friendly then
         mm_alert_pos   = { x = p.x, z = p.z }
         mm_alert_until = time_global() + 4000
-        -- Trigger throttled Base Under Attack alert when a player unit near any friendly building takes fire
         local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
         if zftl_building and zftl_building.get_faction_buildings then
             local bldgs = zftl_building.get_faction_buildings(p_fac) or {}
@@ -364,22 +476,6 @@ local function on_entity_hit(obj, amount, local_dir, who, bone_index)
             end
         end
     end
-end
-
--- ---------------------------------------------------------------------------
--- Helper: Determine if current unit selection contains any Workers
--- ---------------------------------------------------------------------------
-local function get_selected_worker_ids()
-    local out = {}
-    if not (zftl_selection and zftl_units and zftl_workers) then return out end
-    local ids = zftl_selection.get_selected_ids() or {}
-    for i = 1, #ids do
-        local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(ids[i]) or nil
-        if h and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role) then
-            out[#out + 1] = ids[i]
-        end
-    end
-    return out
 end
 
 -- ---------------------------------------------------------------------------
@@ -477,7 +573,7 @@ function ZFTL_HudWnd:InitControls()
         self.bldg_markers[i] = { bg = bbg, txt = btx }
     end
 
-    self.rally_bg = xml:InitStatic("rally_marker_bg", self)
+    self.rally_bg  = xml:InitStatic("rally_marker_bg", self)
     self.rally_txt = xml:InitTextWnd("rally_marker_txt", self)
     self.rally_bg:Show(false)
     self.rally_txt:Show(false)
@@ -502,7 +598,7 @@ function ZFTL_HudWnd:InitControls()
         self.socket_markers[i] = { bg = sbg, txt = stx }
     end
 
-    -- Pre-allocated Debug Mode (F8) Path Dots, Telemetry Labels & Banner
+    -- Pre-allocated Debug Mode (F8) Overlays
     self.dbg_dots = {}
     for i = 1, MAX_DBG_DOTS do
         local d = xml:InitStatic("dbg_dot", self)
@@ -547,26 +643,50 @@ function ZFTL_HudWnd:InitControls()
     self.ping_v = xml:InitStatic("ping_v", self)
     self:HidePing()
 
-    -- Clean Top Resource & Command Bar
+    -- Phase 2.1: Compact Top-Left Resource Pill + Clickable Idle Worker Badge
     self.top_bar = xml:InitStatic("top_bar", self)
     xml:InitStatic("top_bar:bg", self.top_bar)
-    self.txt_title = xml:InitTextWnd("top_bar:title", self.top_bar)
-    self.txt_res   = xml:InitTextWnd("top_bar:txt_res", self.top_bar)
+    self.ico_rub  = xml:InitStatic("top_bar:ico_rub", self.top_bar)
+    self.txt_rub  = xml:InitTextWnd("top_bar:txt_rub", self.top_bar)
+    self.ico_sup  = xml:InitStatic("top_bar:ico_sup", self.top_bar)
+    self.txt_sup  = xml:InitTextWnd("top_bar:txt_sup", self.top_bar)
+    self.ico_food = xml:InitStatic("top_bar:ico_food", self.top_bar)
+    self.txt_food = xml:InitTextWnd("top_bar:txt_food", self.top_bar)
+    self.ico_art  = xml:InitStatic("top_bar:ico_art", self.top_bar)
+    self.txt_art  = xml:InitTextWnd("top_bar:txt_art", self.top_bar)
+    self.ico_pop  = xml:InitStatic("top_bar:ico_pop", self.top_bar)
+    self.txt_pop  = xml:InitTextWnd("top_bar:txt_pop", self.top_bar)
 
-    self.btn_idle  = xml:Init3tButton("top_bar:btn_idle", self.top_bar)
+    self.idle_hl  = xml:InitStatic("top_bar:idle_hl", self.top_bar)
+    self.idle_hl:Show(false)
+    self.btn_idle = xml:Init3tButton("top_bar:btn_idle", self.top_bar)
     self:Register(self.btn_idle, "zftl_btn_idle")
+    self.ico_idle = xml:InitStatic("top_bar:ico_idle", self.top_bar)
+    self.txt_idle = xml:InitTextWnd("top_bar:txt_idle", self.top_bar)
 
-    self.btn_hq = xml:Init3tButton("top_bar:btn_hq", self.top_bar)
+    apply_icon_safe(self.ico_rub,  "zftl_ico_rubles",      "ui_hud_frame_money")
+    apply_icon_safe(self.ico_sup,  "zftl_ico_supplies",    "ui_btn_sort_ammo_e")
+    apply_icon_safe(self.ico_food, "zftl_ico_food",        "ui_hud_icon_eat")
+    apply_icon_safe(self.ico_art,  "zftl_ico_artifacts",   "ui_hud_icon_artefact")
+    apply_icon_safe(self.ico_pop,  "zftl_ico_pop",         "ui_inGame2_PDA_icon_Stalker_companion")
+    apply_icon_safe(self.ico_idle, "zftl_ico_idle_worker", "ui_inGame2_PDA_icon_Stalker_machanik")
+
+    -- Phase 2.2: Top-Right Camera Shortcuts, Diplomacy & Game Menu Icon Buttons
+    self.top_util_bar = xml:InitStatic("top_util_bar", self)
+    xml:InitStatic("top_util_bar:bg", self.top_util_bar)
+    self.btn_hq = xml:Init3tButton("top_util_bar:btn_hq", self.top_util_bar)
     self:Register(self.btn_hq, "zftl_btn_hq")
-
-    self.btn_diplo = xml:Init3tButton("top_bar:btn_diplo", self.top_bar)
-    self:Register(self.btn_diplo, "zftl_btn_diplo")
-
-    self.btn_reset = xml:Init3tButton("top_bar:btn_reset", self.top_bar)
+    self.btn_reset = xml:Init3tButton("top_util_bar:btn_reset", self.top_util_bar)
     self:Register(self.btn_reset, "zftl_btn_reset")
-
-    self.btn_exit = xml:Init3tButton("top_bar:btn_exit", self.top_bar)
+    self.btn_diplo = xml:Init3tButton("top_util_bar:btn_diplo", self.top_util_bar)
+    self:Register(self.btn_diplo, "zftl_btn_diplo")
+    self.ico_diplo = xml:InitStatic("top_util_bar:ico_diplo", self.top_util_bar)
+    self.btn_exit = xml:Init3tButton("top_util_bar:btn_exit", self.top_util_bar)
     self:Register(self.btn_exit, "zftl_btn_exit")
+    self.ico_menu = xml:InitStatic("top_util_bar:ico_menu", self.top_util_bar)
+
+    apply_icon_safe(self.ico_diplo, "zftl_ico_diplomacy", "ui_inGame2_Diplomat")
+    apply_icon_safe(self.ico_menu,  "zftl_ico_menu",      "ui_inGame2_PDA_icon_location_legend")
 
     -- Timed Tactical Alert Banner & 100% Zone Domination Countdown Banner
     self.alert_banner = xml:InitStatic("alert_banner", self)
@@ -579,177 +699,33 @@ function ZFTL_HudWnd:InitControls()
     self.txt_dom_banner = xml:InitTextWnd("dom_banner:txt", self.dom_banner)
     self.dom_banner:Show(false)
 
-    -- Building-Contextual Recruitment Drawer
-    self.recruit_panel = xml:InitStatic("recruit_panel", self)
-    xml:InitStatic("recruit_panel:bg", self.recruit_panel)
-    self.txt_recruit_hdr   = xml:InitTextWnd("recruit_panel:header", self.recruit_panel)
-    self.txt_recruit_queue = xml:InitTextWnd("recruit_panel:queue_info", self.recruit_panel)
-    self.btn_recruit_close = xml:Init3tButton("recruit_panel:btn_close", self.recruit_panel)
-    self:Register(self.btn_recruit_close, "zftl_btn_recruit_close")
-    self.recruit_items = {}
-    for i = 1, MAX_RECRUIT_BTNS do
-        local btn = xml:Init3tButton("recruit_panel:item_btn", self.recruit_panel)
-        btn:SetWndPos(vector2():set(12, 30 + (i - 1) * 28))
-        self:Register(btn, "zftl_recruit_item_" .. i)
-        btn:Show(false)
-        self.recruit_items[i] = { btn = btn, template_id = nil }
-    end
-    self.recruit_panel:Show(false)
-
-    -- Market / Trader Exchange Drawer
-    self.market_panel = xml:InitStatic("market_panel", self)
-    xml:InitStatic("market_panel:bg", self.market_panel)
-    xml:InitTextWnd("market_panel:header", self.market_panel)
-    self.txt_market_status = xml:InitTextWnd("market_panel:status", self.market_panel)
-    self.btn_market_close = xml:Init3tButton("market_panel:btn_close", self.market_panel)
-    self:Register(self.btn_market_close, "zftl_btn_market_close")
-    self.market_items = {}
-    for i = 1, MAX_MARKET_BTNS do
-        local btn = xml:Init3tButton("market_panel:item_btn", self.market_panel)
-        btn:SetWndPos(vector2():set(12, 32 + (i - 1) * 32))
-        self:Register(btn, "zftl_market_item_" .. i)
-        btn:Show(false)
-        self.market_items[i] = { btn = btn, trade_id = nil }
-    end
-    self.market_panel:Show(false)
-
-    -- Worker Construction & Defenses Drawer
-    self.build_panel = xml:InitStatic("build_panel", self)
-    xml:InitStatic("build_panel:bg", self.build_panel)
-    xml:InitTextWnd("build_panel:header", self.build_panel)
-    self.txt_build_status = xml:InitTextWnd("build_panel:status", self.build_panel)
-    self.btn_build_close = xml:Init3tButton("build_panel:btn_close", self.build_panel)
-    self:Register(self.btn_build_close, "zftl_btn_build_close")
-    self.build_items = {}
-    for i = 1, MAX_BUILD_BTNS do
-        local btn = xml:Init3tButton("build_panel:item_btn", self.build_panel)
-        btn:SetWndPos(vector2():set(12, 30 + (i - 1) * 27))
-        self:Register(btn, "zftl_build_item_" .. i)
-        btn:Show(false)
-        self.build_items[i] = { btn = btn, kind = nil, bldg_type = nil }
-    end
-    self.build_panel:Show(false)
-
-    -- Tech Research Drawer
-    self.tech_panel = xml:InitStatic("tech_panel", self)
-    xml:InitStatic("tech_panel:bg", self.tech_panel)
-    xml:InitTextWnd("tech_panel:header", self.tech_panel)
-    self.txt_tech_status = xml:InitTextWnd("tech_panel:status", self.tech_panel)
-    self.btn_tech_close = xml:Init3tButton("tech_panel:btn_close", self.tech_panel)
-    self:Register(self.btn_tech_close, "zftl_btn_tech_close")
-    self.tech_items = {}
-    for i = 1, MAX_TECH_BTNS do
-        local btn = xml:Init3tButton("tech_panel:item_btn", self.tech_panel)
-        btn:SetWndPos(vector2():set(12, 32 + (i - 1) * 30))
-        self:Register(btn, "zftl_tech_item_" .. i)
-        btn:Show(false)
-        self.tech_items[i] = { btn = btn, tech_id = nil }
-    end
-    self.tech_panel:Show(false)
-
-    -- Faction Diplomacy Drawer
-    self.diplo_panel = xml:InitStatic("diplo_panel", self)
-    xml:InitStatic("diplo_panel:bg", self.diplo_panel)
-    xml:InitTextWnd("diplo_panel:header", self.diplo_panel)
-    self.txt_diplo_status = xml:InitTextWnd("diplo_panel:status", self.diplo_panel)
-    self.btn_diplo_close = xml:Init3tButton("diplo_panel:btn_close", self.diplo_panel)
-    self:Register(self.btn_diplo_close, "zftl_btn_diplo_close")
-    self.diplo_rows = {}
-    for i = 1, MAX_DIPLO_ROWS do
-        local ry  = 32 + (i - 1) * 30
-        local lbl = xml:InitTextWnd("diplo_panel:row_label", self.diplo_panel)
-        lbl:SetWndPos(vector2():set(10, ry))
-        lbl:Show(false)
-
-        local b_ally = xml:Init3tButton("diplo_panel:btn_ally", self.diplo_panel)
-        b_ally:SetWndPos(vector2():set(194, ry))
-        self:Register(b_ally, "zftl_diplo_ally_" .. i)
-        b_ally:Show(false)
-
-        local b_truce = xml:Init3tButton("diplo_panel:btn_truce", self.diplo_panel)
-        b_truce:SetWndPos(vector2():set(256, ry))
-        self:Register(b_truce, "zftl_diplo_truce_" .. i)
-        b_truce:Show(false)
-
-        local b_war = xml:Init3tButton("diplo_panel:btn_war", self.diplo_panel)
-        b_war:SetWndPos(vector2():set(318, ry))
-        self:Register(b_war, "zftl_diplo_war_" .. i)
-        b_war:Show(false)
-
-        local b_vis = xml:Init3tButton("diplo_panel:btn_vis", self.diplo_panel)
-        b_vis:SetWndPos(vector2():set(374, ry))
-        self:Register(b_vis, "zftl_diplo_vis_" .. i)
-        b_vis:Show(false)
-
-        self.diplo_rows[i] = {
-            lbl        = lbl,
-            btn_ally   = b_ally,
-            btn_truce  = b_truce,
-            btn_war    = b_war,
-            btn_vis    = b_vis,
-            faction_id = nil,
-        }
-    end
-    self.diplo_panel:Show(false)
-
-    -- AoE2-Style Bottom Selection / Building Inspector Panel
-    self.sel_panel = xml:InitStatic("sel_panel", self)
-    xml:InitStatic("sel_panel:bg", self.sel_panel)
-    self.txt_sel_summary = xml:InitTextWnd("sel_panel:summary", self.sel_panel)
-    self.txt_bldg_detail = xml:InitTextWnd("sel_panel:bldg_detail", self.sel_panel)
-    self.txt_bldg_detail:Show(false)
-    self.sel_cards = {}
-
-    for i = 1, MAX_SEL_CARDS do
-        local cx = 10 + (i - 1) * 69
-        local cy = 24
-
-        local btn = xml:Init3tButton("sel_panel:card_btn", self.sel_panel)
-        btn:SetWndPos(vector2():set(cx, cy))
-        self:Register(btn, "zftl_sel_card_" .. i)
-
-        local rbar = xml:InitStatic("sel_panel:card_rank", self.sel_panel)
-        rbar:SetWndPos(vector2():set(cx + 2, cy + 2))
-
-        local lbl = xml:InitTextWnd("sel_panel:card_label", self.sel_panel)
-        lbl:SetWndPos(vector2():set(cx + 2, cy + 6))
-
-        local hp_bg = xml:InitStatic("sel_panel:card_hp_bg", self.sel_panel)
-        hp_bg:SetWndPos(vector2():set(cx + 5, cy + 29))
-
-        local hp_fill = xml:InitStatic("sel_panel:card_hp_fill", self.sel_panel)
-        hp_fill:SetWndPos(vector2():set(cx + 6, cy + 30))
-
-        self.sel_cards[i] = {
-            btn     = btn,
-            rbar    = rbar,
-            lbl     = lbl,
-            hp_bg   = hp_bg,
-            hp_fill = hp_fill,
-            npc_id  = nil,
-        }
-    end
-    self.sel_panel:Show(false)
-
-    -- AoE2 Faction Scoreboard (directly above minimap)
+    -- Phase 2.3: Background-Free Scoreboard (above minimap, with faction patch icons)
     self.score_panel = xml:InitStatic("score_panel", self)
-    xml:InitStatic("score_panel:bg", self.score_panel)
     xml:InitTextWnd("score_panel:hdr", self.score_panel)
     self.score_rows = {}
+    local sp_w = self.score_panel:GetWidth()
     for i = 1, MAX_SCORE_ROWS do
-        local r = xml:InitTextWnd("score_panel:row_txt", self.score_panel)
-        r:SetWndPos(vector2():set(8, 19 + (i - 1) * 15))
-        r:Show(false)
-        self.score_rows[i] = r
+        local ry = 18 + (i - 1) * 17
+        local patch = xml:InitStatic("score_panel:row_patch", self.score_panel)
+        local name  = xml:InitTextWnd("score_panel:row_name", self.score_panel)
+        local score = xml:InitTextWnd("score_panel:row_score", self.score_panel)
+        local pw = patch:GetWidth()
+        local sw = score:GetWidth()
+        patch:SetWndPos(vector2():set(0, ry))
+        name:SetWndPos(vector2():set(pw + 4, ry))
+        score:SetWndPos(vector2():set(sp_w - sw, ry))
+        patch:Show(false)
+        name:Show(false)
+        score:Show(false)
+        self.score_rows[i] = { patch = patch, name = name, score = score }
     end
 
-    -- Interactive Tactical Minimap (True 1:2 Cordon Map Aspect + 16x16 FoW + AoE2 Camera Box)
+    -- Phase 2.4: Interactive Tactical Minimap + Docked Corner PDA & Layer Filter Buttons
     self.minimap_panel = xml:InitStatic("minimap_panel", self)
     xml:InitStatic("minimap_panel:bg", self.minimap_panel)
     self.mm_map = xml:InitStatic("minimap_panel:mm_map", self.minimap_panel)
     xml:InitTextWnd("minimap_panel:hdr", self.minimap_panel)
 
-    -- Sync MM_RECT & inner offsets directly from XML (works identically on 4:3 and 16:9!)
     if self.minimap_panel and self.mm_map then
         local pp = self.minimap_panel:GetWndPos()
         local mp = self.mm_map:GetWndPos()
@@ -785,21 +761,18 @@ function ZFTL_HudWnd:InitControls()
         w:Show(false)
         self.mm_nodes[i] = w
     end
-
     self.mm_zones = {}
     for i = 1, MAX_MM_ZONES do
         local w = xml:InitStatic("minimap_panel:mm_zone", self.minimap_panel)
         w:Show(false)
         self.mm_zones[i] = w
     end
-
     self.mm_bldgs = {}
     for i = 1, MAX_MM_BLDGS do
         local w = xml:InitStatic("minimap_panel:mm_bldg", self.minimap_panel)
         w:Show(false)
         self.mm_bldgs[i] = w
     end
-
     self.mm_units = {}
     for i = 1, MAX_MM_UNITS do
         local w = xml:InitStatic("minimap_panel:mm_unit", self.minimap_panel)
@@ -814,21 +787,184 @@ function ZFTL_HudWnd:InitControls()
     self.mm_cam_left  = xml:InitStatic("minimap_panel:mm_cam_left", self.minimap_panel)
     self.mm_cam_right = xml:InitStatic("minimap_panel:mm_cam_right", self.minimap_panel)
 
-    -- Adaptive Context Command Card (6 slots dynamically wired to Units / Workers / Buildings)
-    self.cmd_card     = xml:InitStatic("cmd_card", self)
+    -- Docked Corner Buttons on Minimap
+    self.btn_mm_pda = xml:Init3tButton("minimap_panel:btn_mm_pda", self.minimap_panel)
+    self:Register(self.btn_mm_pda, "zftl_btn_mm_pda")
+    self.ico_mm_pda = xml:InitStatic("minimap_panel:ico_mm_pda", self.minimap_panel)
+    apply_icon_safe(self.ico_mm_pda, "zftl_ico_pda", "ui_hud_icon_PDA")
+
+    self.hl_mm_econ = xml:InitStatic("minimap_panel:hl_mm_econ", self.minimap_panel)
+    self.hl_mm_econ:Show(false)
+    self.btn_mm_econ = xml:Init3tButton("minimap_panel:btn_mm_econ", self.minimap_panel)
+    self:Register(self.btn_mm_econ, "zftl_btn_mm_econ")
+    self.ico_mm_econ = xml:InitStatic("minimap_panel:ico_mm_econ", self.minimap_panel)
+    apply_icon_safe(self.ico_mm_econ, "zftl_ico_mm_econ", "ui_inGame2_PDA_icon_Actor_Box")
+
+    self.hl_mm_combat = xml:InitStatic("minimap_panel:hl_mm_combat", self.minimap_panel)
+    self.hl_mm_combat:Show(false)
+    self.btn_mm_combat = xml:Init3tButton("minimap_panel:btn_mm_combat", self.minimap_panel)
+    self:Register(self.btn_mm_combat, "zftl_btn_mm_combat")
+    self.ico_mm_combat = xml:InitStatic("minimap_panel:ico_mm_combat", self.minimap_panel)
+    apply_icon_safe(self.ico_mm_combat, "zftl_ico_mm_combat", "ui_companion_combat")
+
+    -- Phase 3: Hover Tooltip Panel (anchored above 5x3 Command Card)
+    self.cmd_tooltip = xml:InitStatic("cmd_tooltip", self)
+    xml:InitStatic("cmd_tooltip:bg", self.cmd_tooltip)
+    self.tt_title = xml:InitTextWnd("cmd_tooltip:title", self.cmd_tooltip)
+    self.tt_cost  = xml:InitTextWnd("cmd_tooltip:cost", self.cmd_tooltip)
+    self.tt_desc  = xml:InitTextWnd("cmd_tooltip:desc", self.cmd_tooltip)
+    self.cmd_tooltip:Show(false)
+
+    -- Phase 3: Unified Bottom Command Card (5x3 = 15 Icon Slots)
+    self.cmd_card = xml:InitStatic("cmd_card", self)
     xml:InitStatic("cmd_card:bg", self.cmd_card)
-    self.txt_cmd_header = xml:InitTextWnd("cmd_card:header", self.cmd_card)
-    self.ctx_btns = {}
-    for i = 1, 6 do
-        local btn = xml:Init3tButton("cmd_card:btn_" .. i, self.cmd_card)
-        self:Register(btn, "zftl_ctx_btn_" .. i)
-        self.ctx_btns[i] = { btn = btn, action = nil }
+    self.cmd_slots = {}
+    local cc_w = self.cmd_card:GetWidth()
+    for i = 1, MAX_CMD_SLOTS do
+        local col = (i - 1) % 5
+        local row = math_floor((i - 1) / 5)
+
+        local hl   = xml:InitStatic("cmd_card:slot_hl", self.cmd_card)
+        local btn  = xml:Init3tButton("cmd_card:slot_btn", self.cmd_card)
+        local icon = xml:InitStatic("cmd_card:slot_icon", self.cmd_card)
+        local hk   = xml:InitTextWnd("cmd_card:slot_hk", self.cmd_card)
+        local tag  = xml:InitTextWnd("cmd_card:slot_tag", self.cmd_card)
+
+        local bw = btn:GetWidth()
+        local bh = btn:GetHeight()
+        local gap_x = (bw >= 36) and 4 or 3
+        local pad_x = math_floor((cc_w - 5 * bw - 4 * gap_x) * 0.5)
+        local sx = pad_x + col * (bw + gap_x)
+        local sy = 10 + row * (bh + 3)
+
+        hl:SetWndPos(vector2():set(sx - 1, sy - 1))
+        btn:SetWndPos(vector2():set(sx, sy))
+        icon:SetWndPos(vector2():set(sx + (bw - icon:GetWidth()) * 0.5, sy + (bh - icon:GetHeight()) * 0.5))
+        hk:SetWndPos(vector2():set(sx + bw - hk:GetWidth() - 2, sy + bh - hk:GetHeight() - 1))
+        tag:SetWndPos(vector2():set(sx + 2, sy + 1))
+
+        self:Register(btn, "zftl_cmd_slot_" .. i)
+        hl:Show(false)
+        btn:Show(false)
+        icon:Show(false)
+        hk:Show(false)
+        tag:Show(false)
+
+        self.cmd_slots[i] = {
+            hl   = hl,
+            btn  = btn,
+            icon = icon,
+            hk   = hk,
+            tag  = tag,
+            spec = nil,
+        }
     end
 
-    -- Bottom Controls Strip
-    self.bottom_hint = xml:InitStatic("bottom_hint", self)
-    xml:InitStatic("bottom_hint:bg", self.bottom_hint)
-    xml:InitTextWnd("bottom_hint:txt", self.bottom_hint)
+    -- Phase 4: Context-Aware Center Inspector (Group 12x2 Grid / Single Unit / Building + Queue)
+    self.sel_panel = xml:InitStatic("sel_panel", self)
+    xml:InitStatic("sel_panel:bg", self.sel_panel)
+    self.txt_sel_summary = xml:InitTextWnd("sel_panel:summary", self.sel_panel)
+    self.txt_fac_name    = xml:InitTextWnd("sel_panel:fac_name", self.sel_panel)
+    self.ico_fac_patch   = xml:InitStatic("sel_panel:fac_patch", self.sel_panel)
+
+    -- Sub-View 1: Unit Group 12x2 Grid (24 tiles)
+    self.grp_tiles = {}
+    for i = 1, MAX_GROUP_TILES do
+        local col = (i - 1) % 12
+        local row = math_floor((i - 1) / 12)
+
+        local btn     = xml:Init3tButton("sel_panel:grp_btn", self.sel_panel)
+        local icon    = xml:InitStatic("sel_panel:grp_icon", self.sel_panel)
+        local pip     = xml:InitStatic("sel_panel:grp_pip", self.sel_panel)
+        local hp_bg   = xml:InitStatic("sel_panel:grp_hp_bg", self.sel_panel)
+        local hp_fill = xml:InitStatic("sel_panel:grp_hp_fill", self.sel_panel)
+
+        local bw = btn:GetWidth()
+        local bh = btn:GetHeight()
+        local gx = (bw >= 42) and 5 or 4
+        local tx = 14 + col * (bw + gx)
+        local ty = 28 + row * (bh + 6)
+
+        btn:SetWndPos(vector2():set(tx, ty))
+        pip:SetWndPos(vector2():set(tx + (bw - pip:GetWidth()) * 0.5, ty + 2))
+        icon:SetWndPos(vector2():set(tx + (bw - icon:GetWidth()) * 0.5, ty + 4))
+        local hbg_x = tx + (bw - hp_bg:GetWidth()) * 0.5
+        local hbg_y = ty + bh - 7
+        hp_bg:SetWndPos(vector2():set(hbg_x, hbg_y))
+        hp_fill:SetWndPos(vector2():set(hbg_x + 1, hbg_y + 1))
+
+        if not self.grp_hp_max_w then
+            self.grp_hp_max_w = hp_fill:GetWidth()
+        end
+
+        self:Register(btn, "zftl_grp_tile_" .. i)
+        btn:Show(false)
+        icon:Show(false)
+        pip:Show(false)
+        hp_bg:Show(false)
+        hp_fill:Show(false)
+
+        self.grp_tiles[i] = {
+            btn     = btn,
+            icon    = icon,
+            pip     = pip,
+            hp_bg   = hp_bg,
+            hp_fill = hp_fill,
+            npc_id  = nil,
+        }
+    end
+
+    -- Sub-View 2: Single Unit Inspector
+    self.su_portrait_bg = xml:InitStatic("sel_panel:su_portrait_bg", self.sel_panel)
+    self.su_portrait    = xml:InitStatic("sel_panel:su_portrait", self.sel_panel)
+    self.su_hp_bg       = xml:InitStatic("sel_panel:su_hp_bg", self.sel_panel)
+    self.su_hp_fill     = xml:InitStatic("sel_panel:su_hp_fill", self.sel_panel)
+    self.su_hp_max_w    = self.su_hp_fill:GetWidth()
+    self.su_hp_txt      = xml:InitTextWnd("sel_panel:su_hp_txt", self.sel_panel)
+    self.su_rank_txt    = xml:InitTextWnd("sel_panel:su_rank_txt", self.sel_panel)
+    self.su_role_txt    = xml:InitTextWnd("sel_panel:su_role_txt", self.sel_panel)
+    self.su_gear_txt    = xml:InitTextWnd("sel_panel:su_gear_txt", self.sel_panel)
+    self.su_extra_txt   = xml:InitTextWnd("sel_panel:su_extra_txt", self.sel_panel)
+
+    -- Sub-View 3: Building Inspector + Live Production / Research Queue
+    self.b_icon_bg    = xml:InitStatic("sel_panel:b_icon_bg", self.sel_panel)
+    self.b_icon       = xml:InitStatic("sel_panel:b_icon", self.sel_panel)
+    self.b_hp_bg      = xml:InitStatic("sel_panel:b_hp_bg", self.sel_panel)
+    self.b_hp_fill    = xml:InitStatic("sel_panel:b_hp_fill", self.sel_panel)
+    self.b_hp_max_w   = self.b_hp_fill:GetWidth()
+    self.b_hp_txt     = xml:InitTextWnd("sel_panel:b_hp_txt", self.sel_panel)
+    self.b_stats_txt  = xml:InitTextWnd("sel_panel:b_stats_txt", self.sel_panel)
+
+    self.q_active_btn  = xml:Init3tButton("sel_panel:q_active_btn", self.sel_panel)
+    self:Register(self.q_active_btn, "zftl_q_active")
+    self.q_active_icon = xml:InitStatic("sel_panel:q_active_icon", self.sel_panel)
+    self.q_active_lbl  = xml:InitTextWnd("sel_panel:q_active_lbl", self.sel_panel)
+    self.q_prog_bg     = xml:InitStatic("sel_panel:q_prog_bg", self.sel_panel)
+    self.q_prog_fill   = xml:InitStatic("sel_panel:q_prog_fill", self.sel_panel)
+    self.q_prog_max_w  = self.q_prog_fill:GetWidth()
+    self.q_active_entry = nil
+
+    self.q_slots = {}
+    local q_base_pos = self.q_prog_bg:GetWndPos()
+    local qx0 = q_base_pos.x
+    local qy0 = q_base_pos.y + 18
+    for i = 1, MAX_QUEUE_SLOTS do
+        local qbtn  = xml:Init3tButton("sel_panel:q_slot_btn", self.sel_panel)
+        local qicon = xml:InitStatic("sel_panel:q_slot_icon", self.sel_panel)
+        local qbw = qbtn:GetWidth()
+        local qbh = qbtn:GetHeight()
+        local qgap = (qbw >= 32) and 6 or 5
+        local qx = qx0 + (i - 1) * (qbw + qgap)
+        qbtn:SetWndPos(vector2():set(qx, qy0))
+        qicon:SetWndPos(vector2():set(qx + (qbw - qicon:GetWidth()) * 0.5, qy0 + (qbh - qicon:GetHeight()) * 0.5))
+        self:Register(qbtn, "zftl_q_slot_" .. i)
+        qbtn:Show(false)
+        qicon:Show(false)
+        self.q_slots[i] = { btn = qbtn, icon = qicon, entry = nil }
+    end
+
+    self:HideAllInspectorViews()
+    self.sel_panel:Show(false)
 
     -- Match Summary Overlay
     self.match_panel = xml:InitStatic("match_panel", self)
@@ -850,6 +986,11 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_diplo", ui_events.BUTTON_CLICKED, self.OnBtnDiplo, self)
     self:AddCallback("zftl_btn_reset", ui_events.BUTTON_CLICKED, self.OnBtnReset, self)
     self:AddCallback("zftl_btn_exit", ui_events.BUTTON_CLICKED, self.OnBtnMenu, self)
+
+    self:AddCallback("zftl_btn_mm_pda", ui_events.BUTTON_CLICKED, self.OnBtnMmPda, self)
+    self:AddCallback("zftl_btn_mm_econ", ui_events.BUTTON_CLICKED, self.OnBtnMmEcon, self)
+    self:AddCallback("zftl_btn_mm_combat", ui_events.BUTTON_CLICKED, self.OnBtnMmCombat, self)
+
     self:AddCallback("zftl_dbg_freeze", ui_events.BUTTON_CLICKED, self.OnDbgFreeze, self)
     self:AddCallback("zftl_dbg_fow", ui_events.BUTTON_CLICKED, self.OnDbgFow, self)
     self:AddCallback("zftl_dbg_clear", ui_events.BUTTON_CLICKED, self.OnDbgClear, self)
@@ -858,73 +999,36 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_match_restart", ui_events.BUTTON_CLICKED, self.OnBtnMatchRestart, self)
     self:AddCallback("zftl_btn_match_menu", ui_events.BUTTON_CLICKED, self.OnBtnMatchMenu, self)
     self:AddCallback("zftl_btn_match_close", ui_events.BUTTON_CLICKED, self.OnBtnMatchClose, self)
-    self:AddCallback("zftl_btn_recruit_close", ui_events.BUTTON_CLICKED, self.OnBtnRecruitClose, self)
-    self:AddCallback("zftl_btn_market_close", ui_events.BUTTON_CLICKED, self.OnBtnMarketClose, self)
-    self:AddCallback("zftl_btn_build_close", ui_events.BUTTON_CLICKED, self.OnBtnBuildClose, self)
-    self:AddCallback("zftl_btn_tech_close", ui_events.BUTTON_CLICKED, self.OnBtnTechClose, self)
-    self:AddCallback("zftl_btn_diplo_close", ui_events.BUTTON_CLICKED, self.OnBtnDiploClose, self)
 
-    for i = 1, 6 do
+    self:AddCallback("zftl_q_active", ui_events.BUTTON_CLICKED, function()
+        self:OnQueueCancelEntry(self.q_active_entry)
+    end, self)
+
+    for i = 1, MAX_QUEUE_SLOTS do
         local idx = i
-        self:AddCallback("zftl_ctx_btn_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnCtxBtnClicked(idx)
+        self:AddCallback("zftl_q_slot_" .. idx, ui_events.BUTTON_CLICKED, function()
+            local s = self.q_slots and self.q_slots[idx]
+            if s then self:OnQueueCancelEntry(s.entry) end
         end, self)
     end
 
-    for i = 1, MAX_RECRUIT_BTNS do
+    for i = 1, MAX_CMD_SLOTS do
         local idx = i
-        self:AddCallback("zftl_recruit_item_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnRecruitItemClicked(idx)
+        self:AddCallback("zftl_cmd_slot_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnCmdSlotClicked(idx)
         end, self)
     end
 
-    for i = 1, MAX_MARKET_BTNS do
+    for i = 1, MAX_GROUP_TILES do
         local idx = i
-        self:AddCallback("zftl_market_item_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnMarketItemClicked(idx)
-        end, self)
-    end
-
-    for i = 1, MAX_BUILD_BTNS do
-        local idx = i
-        self:AddCallback("zftl_build_item_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnBuildItemClicked(idx)
-        end, self)
-    end
-
-    for i = 1, MAX_TECH_BTNS do
-        local idx = i
-        self:AddCallback("zftl_tech_item_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnTechItemClicked(idx)
-        end, self)
-    end
-
-    for i = 1, MAX_DIPLO_ROWS do
-        local idx = i
-        self:AddCallback("zftl_diplo_ally_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnDiploAction(idx, "allied")
-        end, self)
-        self:AddCallback("zftl_diplo_truce_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnDiploAction(idx, "neutral")
-        end, self)
-        self:AddCallback("zftl_diplo_war_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnDiploAction(idx, "hostile")
-        end, self)
-        self:AddCallback("zftl_diplo_vis_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnDiploAction(idx, "vision")
-        end, self)
-    end
-
-    for i = 1, MAX_SEL_CARDS do
-        local idx = i
-        self:AddCallback("zftl_sel_card_" .. idx, ui_events.BUTTON_CLICKED, function()
-            self:OnSelCardClicked(idx)
+        self:AddCallback("zftl_grp_tile_" .. idx, ui_events.BUTTON_CLICKED, function()
+            self:OnGroupTileClicked(idx)
         end, self)
     end
 end
 
 -- ---------------------------------------------------------------------------
--- Wheel Catcher Helper (Reliable Mouse-Wheel Zoom)
+-- Wheel Catcher Helper
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:RecenterWheelCatcher()
     if not self.wheel_catcher then return end
@@ -946,18 +1050,9 @@ function ZFTL_HudWnd:PollMouseWheel()
     local diff = self.wheel_mid - cur
     if math_abs(diff) > 0.5 then
         self:RecenterWheelCatcher()
-
-        -- Guard against LMB clicking the ScrollView triggering ScrollToBegin (cur ~= 0)
-        if cur <= (min_p + 2) then
-            return
-        end
-        if zftl_input and zftl_input.is_lmb_or_recent and zftl_input.is_lmb_or_recent() then
-            return
-        end
-        if zftl_sdk_studio and zftl_sdk_studio.is_dragging_gizmo and zftl_sdk_studio.is_dragging_gizmo() then
-            return
-        end
-
+        if cur <= (min_p + 2) then return end
+        if zftl_input and zftl_input.is_lmb_or_recent and zftl_input.is_lmb_or_recent() then return end
+        if zftl_sdk_studio and zftl_sdk_studio.is_dragging_gizmo and zftl_sdk_studio.is_dragging_gizmo() then return end
         if not self:IsCursorOverHud() and zftl_input and zftl_input.on_mouse_wheel then
             zftl_input.on_mouse_wheel(diff > 0 and 1 or -1)
         end
@@ -965,7 +1060,7 @@ function ZFTL_HudWnd:PollMouseWheel()
 end
 
 -- ---------------------------------------------------------------------------
--- Hide Helpers
+-- Hide & Visibility Helpers
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:HideMarquee()
     if self.marquee_fill then self.marquee_fill:Show(false) end
@@ -1035,21 +1130,52 @@ function ZFTL_HudWnd:HideAllSocketMarkers()
     end
 end
 
-function ZFTL_HudWnd:HasAnyOpenDrawer()
-    if self.recruit_panel and self.recruit_panel:IsShown() then return true end
-    if self.market_panel and self.market_panel:IsShown() then return true end
-    if self.build_panel and self.build_panel:IsShown() then return true end
-    if self.tech_panel and self.tech_panel:IsShown() then return true end
-    if self.diplo_panel and self.diplo_panel:IsShown() then return true end
-    return false
+function ZFTL_HudWnd:HideAllInspectorViews()
+    if self.grp_tiles then
+        for i = 1, #self.grp_tiles do
+            local t = self.grp_tiles[i]
+            t.npc_id = nil
+            t.btn:Show(false)
+            t.icon:Show(false)
+            t.pip:Show(false)
+            t.hp_bg:Show(false)
+            t.hp_fill:Show(false)
+        end
+    end
+
+    if self.su_portrait_bg then self.su_portrait_bg:Show(false) end
+    if self.su_portrait then self.su_portrait:Show(false) end
+    if self.su_hp_bg then self.su_hp_bg:Show(false) end
+    if self.su_hp_fill then self.su_hp_fill:Show(false) end
+    if self.su_hp_txt then self.su_hp_txt:Show(false) end
+    if self.su_rank_txt then self.su_rank_txt:Show(false) end
+    if self.su_role_txt then self.su_role_txt:Show(false) end
+    if self.su_gear_txt then self.su_gear_txt:Show(false) end
+    if self.su_extra_txt then self.su_extra_txt:Show(false) end
+
+    if self.b_icon_bg then self.b_icon_bg:Show(false) end
+    if self.b_icon then self.b_icon:Show(false) end
+    if self.b_hp_bg then self.b_hp_bg:Show(false) end
+    if self.b_hp_fill then self.b_hp_fill:Show(false) end
+    if self.b_hp_txt then self.b_hp_txt:Show(false) end
+    if self.b_stats_txt then self.b_stats_txt:Show(false) end
+
+    self.q_active_entry = nil
+    if self.q_active_btn then self.q_active_btn:Show(false) end
+    if self.q_active_icon then self.q_active_icon:Show(false) end
+    if self.q_active_lbl then self.q_active_lbl:Show(false) end
+    if self.q_prog_bg then self.q_prog_bg:Show(false) end
+    if self.q_prog_fill then self.q_prog_fill:Show(false) end
+    if self.q_slots then
+        for i = 1, #self.q_slots do
+            self.q_slots[i].entry = nil
+            self.q_slots[i].btn:Show(false)
+            self.q_slots[i].icon:Show(false)
+        end
+    end
 end
 
 function ZFTL_HudWnd:CloseAllDrawers()
-    if self.recruit_panel then self.recruit_panel:Show(false) end
-    if self.market_panel then self.market_panel:Show(false) end
-    if self.build_panel then self.build_panel:Show(false) end
-    if self.tech_panel then self.tech_panel:Show(false) end
-    if self.diplo_panel then self.diplo_panel:Show(false) end
     if zftl_pda and zftl_pda.close then zftl_pda.close() end
     if zftl_sdk_studio and zftl_sdk_studio.close then zftl_sdk_studio.close() end
 end
@@ -1058,38 +1184,267 @@ function ZFTL_HudWnd:IsCursorOverHud()
     if zftl_sdk_studio and zftl_sdk_studio.is_cursor_over and zftl_sdk_studio.is_cursor_over() then return true end
     if zftl_pda and zftl_pda.is_cursor_over and zftl_pda.is_cursor_over() then return true end
     if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
+    if self.top_util_bar and self.top_util_bar:IsCursorOverWindow() then return true end
     if self.dbg_bar and self.dbg_bar:IsShown() and self.dbg_bar:IsCursorOverWindow() then return true end
-    if self.score_panel and self.score_panel:IsCursorOverWindow() then return true end
     if self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then return true end
     if self.cmd_card and self.cmd_card:IsCursorOverWindow() then return true end
-    if self.bottom_hint and self.bottom_hint:IsCursorOverWindow() then return true end
     if self.sel_panel and self.sel_panel:IsShown() and self.sel_panel:IsCursorOverWindow() then return true end
-    if self.recruit_panel and self.recruit_panel:IsShown() and self.recruit_panel:IsCursorOverWindow() then return true end
-    if self.market_panel and self.market_panel:IsShown() and self.market_panel:IsCursorOverWindow() then return true end
-    if self.build_panel and self.build_panel:IsShown() and self.build_panel:IsCursorOverWindow() then return true end
-    if self.tech_panel and self.tech_panel:IsShown() and self.tech_panel:IsCursorOverWindow() then return true end
-    if self.diplo_panel and self.diplo_panel:IsShown() and self.diplo_panel:IsCursorOverWindow() then return true end
     if self.match_panel and self.match_panel:IsShown() and self.match_panel:IsCursorOverWindow() then return true end
     return false
 end
 
 -- ---------------------------------------------------------------------------
--- Adaptive Contextual Command Card (Units / Workers / Buildings)
+-- Phase 3: 5x3 Command Card Spec Builders & Slot Binding
 -- ---------------------------------------------------------------------------
-function ZFTL_HudWnd:SetCtxSlot(idx, label, action_id)
-    local slot = self.ctx_btns and self.ctx_btns[idx]
+function ZFTL_HudWnd:SetCmdSlot(idx, spec)
+    local slot = self.cmd_slots and self.cmd_slots[idx]
     if not slot then return end
-    if label and action_id then
-        slot.action = action_id
-        slot.btn:TextControl():SetText(label)
-        slot.btn:Show(true)
-    else
-        slot.action = nil
+    if not spec then
+        slot.spec = nil
+        slot.hl:Show(false)
         slot.btn:Show(false)
+        slot.icon:Show(false)
+        slot.hk:Show(false)
+        slot.tag:Show(false)
+        return
+    end
+
+    slot.spec = spec
+    slot.btn:Show(true)
+
+    if spec.tex_override then
+        pcall(function() slot.icon:InitTexture(spec.tex_override) end)
+    else
+        apply_icon_safe(slot.icon, spec.icon_id or "zftl_ico_hold", "ui_inGame2_white_rect")
+    end
+    slot.icon:SetTextureColor((spec.enabled ~= false) and CLR_ICON_READY or CLR_ICON_LOCKED)
+    slot.icon:Show(true)
+
+    if spec.highlighted then
+        slot.hl:SetTextureColor(spec.hl_color or CLR_HL_ACTIVE)
+        slot.hl:Show(true)
+    else
+        slot.hl:Show(false)
+    end
+
+    if spec.hotkey and spec.hotkey ~= "" then
+        slot.hk:SetText(spec.hotkey)
+        slot.hk:Show(true)
+    else
+        slot.hk:Show(false)
+    end
+
+    if spec.tag and spec.tag ~= "" then
+        slot.tag:SetText(spec.tag)
+        slot.tag:Show(true)
+    else
+        slot.tag:Show(false)
     end
 end
 
+local function make_unit_cmd_spec(u, p_fac, bldg_uid)
+    local name = translate_or(u.display_name, u.id)
+    local icon_tex = (zftl_ui_assets and zftl_ui_assets.get_unit_portrait_texture)
+        and zftl_ui_assets.get_unit_portrait_texture(u.id) or "ui_inGame2_neutral_1"
+
+    local req_tech = u.required_tech
+    local tech_ok = true
+    if req_tech and req_tech ~= "" and req_tech ~= "none" and zftl_tech and zftl_tech.is_researched then
+        tech_ok = zftl_tech.is_researched(p_fac, req_tech) == true
+    end
+
+    local pop_cost = tonumber(u.pop_cost) or ((u.kind == "individual") and 1 or 3)
+    local pop_ok = (not zftl_economy or not zftl_economy.can_add_pop or zftl_economy.can_add_pop(p_fac, pop_cost))
+    local res_ok = (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(p_fac, u))
+
+    local lock_reason = nil
+    if not tech_ok then
+        local tinfo = TECH_INFO[req_tech]
+        lock_reason = "Requires: " .. (tinfo and tinfo.title or tostring(req_tech))
+    elseif not pop_ok then
+        lock_reason = "Requires more Population Cap (Build HQ/Barracks)"
+    elseif not res_ok then
+        lock_reason = "Insufficient resources"
+    end
+
+    local desc = (u.kind == "individual")
+        and "Recruit specialist unit into your faction workforce."
+        or string_format("Recruit Tier %d combat squad (Pop: %d).", tonumber(u.rank_tier) or 1, pop_cost)
+    if lock_reason then
+        desc = desc .. "\n[LOCKED] " .. lock_reason
+    end
+
+    return {
+        tex_override = icon_tex,
+        tag          = (tonumber(u.rank_tier) or 1) > 1 and ("T" .. tostring(u.rank_tier)) or "",
+        title        = "Train " .. name,
+        cost_str     = string_format("%s  |  Time: %ds", format_costs(u), math_floor(tonumber(u.build_time) or 10)),
+        desc         = desc,
+        enabled      = tech_ok and pop_ok and res_ok,
+        on_click     = function(wnd)
+            if zftl_units and zftl_units.enqueue_production then
+                zftl_units.enqueue_production(p_fac, u.id, bldg_uid)
+            end
+            wnd:UpdateEconomyBar()
+            wnd:UpdateSelectionPanel()
+            wnd:RefreshCmdCard()
+        end,
+    }
+end
+
+local function make_tech_cmd_spec(t, p_fac)
+    local info = TECH_INFO[t.id] or { title = translate_or(t.display_name, t.id), tag = "TECH", desc = "Faction upgrade." }
+    local done = zftl_tech and zftl_tech.is_researched and zftl_tech.is_researched(p_fac, t.id)
+    local rq = zftl_tech and zftl_tech.get_research_queue and zftl_tech.get_research_queue(p_fac) or {}
+    local queued = false
+    for i = 1, #rq do
+        if rq[i].tech_id == t.id then
+            queued = true
+            break
+        end
+    end
+
+    local req_bldg = t.required_building
+    local bldg_ok = true
+    if req_bldg and req_bldg ~= "" and req_bldg ~= "none" and zftl_building and zftl_building.has_building_type then
+        bldg_ok = zftl_building.has_building_type(p_fac, req_bldg) == true
+    end
+
+    local req_tech = t.required_tech
+    local tech_ok = true
+    if req_tech and req_tech ~= "" and req_tech ~= "none" and zftl_tech and zftl_tech.is_researched then
+        tech_ok = zftl_tech.is_researched(p_fac, req_tech) == true
+    end
+
+    local res_ok = (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(p_fac, t))
+
+    local lock_reason = nil
+    if done then
+        lock_reason = "Already Researched"
+    elseif queued then
+        lock_reason = "Currently in Research Queue"
+    elseif not bldg_ok then
+        lock_reason = "Requires: " .. (BLDG_NICE_NAME[req_bldg] or tostring(req_bldg))
+    elseif not tech_ok then
+        local pt = TECH_INFO[req_tech]
+        lock_reason = "Requires: " .. (pt and pt.title or tostring(req_tech))
+    elseif not res_ok then
+        lock_reason = "Insufficient resources"
+    end
+
+    local desc = info.desc
+    if lock_reason then
+        desc = desc .. "\n[" .. (done and "COMPLETE" or "STATUS") .. "] " .. lock_reason
+    end
+
+    return {
+        icon_id     = "zftl_ico_" .. tostring(t.id),
+        tag         = done and "OK" or info.tag,
+        title       = info.title,
+        cost_str    = done and "Completed" or string_format("%s  |  Time: %ds", format_costs(t), math_floor(tonumber(t.research_time) or 20)),
+        desc        = desc,
+        enabled     = (not done) and (not queued) and bldg_ok and tech_ok and res_ok,
+        highlighted = done or queued,
+        on_click    = function(wnd)
+            if zftl_tech and zftl_tech.start_research then
+                local ok = zftl_tech.start_research(p_fac, t.id)
+                if zftl_audio then
+                    if ok and zftl_audio.play_train_click then zftl_audio.play_train_click()
+                    elseif (not ok) and zftl_audio.play_error then zftl_audio.play_error() end
+                end
+            end
+            wnd:UpdateEconomyBar()
+            wnd:UpdateSelectionPanel()
+            wnd:RefreshCmdCard()
+        end,
+    }
+end
+
+local function make_trade_cmd_spec(tr, p_fac)
+    local info = TRADE_INFO[tr.id] or { title = translate_or(tr.display_name, tr.id), desc = "Market exchange." }
+    local has_mkt = zftl_economy and zftl_economy.has_trader_access and zftl_economy.has_trader_access(p_fac)
+    local can_aff = zftl_economy and zftl_economy.can_afford and zftl_economy.can_afford(p_fac, tr)
+    local desc = info.desc
+    if not has_mkt then
+        desc = desc .. "\n[LOCKED] Requires active Market."
+    elseif not can_aff then
+        desc = desc .. "\n[LOCKED] Insufficient resources to trade."
+    end
+    return {
+        icon_id  = "zftl_ico_trade_" .. tostring(tr.id),
+        title    = info.title,
+        cost_str = "Cost: " .. format_costs(tr),
+        desc     = desc,
+        enabled  = has_mkt and can_aff,
+        on_click = function(wnd)
+            if zftl_economy and zftl_economy.execute_trade then
+                local ok = zftl_economy.execute_trade(p_fac, tr.id)
+                if zftl_audio then
+                    if ok and zftl_audio.play_train_click then zftl_audio.play_train_click()
+                    elseif (not ok) and zftl_audio.play_error then zftl_audio.play_error() end
+                end
+            end
+            wnd:UpdateEconomyBar()
+            wnd:UpdateSelectionPanel()
+            wnd:RefreshCmdCard()
+        end,
+    }
+end
+
+local function make_build_cmd_spec(bt, is_socket, p_fac, open_sockets)
+    local cfg = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bt) or nil
+    if not cfg then return nil end
+    local nice = BLDG_NICE_NAME[bt] or bt
+    local res_ok = (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(p_fac, cfg))
+
+    local sock_cnt = 0
+    if is_socket and open_sockets then
+        for s = 1, #open_sockets do
+            if open_sockets[s] and open_sockets[s].allowed_map and open_sockets[s].allowed_map[bt] then
+                sock_cnt = sock_cnt + 1
+            end
+        end
+    end
+
+    local sock_ok = (not is_socket) or (sock_cnt > 0)
+    local desc = BLDG_DESCS[bt] or "Construct structure."
+    if is_socket then
+        desc = desc .. string_format("\nOpen matching sockets: %d", sock_cnt)
+    end
+    if not sock_ok then
+        desc = desc .. "\n[LOCKED] No open socket for this structure."
+    elseif not res_ok then
+        desc = desc .. "\n[LOCKED] Insufficient resources."
+    end
+
+    return {
+        icon_id  = "zftl_ico_bldg_" .. bt,
+        tag      = is_socket and tostring(sock_cnt) or "",
+        title    = "Build " .. nice,
+        cost_str = string_format("%s  |  Time: %ds", format_costs(cfg), math_floor(tonumber(cfg.build_time) or 10)),
+        desc     = desc,
+        enabled  = res_ok and sock_ok,
+        on_click = function(wnd)
+            if not res_ok then
+                if zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
+                return
+            end
+            if zftl_audio and zftl_audio.play_train_click then zftl_audio.play_train_click() end
+            if is_socket and zftl_building and zftl_building.start_socket_placement then
+                zftl_building.start_socket_placement(bt)
+            elseif (not is_socket) and zftl_building and zftl_building.start_free_placement then
+                zftl_building.start_free_placement(bt)
+            end
+            wnd:UpdateEconomyBar()
+        end,
+    }
+end
+
 function ZFTL_HudWnd:RefreshCmdCard()
+    if not self.cmd_slots then return end
+    local slots = {}
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+
     local b = cur_selected_bldg and zftl_building and zftl_building.get_building
         and zftl_building.get_building(cur_selected_bldg) or nil
     if b and (b.hp or 0) <= 0 then
@@ -1097,229 +1452,609 @@ function ZFTL_HudWnd:RefreshCmdCard()
         b = nil
     end
 
-    -- Case 1: Owned Building Selected
     if b then
-        local bname = BLDG_NICE_NAME[b.bldg_type] or tostring(b.bldg_type)
-        if self.txt_cmd_header then
-            self.txt_cmd_header:SetText(string_format("%s  [RMB: Rally]", string.upper(bname)))
-        end
+        -- Building Context Page
+        local bt = b.bldg_type
+        if bt == "hq" then
+            local w_tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit("worker_general") or nil
+            if w_tpl then slots[1] = make_unit_cmd_spec(w_tpl, p_fac, b.uid) end
 
-        if b.bldg_type == "hq" then
-            self:SetCtxSlot(1, "+Worker", "train_worker")
-            self:SetCtxSlot(2, "Recruit", "open_recruit_hq")
-            self:SetCtxSlot(3, "Tech", "open_tech")
-            self:SetCtxSlot(4, "Idle Wrk", "cycle_idle")
-            self:SetCtxSlot(5, "Center", "center_bldg")
-            self:SetCtxSlot(6, nil, nil)
-        elseif b.bldg_type == "barracks" then
-            self:SetCtxSlot(1, "Recruit", "open_recruit_barracks")
-            self:SetCtxSlot(2, "+Squad", "train_novice")
-            self:SetCtxSlot(3, "Tech", "open_tech")
-            self:SetCtxSlot(4, "Center", "center_bldg")
-            self:SetCtxSlot(5, "Salvage", "salvage_bldg")
-            self:SetCtxSlot(6, nil, nil)
-        elseif b.bldg_type == "trader_post" then
-            self:SetCtxSlot(1, "Market", "open_market")
-            self:SetCtxSlot(2, "Center", "center_bldg")
-            self:SetCtxSlot(3, "Salvage", "salvage_bldg")
-            self:SetCtxSlot(4, nil, nil)
-            self:SetCtxSlot(5, nil, nil)
-            self:SetCtxSlot(6, nil, nil)
-        elseif b.bldg_type == "workshop" then
-            self:SetCtxSlot(1, "Tech", "open_tech")
-            self:SetCtxSlot(2, "Recruit", "open_recruit_workshop")
-            self:SetCtxSlot(3, "Center", "center_bldg")
-            self:SetCtxSlot(4, "Salvage", "salvage_bldg")
-            self:SetCtxSlot(5, nil, nil)
-            self:SetCtxSlot(6, nil, nil)
-        else
-            self:SetCtxSlot(1, "Center", "center_bldg")
-            self:SetCtxSlot(2, "Salvage", "salvage_bldg")
-            self:SetCtxSlot(3, nil, nil)
-            self:SetCtxSlot(4, nil, nil)
-            self:SetCtxSlot(5, nil, nil)
-            self:SetCtxSlot(6, nil, nil)
-        end
-        return
-    end
+            local nov_tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(p_fac .. "_novice") or nil
+            if nov_tpl then slots[2] = make_unit_cmd_spec(nov_tpl, p_fac, b.uid) end
 
-    -- Case 2: Units Selected (Worker vs Combat Squad)
-    local sel_ids = (zftl_selection and zftl_selection.get_selected_ids) and zftl_selection.get_selected_ids() or {}
-    if #sel_ids > 0 then
-        local workers = get_selected_worker_ids()
-        local is_worker_sel = (#workers > 0)
-        local st = (zftl_units and zftl_units.get_unit_stance) and zftl_units.get_unit_stance(sel_ids[1]) or "aggressive"
+            local t2 = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech("tech_tier_2") or nil
+            if t2 then slots[6] = make_tech_cmd_spec(t2, p_fac) end
 
-        if self.txt_cmd_header then
-            if cur_armed_cmd == "attack_move" then
-                self.txt_cmd_header:SetText(string_format("ATTACK-MOVE [LMB]  [Sel: %d]", #sel_ids))
-            elseif cur_armed_cmd == "patrol" then
-                self.txt_cmd_header:SetText(string_format("PATROL [LMB]  [Sel: %d]", #sel_ids))
-            elseif is_worker_sel then
-                self.txt_cmd_header:SetText(string_format("WORKERS [%d]  [RMB: Gather/Build]", #sel_ids))
-            else
-                self.txt_cmd_header:SetText(string_format("SQUAD [%d]  [RMB: Move/Attack]", #sel_ids))
-            end
-        end
-
-        if is_worker_sel then
-            self:SetCtxSlot(1, "Build [B]", "open_build")
-            self:SetCtxSlot(2, "Auto-Work", "worker_auto")
-            self:SetCtxSlot(3, "Hold [H]", "cmd_hold")
-            self:SetCtxSlot(4, "Heal [T]", "cmd_heal")
-            self:SetCtxSlot(5, "Stop [X]", "cmd_stop")
-            self:SetCtxSlot(6, "Stance:" .. (STANCE_SHORT[st] or "AGG"), "cmd_stance")
-        else
-            self:SetCtxSlot(1, "Atk-Mv [Z]", "cmd_attack_move")
-            self:SetCtxSlot(2, "Hold [H]", "cmd_hold")
-            self:SetCtxSlot(3, "Heal [T]", "cmd_heal")
-            self:SetCtxSlot(4, "Retreat [R]", "cmd_retreat")
-            self:SetCtxSlot(5, "Stop [X]", "cmd_stop")
-            self:SetCtxSlot(6, "Stance:" .. (STANCE_SHORT[st] or "AGG"), "cmd_stance")
-        end
-        return
-    end
-
-    -- Case 3: Nothing Selected
-    if self.txt_cmd_header then
-        self.txt_cmd_header:SetText("SELECT UNITS OR A BUILDING")
-    end
-    self:SetCtxSlot(1, "Select HQ", "select_hq")
-    self:SetCtxSlot(2, "Idle Wrk", "cycle_idle")
-    self:SetCtxSlot(3, "Diplo", "open_diplo")
-    self:SetCtxSlot(4, nil, nil)
-    self:SetCtxSlot(5, nil, nil)
-    self:SetCtxSlot(6, nil, nil)
-end
-
-function ZFTL_HudWnd:OnCtxBtnClicked(idx)
-    local slot = self.ctx_btns and self.ctx_btns[idx]
-    local act = slot and slot.action or nil
-    if not act then return end
-
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-
-    if act == "select_hq" then
-        self:OnBtnSelectHQ()
-    elseif act == "cycle_idle" then
-        self:OnBtnIdle()
-    elseif act == "open_diplo" then
-        self:OnBtnDiplo()
-    elseif act == "open_build" then
-        self:OpenDrawer("build")
-    elseif act == "open_tech" then
-        self:OpenDrawer("tech")
-    elseif act == "open_market" then
-        self:OpenDrawer("market")
-    elseif act == "open_recruit_hq" then
-        cur_recruit_filter = "hq"
-        self:OpenDrawer("recruit")
-    elseif act == "open_recruit_barracks" then
-        cur_recruit_filter = "barracks"
-        self:OpenDrawer("recruit")
-    elseif act == "open_recruit_workshop" then
-        cur_recruit_filter = "workshop"
-        self:OpenDrawer("recruit")
-    elseif act == "train_worker" then
-        if zftl_units and zftl_units.enqueue_production then
-            zftl_units.enqueue_production(p_fac, "worker_general", cur_selected_bldg)
-        end
-        self:UpdateEconomyBar()
-        self:UpdateSelectionPanel()
-    elseif act == "train_novice" then
-        if zftl_units and zftl_units.enqueue_production then
-            zftl_units.enqueue_production(p_fac, p_fac .. "_novice", cur_selected_bldg)
-        end
-        self:UpdateEconomyBar()
-        self:UpdateSelectionPanel()
-    elseif act == "center_bldg" then
-        local b = cur_selected_bldg and zftl_building and zftl_building.get_building
-            and zftl_building.get_building(cur_selected_bldg) or nil
-        if b and b.pos and zftl_camera and zftl_camera.focus_on then
-            zftl_camera.focus_on(b.pos)
-        end
-    elseif act == "salvage_bldg" then
-        if cur_selected_bldg and zftl_building and zftl_building.salvage_building then
-            if zftl_building.salvage_building(cur_selected_bldg) then
-                if zftl_selection and zftl_selection.clear_building_selection then
-                    zftl_selection.clear_building_selection()
+            slots[11] = {
+                icon_id     = "zftl_ico_rally",
+                hotkey      = "R",
+                title       = "Set Rally Point",
+                cost_str    = "LMB on terrain after clicking (or RMB directly)",
+                desc        = "Set destination where newly trained units march.",
+                highlighted = (cur_armed_cmd == "set_rally"),
+                hl_color    = CLR_HL_ARMED,
+                on_click    = function()
+                    if zftl_input and zftl_input.set_armed_command then
+                        zftl_input.set_armed_command(cur_armed_cmd == "set_rally" and nil or "set_rally")
+                    end
+                end,
+            }
+        elseif bt == "barracks" then
+            local avail = zftl_registry and zftl_registry.get_units_for_faction and zftl_registry.get_units_for_faction(p_fac, true) or {}
+            local list = {}
+            for _, u in pairs(avail) do
+                if u.role == "combat" or u.role == "bounty_hunter" or u.role == "leader" then
+                    list[#list + 1] = u
                 end
-                self:CloseAllDrawers()
             end
-        end
-        self:UpdateEconomyBar()
-        self:RefreshCmdCard()
-    elseif act == "worker_auto" then
-        local workers = get_selected_worker_ids()
-        if zftl_workers and zftl_workers.assign_auto_task then
-            for i = 1, #workers do
-                zftl_workers.assign_auto_task(workers[i])
+            table.sort(list, function(x, y)
+                if (x.rank_tier or 1) ~= (y.rank_tier or 1) then
+                    return (x.rank_tier or 1) < (y.rank_tier or 1)
+                end
+                return tostring(x.id) < tostring(y.id)
+            end)
+            for i = 1, math_min(10, #list) do
+                slots[i] = make_unit_cmd_spec(list[i], p_fac, b.uid)
             end
+            local t3 = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech("tech_tier_3") or nil
+            if t3 then slots[11] = make_tech_cmd_spec(t3, p_fac) end
+            local tst = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech("tech_squad_training") or nil
+            if tst then slots[12] = make_tech_cmd_spec(tst, p_fac) end
+
+            slots[14] = {
+                icon_id     = "zftl_ico_rally",
+                hotkey      = "R",
+                title       = "Set Rally Point",
+                cost_str    = "LMB on terrain (or RMB directly)",
+                desc        = "Set destination where recruited squads march.",
+                highlighted = (cur_armed_cmd == "set_rally"),
+                hl_color    = CLR_HL_ARMED,
+                on_click    = function()
+                    if zftl_input and zftl_input.set_armed_command then
+                        zftl_input.set_armed_command(cur_armed_cmd == "set_rally" and nil or "set_rally")
+                    end
+                end,
+            }
+        elseif bt == "trader_post" then
+            local trades = zftl_economy and zftl_economy.get_trades and zftl_economy.get_trades() or {}
+            local order = { "buy_food", "buy_supplies", "sell_supplies", "sell_artifacts", "buy_squad_upgrade" }
+            local sidx = 0
+            for i = 1, #order do
+                local tr = trades[order[i]]
+                if tr then
+                    sidx = sidx + 1
+                    slots[sidx] = make_trade_cmd_spec(tr, p_fac)
+                end
+            end
+            local tr_tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit("trader") or nil
+            if tr_tpl then slots[6] = make_unit_cmd_spec(tr_tpl, p_fac, b.uid) end
+            slots[14] = {
+                icon_id     = "zftl_ico_rally",
+                hotkey      = "R",
+                title       = "Set Rally Point",
+                cost_str    = "LMB on terrain (or RMB directly)",
+                desc        = "Set destination for newly trained traders.",
+                highlighted = (cur_armed_cmd == "set_rally"),
+                hl_color    = CLR_HL_ARMED,
+                on_click    = function()
+                    if zftl_input and zftl_input.set_armed_command then
+                        zftl_input.set_armed_command(cur_armed_cmd == "set_rally" and nil or "set_rally")
+                    end
+                end,
+            }
+        elseif bt == "workshop" then
+            local tech_order = {
+                "tech_tier_2", "tech_fortifications", "tech_detectors_adv",
+                "tech_squad_training", "tech_tier_3", "tech_tier_4",
+            }
+            local sidx = 0
+            for i = 1, #tech_order do
+                local t = zftl_registry and zftl_registry.get_tech and zftl_registry.get_tech(tech_order[i]) or nil
+                if t then
+                    sidx = sidx + 1
+                    slots[sidx] = make_tech_cmd_spec(t, p_fac)
+                end
+            end
+        else
+            slots[1] = {
+                icon_id  = "zftl_ico_bldg_" .. tostring(bt),
+                title    = "Center Camera",
+                cost_str = "Shortcut",
+                desc     = "Focus the tactical camera on this structure.",
+                on_click = function()
+                    if b.pos and zftl_camera and zftl_camera.focus_on then
+                        zftl_camera.focus_on(b.pos)
+                    end
+                end,
+            }
         end
-    elseif act == "cmd_attack_move" then
-        if zftl_input and zftl_input.set_armed_command then
-            zftl_input.set_armed_command(cur_armed_cmd == "attack_move" and nil or "attack_move")
+
+        if bt ~= "hq" then
+            slots[15] = {
+                icon_id  = "zftl_ico_salvage",
+                title    = "Salvage Structure",
+                cost_str = "Refunds 50% Rubles & Supplies",
+                desc     = "Dismantle this structure to reclaim resources and free its socket.",
+                on_click = function(wnd)
+                    if zftl_building and zftl_building.salvage_building then
+                        if zftl_building.salvage_building(b.uid) then
+                            if zftl_selection and zftl_selection.clear_building_selection then
+                                zftl_selection.clear_building_selection()
+                            end
+                        end
+                    end
+                    wnd:UpdateEconomyBar()
+                    wnd:RefreshCmdCard()
+                end,
+            }
         end
-    elseif act == "cmd_patrol" then
-        if zftl_input and zftl_input.set_armed_command then
-            zftl_input.set_armed_command(cur_armed_cmd == "patrol" and nil or "patrol")
+    else
+        local sel_ids = (zftl_selection and zftl_selection.get_selected_ids) and zftl_selection.get_selected_ids() or {}
+        if #sel_ids > 0 then
+            local workers = get_selected_worker_ids()
+            local is_worker_sel = (#workers > 0 and #workers == #sel_ids)
+
+            if is_worker_sel then
+                local open_sockets = (zftl_building and zftl_building.get_available_sockets)
+                    and zftl_building.get_available_sockets(p_fac) or {}
+
+                if worker_page == "tier_a" then
+                    local sock_order = { "hq", "barracks", "trader_post", "workshop", "watchtower" }
+                    for i = 1, #sock_order do
+                        slots[i] = make_build_cmd_spec(sock_order[i], true, p_fac, open_sockets)
+                    end
+                    slots[15] = {
+                        icon_id  = "zftl_ico_back",
+                        hotkey   = "Esc",
+                        title    = "Back",
+                        cost_str = "Return to Worker Actions",
+                        desc     = "Return to the main worker command grid.",
+                        on_click = function(wnd)
+                            worker_page = "main"
+                            wnd:RefreshCmdCard()
+                        end,
+                    }
+                elseif worker_page == "tier_b" then
+                    local def_order = { "sandbag_wall", "barbed_wire", "turret_post", "supply_crate", "minefield" }
+                    for i = 1, #def_order do
+                        slots[i] = make_build_cmd_spec(def_order[i], false, p_fac, nil)
+                    end
+                    slots[15] = {
+                        icon_id  = "zftl_ico_back",
+                        hotkey   = "Esc",
+                        title    = "Back",
+                        cost_str = "Return to Worker Actions",
+                        desc     = "Return to the main worker command grid.",
+                        on_click = function(wnd)
+                            worker_page = "main"
+                            wnd:RefreshCmdCard()
+                        end,
+                    }
+                else
+                    -- Worker Main Page
+                    slots[1] = {
+                        icon_id  = "zftl_ico_build_socket",
+                        hotkey   = "B",
+                        title    = "Socket Buildings",
+                        cost_str = string_format("%d Open Socket(s)", #open_sockets),
+                        desc     = "Open major base structures (HQ, Barracks, Market, Workshop, Watchtower).",
+                        on_click = function(wnd)
+                            worker_page = "tier_a"
+                            wnd:RefreshCmdCard()
+                        end,
+                    }
+                    slots[2] = {
+                        icon_id  = "zftl_ico_build_defense",
+                        hotkey   = "V",
+                        title    = "Field Defenses",
+                        cost_str = "Free Placement",
+                        desc     = "Open field defenses & drop-offs (Sandbags, Wire, Turret, Crate, Mines).",
+                        on_click = function(wnd)
+                            worker_page = "tier_b"
+                            wnd:RefreshCmdCard()
+                        end,
+                    }
+                    slots[3] = {
+                        icon_id  = "zftl_ico_repair",
+                        title    = "Construct / Repair",
+                        cost_str = "Auto-Repair Nearby",
+                        desc     = "Dispatch selected workers to finish or repair the nearest friendly building.",
+                        on_click = function()
+                            local any = false
+                            if zftl_workers and zftl_workers.assign_build then
+                                for i = 1, #workers do
+                                    if zftl_workers.assign_build(workers[i], nil) then any = true end
+                                end
+                            end
+                            if zftl_audio then
+                                if any and zftl_audio.play_task then zftl_audio.play_task(workers[1])
+                                elseif (not any) and zftl_audio.play_error then zftl_audio.play_error() end
+                            end
+                        end,
+                    }
+                    slots[4] = {
+                        icon_id  = "zftl_ico_deposit",
+                        title    = "Deposit / Auto-Work",
+                        cost_str = "Drop-off or Gather",
+                        desc     = "Return carried cargo to nearest depot, or resume auto-gathering.",
+                        on_click = function()
+                            if zftl_workers then
+                                for i = 1, #workers do
+                                    local wid = workers[i]
+                                    if zftl_workers.has_cargo and zftl_workers.has_cargo(wid) and zftl_workers.assign_dropoff then
+                                        zftl_workers.assign_dropoff(wid, nil)
+                                    elseif zftl_workers.assign_auto_task then
+                                        zftl_workers.assign_auto_task(wid)
+                                    end
+                                end
+                            end
+                        end,
+                    }
+                    slots[5] = {
+                        icon_id  = "zftl_ico_stop",
+                        hotkey   = "X",
+                        title    = "Stop",
+                        cost_str = "Cancel Task",
+                        desc     = "Halt current gather, build, or move order.",
+                        on_click = function()
+                            if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
+                            if zftl_workers and zftl_workers.clear_task then
+                                for i = 1, #workers do zftl_workers.clear_task(workers[i]) end
+                            end
+                            if zftl_orders and zftl_orders.issue_stop_selected then zftl_orders.issue_stop_selected() end
+                        end,
+                    }
+                    slots[6] = {
+                        icon_id  = "zftl_ico_heal",
+                        hotkey   = "T",
+                        title    = "Heal Medkit",
+                        cost_str = "Personal Medkit",
+                        desc     = "Use personal medkits on wounded selected workers.",
+                        on_click = function()
+                            if zftl_units and zftl_units.heal_selected_units then zftl_units.heal_selected_units() end
+                        end,
+                    }
+                    slots[7] = {
+                        icon_id  = "zftl_ico_hold",
+                        hotkey   = "H",
+                        title    = "Hold Position",
+                        cost_str = "Stand Ground",
+                        desc     = "Hold current position without chasing targets.",
+                        on_click = function()
+                            if zftl_orders and zftl_orders.issue_hold_selected then zftl_orders.issue_hold_selected() end
+                        end,
+                    }
+                    slots[8] = {
+                        icon_id  = "zftl_ico_retreat",
+                        hotkey   = "C",
+                        title    = "Retreat to HQ",
+                        cost_str = "Emergency Withdraw",
+                        desc     = "Sprint selected workers back to friendly HQ.",
+                        on_click = function()
+                            if zftl_orders and zftl_orders.issue_retreat_selected then zftl_orders.issue_retreat_selected() end
+                        end,
+                    }
+                end
+            else
+                -- Combat Unit / Squad Selection (5x3 Grid)
+                local st   = (zftl_units and zftl_units.get_unit_stance) and zftl_units.get_unit_stance(sel_ids[1]) or "aggressive"
+                local form = (zftl_orders and zftl_orders.get_selected_formation) and zftl_orders.get_selected_formation() or "box"
+
+                -- Row 1: Actions
+                slots[1] = {
+                    icon_id     = "zftl_ico_attack_move",
+                    hotkey      = "Z",
+                    title       = "Attack-Move",
+                    cost_str    = "Left-Click Target Terrain",
+                    desc        = "March toward destination and engage hostiles along the way.",
+                    highlighted = (cur_armed_cmd == "attack_move"),
+                    hl_color    = CLR_HL_ARMED,
+                    on_click    = function()
+                        if zftl_input and zftl_input.set_armed_command then
+                            zftl_input.set_armed_command(cur_armed_cmd == "attack_move" and nil or "attack_move")
+                        end
+                    end,
+                }
+                slots[2] = {
+                    icon_id     = "zftl_ico_patrol",
+                    hotkey      = "G",
+                    title       = "Patrol",
+                    cost_str    = "Left-Click Patrol Endpoint",
+                    desc        = "Patrol back and forth between current position and destination.",
+                    highlighted = (cur_armed_cmd == "patrol"),
+                    hl_color    = CLR_HL_ARMED,
+                    on_click    = function()
+                        if zftl_input and zftl_input.set_armed_command then
+                            zftl_input.set_armed_command(cur_armed_cmd == "patrol" and nil or "patrol")
+                        end
+                    end,
+                }
+                slots[3] = {
+                    icon_id  = "zftl_ico_hold",
+                    hotkey   = "H",
+                    title    = "Hold Position",
+                    cost_str = "Instant Order",
+                    desc     = "Hold current position and engage enemies within firing range.",
+                    on_click = function()
+                        if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
+                        if zftl_orders and zftl_orders.issue_hold_selected then zftl_orders.issue_hold_selected() end
+                    end,
+                }
+                slots[4] = {
+                    icon_id  = "zftl_ico_heal",
+                    hotkey   = "T",
+                    title    = "Heal Medkit",
+                    cost_str = "Personal Medkit (+50% HP)",
+                    desc     = "Command wounded selected stalkers to apply a medkit.",
+                    on_click = function()
+                        if zftl_units and zftl_units.heal_selected_units then zftl_units.heal_selected_units() end
+                    end,
+                }
+                slots[5] = {
+                    icon_id  = "zftl_ico_stop",
+                    hotkey   = "X",
+                    title    = "Stop",
+                    cost_str = "Instant Order",
+                    desc     = "Cancel active movement and clear current orders.",
+                    on_click = function()
+                        if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
+                        if zftl_orders and zftl_orders.issue_stop_selected then zftl_orders.issue_stop_selected() end
+                    end,
+                }
+
+                -- Row 2: Stances + Retreat
+                slots[6] = {
+                    icon_id     = "zftl_ico_stance_agg",
+                    tag         = "AGG",
+                    title       = "Stance: Aggressive",
+                    cost_str    = (st == "aggressive") and "Active Stance" or "Click to Set",
+                    desc        = "Actively engage and pursue nearby enemies on sight.",
+                    highlighted = (st == "aggressive"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_stance_selected then zftl_orders.set_stance_selected("aggressive") end
+                    end,
+                }
+                slots[7] = {
+                    icon_id     = "zftl_ico_stance_def",
+                    tag         = "DEF",
+                    title       = "Stance: Defensive",
+                    cost_str    = (st == "defensive") and "Active Stance" or "Click to Set",
+                    desc        = "Engage enemies within medium range without over-pursuing.",
+                    highlighted = (st == "defensive"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_stance_selected then zftl_orders.set_stance_selected("defensive") end
+                    end,
+                }
+                slots[8] = {
+                    icon_id     = "zftl_ico_stance_stand",
+                    tag         = "STD",
+                    title       = "Stance: Stand Ground",
+                    cost_str    = (st == "stand_ground") and "Active Stance" or "Click to Set",
+                    desc        = "Fire on nearby threats without leaving assigned position.",
+                    highlighted = (st == "stand_ground"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_stance_selected then zftl_orders.set_stance_selected("stand_ground") end
+                    end,
+                }
+                slots[9] = {
+                    icon_id     = "zftl_ico_stance_pass",
+                    tag         = "PAS",
+                    title       = "Stance: Passive",
+                    cost_str    = (st == "passive") and "Active Stance" or "Click to Set",
+                    desc        = "Hold fire and ignore enemies unless directly ordered.",
+                    highlighted = (st == "passive"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_stance_selected then zftl_orders.set_stance_selected("passive") end
+                    end,
+                }
+                slots[10] = {
+                    icon_id  = "zftl_ico_retreat",
+                    hotkey   = "C",
+                    title    = "Retreat",
+                    cost_str = "Withdraw to HQ",
+                    desc     = "Disengage immediately and fall back to friendly Town Center.",
+                    on_click = function()
+                        if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
+                        if zftl_orders and zftl_orders.issue_retreat_selected then zftl_orders.issue_retreat_selected() end
+                    end,
+                }
+
+                -- Row 3: Formations
+                slots[11] = {
+                    icon_id     = "zftl_ico_form_line",
+                    tag         = "LINE",
+                    title       = "Formation: Line",
+                    cost_str    = (form == "line") and "Active Formation" or "Click to Set",
+                    desc        = "Arrange squad in a broad firing line perpendicular to movement.",
+                    highlighted = (form == "line"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_formation_selected then zftl_orders.set_formation_selected("line") end
+                    end,
+                }
+                slots[12] = {
+                    icon_id     = "zftl_ico_form_box",
+                    tag         = "BOX",
+                    title       = "Formation: Box",
+                    cost_str    = (form == "box") and "Active Formation" or "Click to Set",
+                    desc        = "Compact column/box formation ideal for roads and corridors.",
+                    highlighted = (form == "box"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_formation_selected then zftl_orders.set_formation_selected("box") end
+                    end,
+                }
+                slots[13] = {
+                    icon_id     = "zftl_ico_form_spread",
+                    tag         = "SPRD",
+                    title       = "Formation: Spread",
+                    cost_str    = (form == "spread") and "Active Formation" or "Click to Set",
+                    desc        = "Loose skirmish dispersion to minimize grenade/explosive damage.",
+                    highlighted = (form == "spread"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_formation_selected then zftl_orders.set_formation_selected("spread") end
+                    end,
+                }
+                slots[14] = {
+                    icon_id     = "zftl_ico_form_flank",
+                    tag         = "FLNK",
+                    title       = "Formation: Flank",
+                    cost_str    = (form == "flank") and "Active Formation" or "Click to Set",
+                    desc        = "Split into two flanking wings around the target destination.",
+                    highlighted = (form == "flank"),
+                    on_click    = function()
+                        if zftl_orders and zftl_orders.set_formation_selected then zftl_orders.set_formation_selected("flank") end
+                    end,
+                }
+            end
+        else
+            -- Nothing Selected: Quick Shortcuts
+            slots[1] = {
+                icon_id  = "zftl_ico_bldg_hq",
+                hotkey   = "Home",
+                title    = "Select HQ",
+                cost_str = "Camera & Selection",
+                desc     = "Select your Town Center (HQ) and focus camera on base.",
+                on_click = function(wnd) wnd:OnBtnSelectHQ() end,
+            }
+            slots[2] = {
+                icon_id  = "zftl_ico_idle_worker",
+                hotkey   = ".",
+                title    = "Idle Worker",
+                cost_str = "Cycle Workers",
+                desc     = "Select and focus on the next idle worker.",
+                on_click = function(wnd) wnd:OnBtnIdle() end,
+            }
+            slots[3] = {
+                icon_id  = "zftl_ico_diplomacy",
+                title    = "Diplomacy",
+                cost_str = "Open PDA Diplomacy",
+                desc     = "Inspect faction relations, propose truces/alliances, or declare war.",
+                on_click = function(wnd) wnd:OnBtnDiplo() end,
+            }
         end
-    elseif act == "cmd_hold" then
-        if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
-        if zftl_orders and zftl_orders.issue_hold_selected then zftl_orders.issue_hold_selected() end
-    elseif act == "cmd_heal" then
-        if zftl_units and zftl_units.heal_selected_units then
-            zftl_units.heal_selected_units()
-        end
-    elseif act == "cmd_stop" then
-        if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
-        if zftl_orders and zftl_orders.issue_stop_selected then zftl_orders.issue_stop_selected() end
-    elseif act == "cmd_retreat" then
-        if zftl_input and zftl_input.set_armed_command then zftl_input.set_armed_command(nil) end
-        if zftl_orders and zftl_orders.issue_retreat_selected then zftl_orders.issue_retreat_selected() end
-    elseif act == "cmd_stance" then
-        if zftl_orders and zftl_orders.cycle_stance_selected then
-            zftl_orders.cycle_stance_selected()
-            self:RefreshCmdCard()
-        end
+    end
+
+    for i = 1, MAX_CMD_SLOTS do
+        self:SetCmdSlot(i, slots[i])
     end
 end
 
-function ZFTL_HudWnd:OpenDrawer(kind)
-    local panel_map = {
-        recruit = self.recruit_panel,
-        market  = self.market_panel,
-        build   = self.build_panel,
-        tech    = self.tech_panel,
-        diplo   = self.diplo_panel,
-    }
-    local target = panel_map[kind]
-    if not target then return end
-    local show = not target:IsShown()
-    self:CloseAllDrawers()
-    target:Show(show)
-    if show then
-        if kind == "recruit" then
-            self:RefreshRecruitPanel()
-        elseif kind == "market" then
-            self:RefreshMarketPanel()
-        elseif kind == "build" then
-            self:RefreshBuildPanel()
-        elseif kind == "tech" then
-            self:RefreshTechPanel()
-        elseif kind == "diplo" then
-            self:RefreshDiploPanel()
+function ZFTL_HudWnd:OnCmdSlotClicked(idx)
+    local slot = self.cmd_slots and self.cmd_slots[idx]
+    local spec = slot and slot.spec or nil
+    if not spec then return end
+    if spec.enabled == false then
+        if zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
+        return
+    end
+    if type(spec.on_click) == "function" then
+        spec.on_click(self)
+    end
+end
+
+function ZFTL_HudWnd:OnQueueCancelEntry(entry)
+    if not entry then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local ok = false
+    if entry.kind == "unit" and zftl_units and zftl_units.cancel_production then
+        ok = zftl_units.cancel_production(p_fac, entry.q_idx)
+    elseif entry.kind == "tech" and zftl_tech and zftl_tech.cancel_research then
+        ok = zftl_tech.cancel_research(p_fac, entry.q_idx)
+    end
+    if zftl_audio then
+        if ok and zftl_audio.play_ui_click then zftl_audio.play_ui_click()
+        elseif (not ok) and zftl_audio.play_error then zftl_audio.play_error() end
+    end
+    self:UpdateEconomyBar()
+    self:UpdateSelectionPanel()
+    self:RefreshCmdCard()
+end
+
+-- ---------------------------------------------------------------------------
+-- Instant Hover Tooltip Evaluation
+-- ---------------------------------------------------------------------------
+function ZFTL_HudWnd:UpdateTooltip()
+    if not self.cmd_tooltip then return end
+    local hover_title, hover_cost, hover_desc = nil, nil, nil
+
+    if self.cmd_slots then
+        for i = 1, MAX_CMD_SLOTS do
+            local s = self.cmd_slots[i]
+            if s and s.spec and s.btn:IsShown() and s.btn:IsCursorOverWindow() then
+                local hk_txt = (s.spec.hotkey and s.spec.hotkey ~= "") and ("  [" .. s.spec.hotkey .. "]") or ""
+                hover_title = (s.spec.title or "") .. hk_txt
+                hover_cost  = s.spec.cost_str or ""
+                hover_desc  = s.spec.desc or ""
+                break
+            end
         end
+    end
+
+    if (not hover_title) and self.q_active_entry and self.q_active_btn and self.q_active_btn:IsShown() and self.q_active_btn:IsCursorOverWindow() then
+        hover_title = "Cancel & Refund: " .. tostring(self.q_active_entry.name or "")
+        hover_cost  = "Click to cancel active " .. (self.q_active_entry.kind == "tech" and "research" or "training")
+        hover_desc  = "Refunds 100% of spent resources."
+    end
+
+    if (not hover_title) and self.q_slots then
+        for i = 1, MAX_QUEUE_SLOTS do
+            local qs = self.q_slots[i]
+            if qs and qs.entry and qs.btn:IsShown() and qs.btn:IsCursorOverWindow() then
+                hover_title = "Cancel & Refund: " .. tostring(qs.entry.name or "")
+                hover_cost  = "Queued Slot #" .. tostring(i + 1)
+                hover_desc  = "Click to remove from queue and refund 100% of resources."
+                break
+            end
+        end
+    end
+
+    if (not hover_title) and self.btn_idle and self.btn_idle:IsCursorOverWindow() then
+        hover_title = "Cycle Idle Worker  [.]"
+        hover_cost  = "Camera & Selection"
+        hover_desc  = "Select and focus the camera on the next idle worker."
+    elseif (not hover_title) and self.btn_diplo and self.btn_diplo:IsCursorOverWindow() then
+        hover_title = "Faction Diplomacy"
+        hover_cost  = "PDA Diplomacy Tab"
+        hover_desc  = "View faction relations, propose truces/alliances, or declare war."
+    elseif (not hover_title) and self.btn_exit and self.btn_exit:IsCursorOverWindow() then
+        hover_title = "Game Menu  [Esc]"
+        hover_cost  = "Pause / Main Menu"
+        hover_desc  = "Open the S.T.A.L.K.E.R. pause and settings menu."
+    elseif (not hover_title) and self.btn_mm_pda and self.btn_mm_pda:IsCursorOverWindow() then
+        hover_title = "Command PDA  [P / Tab]"
+        hover_cost  = "Full Tactical Map & Intel"
+        hover_desc  = "Toggle the full-screen 2D Command PDA."
+    elseif (not hover_title) and self.btn_mm_econ and self.btn_mm_econ:IsCursorOverWindow() then
+        hover_title = "Minimap Filter: Resources / Econ"
+        hover_cost  = (mm_filter_mode == "econ") and "Active (Click to Show All)" or "Click to Filter"
+        hover_desc  = "Show only resource nodes, drop-off depots, and workers on the minimap."
+    elseif (not hover_title) and self.btn_mm_combat and self.btn_mm_combat:IsCursorOverWindow() then
+        hover_title = "Minimap Filter: Combat / Tactical"
+        hover_cost  = (mm_filter_mode == "combat") and "Active (Click to Show All)" or "Click to Filter"
+        hover_desc  = "Show only combat units, buildings, and strategic zones on the minimap."
+    end
+
+    if hover_title then
+        self.tt_title:SetText(hover_title)
+        self.tt_cost:SetText(hover_cost or "")
+        self.tt_desc:SetText(hover_desc or "")
+        self.cmd_tooltip:Show(true)
+    else
+        self.cmd_tooltip:Show(false)
     end
 end
 
 -- ---------------------------------------------------------------------------
--- Top Bar & Drawer Button Handlers
+-- Top Bar, Minimap Filters & Inspector Button Handlers
 -- ---------------------------------------------------------------------------
-function ZFTL_HudWnd:OnSelCardClicked(idx)
-    local card = self.sel_cards and self.sel_cards[idx]
-    if card and card.npc_id and zftl_selection and zftl_selection.select_single_by_id then
-        zftl_selection.select_single_by_id(card.npc_id, true)
+function ZFTL_HudWnd:OnGroupTileClicked(idx)
+    local tile = self.grp_tiles and self.grp_tiles[idx]
+    if not (tile and tile.npc_id and zftl_selection) then return end
+    if zftl_input and zftl_input.is_shift_down and zftl_input.is_shift_down() then
+        if zftl_selection.deselect_by_id then
+            zftl_selection.deselect_by_id(tile.npc_id)
+        end
+    elseif zftl_selection.select_single_by_id then
+        zftl_selection.select_single_by_id(tile.npc_id, false)
     end
 end
 
@@ -1331,40 +2066,16 @@ function ZFTL_HudWnd:OnBtnIdle()
 end
 
 function ZFTL_HudWnd:OnBtnSelectHQ()
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local hq = zftl_building and zftl_building.get_hq and zftl_building.get_hq(p_fac) or nil
-    if hq then
-        if zftl_selection and zftl_selection.select_building then
-            zftl_selection.select_building(hq.uid)
-        end
-        if hq.pos and zftl_camera and zftl_camera.focus_on then
-            zftl_camera.focus_on(hq.pos)
-        end
-    end
+    select_hq_and_focus()
 end
 
 function ZFTL_HudWnd:OnBtnDiplo()
-    self:OpenDrawer("diplo")
-end
-
-function ZFTL_HudWnd:OnBtnRecruitClose()
-    if self.recruit_panel then self.recruit_panel:Show(false) end
-end
-
-function ZFTL_HudWnd:OnBtnMarketClose()
-    if self.market_panel then self.market_panel:Show(false) end
-end
-
-function ZFTL_HudWnd:OnBtnBuildClose()
-    if self.build_panel then self.build_panel:Show(false) end
-end
-
-function ZFTL_HudWnd:OnBtnTechClose()
-    if self.tech_panel then self.tech_panel:Show(false) end
-end
-
-function ZFTL_HudWnd:OnBtnDiploClose()
-    if self.diplo_panel then self.diplo_panel:Show(false) end
+    if not zftl_pda then return end
+    if zftl_pda.is_open and zftl_pda.is_open() and zftl_pda.get_active_tab and zftl_pda.get_active_tab() == 4 then
+        if zftl_pda.close then zftl_pda.close() end
+    elseif zftl_pda.open then
+        zftl_pda.open(4)
+    end
 end
 
 function ZFTL_HudWnd:OnBtnReset()
@@ -1377,6 +2088,24 @@ function ZFTL_HudWnd:OnBtnMenu()
     if exec_console_cmd then
         exec_console_cmd("main_menu on")
     end
+end
+
+function ZFTL_HudWnd:OnBtnMmPda()
+    if zftl_pda and zftl_pda.toggle then
+        zftl_pda.toggle()
+    end
+end
+
+function ZFTL_HudWnd:OnBtnMmEcon()
+    mm_filter_mode = (mm_filter_mode == "econ") and "all" or "econ"
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+    self:UpdateMinimap()
+end
+
+function ZFTL_HudWnd:OnBtnMmCombat()
+    mm_filter_mode = (mm_filter_mode == "combat") and "all" or "combat"
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+    self:UpdateMinimap()
 end
 
 function ZFTL_HudWnd:OnDbgFreeze()
@@ -1429,93 +2158,8 @@ function ZFTL_HudWnd:OnBtnMatchClose()
     if self.match_panel then self.match_panel:Show(false) end
 end
 
-function ZFTL_HudWnd:OnDiploAction(idx, action)
-    local row = self.diplo_rows and self.diplo_rows[idx]
-    if not (row and row.faction_id and zftl_factions) then return end
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local target = row.faction_id
-    if action == "vision" then
-        local cur_v = zftl_factions.has_shared_vision and zftl_factions.has_shared_vision(p_fac, target)
-        if zftl_factions.set_shared_vision then
-            zftl_factions.set_shared_vision(p_fac, target, not cur_v)
-        end
-    elseif zftl_factions.propose_diplomacy then
-        local ok, reason = zftl_factions.propose_diplomacy(p_fac, target, action)
-        if self.txt_diplo_status then
-            self.txt_diplo_status:SetText(tostring(reason or (ok and "Updated" or "Rejected")))
-        end
-    end
-    self:RefreshDiploPanel()
-    self:UpdateEconomyBar()
-end
-
-function ZFTL_HudWnd:OnBuildItemClicked(idx)
-    local item = self.build_items and self.build_items[idx]
-    if not (item and item.bldg_type and zftl_building) then return end
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(item.bldg_type) or nil
-    if tpl and zftl_economy and zftl_economy.can_afford and not zftl_economy.can_afford(p_fac, tpl) then
-        if zftl_audio and zftl_audio.play_error then zftl_audio.play_error() end
-        if self.txt_build_status then
-            self.txt_build_status:SetText("Insufficient resources for " .. tostring(BLDG_NICE_NAME[item.bldg_type] or item.bldg_type) .. "!")
-        end
-        return
-    end
-    if zftl_audio and zftl_audio.play_train_click then zftl_audio.play_train_click() end
-    if item.kind == "socket" and zftl_building.start_socket_placement then
-        -- Interactive Socket Selection: close drawer & highlight valid sockets on the map!
-        zftl_building.start_socket_placement(item.bldg_type)
-        if self.build_panel then self.build_panel:Show(false) end
-    elseif item.kind == "defense" and zftl_building.start_free_placement then
-        zftl_building.start_free_placement(item.bldg_type)
-        if self.build_panel then self.build_panel:Show(false) end
-    end
-    self:UpdateEconomyBar()
-end
-
-function ZFTL_HudWnd:OnTechItemClicked(idx)
-    local item = self.tech_items and self.tech_items[idx]
-    if not (item and item.tech_id and zftl_tech and zftl_tech.start_research) then return end
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local ok = zftl_tech.start_research(p_fac, item.tech_id)
-    if zftl_audio then
-        if ok and zftl_audio.play_train_click then
-            zftl_audio.play_train_click()
-        elseif (not ok) and zftl_audio.play_error then
-            zftl_audio.play_error()
-        end
-    end
-    self:RefreshTechPanel()
-    self:UpdateEconomyBar()
-end
-
-function ZFTL_HudWnd:OnRecruitItemClicked(idx)
-    local item = self.recruit_items and self.recruit_items[idx]
-    if not (item and item.template_id and zftl_units and zftl_units.enqueue_production) then return end
-    local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
-    zftl_units.enqueue_production(p_fac, item.template_id, cur_selected_bldg)
-    self:RefreshRecruitPanel()
-    self:UpdateEconomyBar()
-end
-
-function ZFTL_HudWnd:OnMarketItemClicked(idx)
-    local item = self.market_items and self.market_items[idx]
-    if not (item and item.trade_id and zftl_economy and zftl_economy.execute_trade) then return end
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local ok = zftl_economy.execute_trade(p_fac, item.trade_id)
-    if zftl_audio then
-        if ok and zftl_audio.play_train_click then
-            zftl_audio.play_train_click()
-        elseif (not ok) and zftl_audio.play_error then
-            zftl_audio.play_error()
-        end
-    end
-    self:RefreshMarketPanel()
-    self:UpdateEconomyBar()
-end
-
 -- ---------------------------------------------------------------------------
--- Keyboard & Mouse Routing (Esc -> Cancel Modes -> Anomaly Pause Menu)
+-- Keyboard & Mouse Routing
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
     local res         = CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
@@ -1523,21 +2167,18 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
     local is_released = (keyboard_action == ui_events.WINDOW_KEY_RELEASED)
 
     if is_pressed then
-        -- Live 2D RTS Command PDA map clicks (LMB = jump camera, RMB = move order)
         if (dik == DIK_keys.MOUSE_1 or dik == DIK_keys.MOUSE_2) and zftl_pda and zftl_pda.is_open and zftl_pda.is_open() then
             if zftl_pda.handle_map_click and zftl_pda.handle_map_click(dik == DIK_keys.MOUSE_2) then
                 return true
             end
         end
 
-        -- Interactive Minimap Clicks (LMB = pan camera, RMB = Move/Attack-Move)
         if (dik == DIK_keys.MOUSE_1 or dik == DIK_keys.MOUSE_2) and self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then
             if self:HandleMinimapClick(dik == DIK_keys.MOUSE_2) then
                 return true
             end
         end
 
-        -- Escape: cancel active placement / armed command / open drawer -> else open Pause Main Menu
         if dik == DIK_keys.DIK_ESCAPE and (time_global() - opened_tg > 200) then
             local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
             if pstate and pstate.active and zftl_building.cancel_free_placement then
@@ -1548,16 +2189,17 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
                 zftl_input.set_armed_command(nil)
                 return true
             end
+            if worker_page ~= "main" then
+                worker_page = "main"
+                self:RefreshCmdCard()
+                return true
+            end
             if zftl_sdk_studio and zftl_sdk_studio.is_open and zftl_sdk_studio.is_open() then
                 zftl_sdk_studio.close()
                 return true
             end
             if zftl_pda and zftl_pda.is_open and zftl_pda.is_open() then
                 zftl_pda.close()
-                return true
-            end
-            if self:HasAnyOpenDrawer() then
-                self:CloseAllDrawers()
                 return true
             end
             if exec_console_cmd then
@@ -1575,7 +2217,7 @@ function ZFTL_HudWnd:OnKeyboard(dik, keyboard_action)
 end
 
 -- ---------------------------------------------------------------------------
--- 2D World Overlays: Units (+ Occluded Silhouettes), Zones, Buildings, Nodes, Sockets
+-- 2D World Overlays
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:UpdateUnitMarkers()
     if not (self.markers and zftl_units and zftl_raycast) then return end
@@ -1606,20 +2248,19 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
         local fog_vis = (not fog_on) or u.is_friendly or
             (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
         if fog_vis and p and p.z > 0.5 and p.z <= MAX_MARKER_DEPTH
-            and p.x >= 4 and p.x <= 1020 and p.y >= 46 and p.y <= 648 then
+            and p.x >= 4 and p.x <= 1020 and p.y >= 42 and p.y <= 604 then
             slot           = slot + 1
             local m        = self.markers[slot]
 
             local is_sel   = u.is_friendly and zftl_selection and zftl_selection.is_selected(u.id)
             local is_wrk   = u.is_friendly and zftl_workers and zftl_workers.is_worker_role and
-            zftl_workers.is_worker_role(u.role)
+                zftl_workers.is_worker_role(u.role)
             local is_occl  = occluded_units[u.id] == true
             local hp       = math_max(0.0, math_min(1.0, u.hp or 1.0))
 
             local bar_w    = is_sel and 26 or 20
             local fill_w   = math_max(1, (bar_w - 2) * hp)
 
-            -- Floating World Task Status Label (e.g., BUILDING 45%, SALVAGING 60%, BUTCHERING 80%)
             local task_lbl = u.is_friendly and zftl_workers and zftl_workers.get_task_status_label
                 and zftl_workers.get_task_status_label(u.id) or nil
             if m.task and task_lbl and task_lbl ~= "" then
@@ -1632,14 +2273,12 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
                 m.task:Show(false)
             end
 
-            -- HP Bar Background
             scratch_pos:set(p.x - bar_w * 0.5, p.y - 6)
             scratch_size:set(bar_w, 5)
             m.bg:SetWndPos(scratch_pos)
             m.bg:SetWndSize(scratch_size)
             m.bg:Show(true)
 
-            -- HP Bar Fill (Workers = Amber-Gold, Fighters = Green, Hostiles = Red)
             scratch_pos:set(p.x - bar_w * 0.5 + 1, p.y - 5)
             scratch_size:set(fill_w, 3)
             m.fill:SetWndPos(scratch_pos)
@@ -1657,7 +2296,6 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
             end
             m.fill:Show(true)
 
-            -- Rank Pip (Amber for Workers, tier color for Combat units)
             if u.is_friendly and (is_wrk or is_sel or (u.rank_tier and u.rank_tier >= 2)) then
                 scratch_pos:set(p.x - bar_w * 0.5 - 5, p.y - 6)
                 m.pip:SetWndPos(scratch_pos)
@@ -1667,7 +2305,6 @@ function ZFTL_HudWnd:UpdateUnitMarkers()
                 m.pip:Show(false)
             end
 
-            -- Bright Selection Underline Bracket
             if is_sel then
                 scratch_pos:set(p.x - (bar_w + 4) * 0.5, p.y + 1)
                 scratch_size:set(bar_w + 4, 2)
@@ -1703,7 +2340,7 @@ function ZFTL_HudWnd:UpdateDamagePopups(dt)
             local visible = (not fog_on) or entry.is_friendly or (not entry.entity_id) or
                 (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, entry.entity_id))
             local ui = visible and zftl_raycast and zftl_raycast.world_to_ui(entry.pos, false) or nil
-            if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 46 and ui.y <= 650 then
+            if ui and ui.x >= 10 and ui.x <= 1014 and ui.y >= 42 and ui.y <= 604 then
                 scratch_pos:set(ui.x - 22, ui.y - 9)
                 w:SetWndPos(scratch_pos)
                 w:SetText(entry.text)
@@ -1750,13 +2387,12 @@ function ZFTL_HudWnd:UpdateZoneBanners()
         local ui  = projected[i]
         local z   = zones[i]
         local vis = (not fog_on) or (z.owner == p_fac) or
-        (zftl_fog.is_pos_explored and zftl_fog.is_pos_explored(p_fac, z.pos))
-        if vis and ui and ui.z > 0.5 and ui.z <= 260.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 48 and ui.y <= 640 then
+            (zftl_fog.is_pos_explored and zftl_fog.is_pos_explored(p_fac, z.pos))
+        if vis and ui and ui.z > 0.5 and ui.z <= 260.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 42 and ui.y <= 600 then
             slot = slot + 1
             local zb = self.zone_banners[slot]
 
-            local short = (game and game.translate_string and game.translate_string(z.display_name)) or z.id
-            if short == z.display_name then short = z.id end
+            local short = translate_or(z.display_name, z.id)
             if #short > 14 then short = string.sub(short, 1, 14) end
 
             local status_tag = z.contested and "CONTEST" or (z.owner or "NEUT")
@@ -1766,7 +2402,6 @@ function ZFTL_HudWnd:UpdateZoneBanners()
             zb.bg:SetWndPos(scratch_pos)
             zb.bg:Show(true)
 
-            scratch_pos:set(ui.x - 55, ui.y - 12)
             zb.txt:SetWndPos(scratch_pos)
             zb.txt:SetText(string_format("%s [%s %d%%]", short, string.upper(string.sub(status_tag, 1, 4)), prog))
             zb.txt:Show(true)
@@ -1810,7 +2445,7 @@ function ZFTL_HudWnd:UpdateBldgMarkers()
     for _, b in pairs(bldgs) do
         if b and b.pos and (b.hp or 0) > 0 then
             local vis = (b.faction_id == p_fac) or (not fog_on) or
-            (zftl_fog.is_pos_visible and zftl_fog.is_pos_visible(p_fac, b.pos))
+                (zftl_fog.is_pos_visible and zftl_fog.is_pos_visible(p_fac, b.pos))
             if vis then
                 list[#list + 1] = b
                 positions[#positions + 1] = vector():set(b.pos.x, b.pos.y + 2.8, b.pos.z)
@@ -1827,7 +2462,7 @@ function ZFTL_HudWnd:UpdateBldgMarkers()
     for i = 1, #list do
         if slot >= MAX_BLDG_MARKERS then break end
         local ui = projected[i]
-        if ui and ui.z > 0.5 and ui.z <= 220.0 and ui.x >= 16 and ui.x <= 1008 and ui.y >= 48 and ui.y <= 644 then
+        if ui and ui.z > 0.5 and ui.z <= 220.0 and ui.x >= 16 and ui.x <= 1008 and ui.y >= 42 and ui.y <= 604 then
             slot         = slot + 1
             local bm     = self.bldg_markers[slot]
             local b      = list[i]
@@ -1858,7 +2493,6 @@ function ZFTL_HudWnd:UpdateBldgMarkers()
         self.bldg_markers[i].txt:Show(false)
     end
 
-    -- Project 2D Rally Flag / Marker for currently selected player production building
     if self.rally_bg and self.rally_txt then
         local show_rally = false
         local sb = cur_selected_bldg and zftl_building.get_building and zftl_building.get_building(cur_selected_bldg) or nil
@@ -1866,7 +2500,7 @@ function ZFTL_HudWnd:UpdateBldgMarkers()
             and (sb.bldg_type == "hq" or sb.bldg_type == "barracks" or sb.bldg_type == "workshop" or sb.bldg_type == "trader_post") then
             local rpos = vector():set(sb.rally_pos.x, (sb.rally_pos.y or 0) + 1.4, sb.rally_pos.z)
             local rui = zftl_raycast.world_to_ui(rpos, false)
-            if rui and rui.z > 0.5 and rui.z <= 240.0 and rui.x >= 16 and rui.x <= 1008 and rui.y >= 48 and rui.y <= 644 then
+            if rui and rui.z > 0.5 and rui.z <= 240.0 and rui.x >= 16 and rui.x <= 1008 and rui.y >= 42 and rui.y <= 604 then
                 scratch_pos:set(rui.x - 38, rui.y - 10)
                 self.rally_bg:SetWndPos(scratch_pos)
                 self.rally_txt:SetWndPos(scratch_pos)
@@ -1882,7 +2516,6 @@ function ZFTL_HudWnd:UpdateBldgMarkers()
     end
 end
 
--- Visible Color-Coded World Resource Nodes (ONLY shown once scouted/discovered in FoW!)
 function ZFTL_HudWnd:UpdateNodeMarkers()
     if not (self.node_markers and zftl_workers and zftl_workers.get_nodes and zftl_raycast) then
         self:HideAllNodeMarkers()
@@ -1912,7 +2545,7 @@ function ZFTL_HudWnd:UpdateNodeMarkers()
     for i = 1, #list do
         if slot >= MAX_NODE_MARKERS then break end
         local ui = projected[i]
-        if ui and ui.z > 0.5 and ui.z <= 220.0 and ui.x >= 16 and ui.x <= 1008 and ui.y >= 48 and ui.y <= 644 then
+        if ui and ui.z > 0.5 and ui.z <= 220.0 and ui.x >= 16 and ui.x <= 1008 and ui.y >= 42 and ui.y <= 604 then
             slot       = slot + 1
             local nm   = self.node_markers[slot]
             local node = list[i]
@@ -1936,7 +2569,6 @@ function ZFTL_HudWnd:UpdateNodeMarkers()
     end
 end
 
--- Visible Clickable Building Sockets (shown when Worker is placing a Tier A socket structure!)
 function ZFTL_HudWnd:UpdateSocketMarkers()
     if not (self.socket_markers and zftl_building and zftl_building.get_placement_state and zftl_raycast) then
         self:HideAllSocketMarkers()
@@ -1972,7 +2604,7 @@ function ZFTL_HudWnd:UpdateSocketMarkers()
         local ui = projected[i]
         local s  = socks[i]
         local show_sock = (btype ~= "hq") or (s.occupied_uid == nil and s.allowed_map and s.allowed_map["hq"])
-        if show_sock and ui and ui.z > 0.5 and ui.z <= 240.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 48 and ui.y <= 640 then
+        if show_sock and ui and ui.z > 0.5 and ui.z <= 240.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 42 and ui.y <= 600 then
             slot = slot + 1
             local sm = self.socket_markers[slot]
             local open = (s.occupied_uid == nil) and (s.allowed_map and s.allowed_map[btype])
@@ -2117,7 +2749,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- 0. Live 3D Axis Gizmo (Solid Red +X, Green +Y, Blue +Z draggable handles) for SDK Studio (#5)
     if gizmo_o then
         local gx_end = vector():set(gizmo_o.x + 2.2, gizmo_o.y, gizmo_o.z)
         local gy_end = vector():set(gizmo_o.x, gizmo_o.y + 2.2, gizmo_o.z)
@@ -2132,7 +2763,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- 0b. Bright Gold 3D Socket Orientation Arrow when editing a Socket in SDK Map mode (#4)
     local s_arr = zftl_sdk_studio and zftl_sdk_studio.get_socket_facing_arrow and zftl_sdk_studio.get_socket_facing_arrow() or nil
     if s_arr then
         local gold = GetARGB(255, 255, 215, 45)
@@ -2146,7 +2776,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- 1. Unit AI Paths & Floating GOAP/Worker Telemetry (only when F8 Debug Mode is active)
     local units = dbg_on and (zftl_units and zftl_units.get_tracked_units and zftl_units.get_tracked_units()) or {}
     local sel_map = {}
     if zftl_selection and zftl_selection.get_selected_ids then
@@ -2161,7 +2790,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
             local wtask = zftl_workers and zftl_workers.get_task and zftl_workers.get_task(u.id) or nil
             local stg   = math_max(tonumber(ord and ord.stuck_stage) or 0, tonumber(wtask and wtask.stuck_stage) or 0)
 
-            -- Path breadcrumbs
             if flags.show_paths and ord and ord.target_pos and (not ord.arrived or ord.mode == "patrol") then
                 local clr = CLR_DBG_MOVE
                 if stg > 0 then
@@ -2182,7 +2810,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
                 end
             end
 
-            -- Per-unit floating GOAP / Combat / Worker telemetry (NEVER call motivation_action_manager on monsters)
             if flags.show_telemetry and #lbl_positions < MAX_DBG_LABELS then
                 local text_lbl = nil
                 local clr_lbl  = CLR_DBG_MOVE
@@ -2222,7 +2849,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- 2. Worker Perimeter Gather & Dropoff Slots
     if flags.show_worker_slots and zftl_workers and zftl_workers.get_debug_slots then
         local slots = zftl_workers.get_debug_slots() or {}
         for i = 1, #slots do
@@ -2234,7 +2860,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         end
     end
 
-    -- Batch project & render dots
     local used_dots = 0
     if #dot_positions > 0 then
         local proj = zftl_raycast.world_to_ui_many(dot_positions, false)
@@ -2258,7 +2883,6 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
         self.dbg_dots[i]:Show(false)
     end
 
-    -- Batch project & render telemetry labels
     local used_lbls = 0
     if #lbl_positions > 0 then
         local proj = zftl_raycast.world_to_ui_many(lbl_positions, false)
@@ -2291,7 +2915,6 @@ function ZFTL_HudWnd:UpdateOverlays(dt)
     self:UpdatePlacementGhost()
     self:UpdateDebugOverlays()
 
-    -- Marquee drag rectangle
     if self.marquee_fill and zftl_input and zftl_input.get_marquee_rect then
         local x1, y1, x2, y2 = zftl_input.get_marquee_rect()
         if x1 then
@@ -2333,7 +2956,6 @@ function ZFTL_HudWnd:UpdateOverlays(dt)
         end
     end
 
-    -- Ground right-click ping crosshair
     if self.ping_h and self.ping_v and zftl_input and zftl_input.get_ping_pos then
         local ppos, _, pmode = zftl_input.get_ping_pos()
         if ppos and zftl_raycast and zftl_raycast.world_to_ui then
@@ -2360,60 +2982,196 @@ function ZFTL_HudWnd:UpdateOverlays(dt)
 end
 
 -- ---------------------------------------------------------------------------
--- Selection & Building Inspector Panel
+-- Phase 4: Context-Aware Center Inspector (Group / Single Unit / Building)
 -- ---------------------------------------------------------------------------
-function ZFTL_HudWnd:UpdateSelectionPanel()
-    if not (self.sel_panel and zftl_selection and zftl_units) then return end
+function ZFTL_HudWnd:SetInspectorFactionHeader(fac)
+    local fname = get_faction_name(fac)
+    if self.txt_fac_name then
+        self.txt_fac_name:SetText(string.upper(fname))
+        self.txt_fac_name:SetTextColor(get_faction_color(fac))
+    end
+    if self.ico_fac_patch then
+        apply_icon_safe(self.ico_fac_patch, "zftl_patch_" .. tostring(fac or "stalker"), "ui_mm_faction_stalker")
+    end
+end
 
-    -- Building Inspector mode
-    local b = cur_selected_bldg and zftl_building and zftl_building.get_building
-        and zftl_building.get_building(cur_selected_bldg) or nil
-    if b and (b.hp or 0) > 0 then
-        self.sel_panel:Show(true)
-        for i = 1, MAX_SEL_CARDS do
-            local card = self.sel_cards[i]
-            card.npc_id = nil
-            card.btn:Show(false)
-            card.rbar:Show(false)
-            card.lbl:Show(false)
-            card.hp_bg:Show(false)
-            card.hp_fill:Show(false)
+function ZFTL_HudWnd:PopulateBuildingQueue(b, p_fac)
+    if not b.completed then
+        local pct = math_max(0, math_min(100, math_floor(b.progress or 0)))
+        self.q_active_entry = nil
+        apply_icon_safe(self.q_active_icon, "zftl_ico_bldg_" .. tostring(b.bldg_type), "ui_inGame2_DownToEarth")
+        self.q_active_btn:Show(true)
+        self.q_active_icon:Show(true)
+        self.q_active_lbl:SetText(string_format("Under Construction: %d%%", pct))
+        self.q_active_lbl:Show(true)
+        self.q_prog_bg:Show(true)
+        self.q_prog_fill:SetWndSize(vector2():set(math_max(2, (self.q_prog_max_w or 256) * (pct / 100.0)), self.q_prog_fill:GetHeight()))
+        self.q_prog_fill:SetTextureColor(CLR_PROG_BUILD)
+        self.q_prog_fill:Show(true)
+        return
+    end
+
+    local prod_q = (zftl_units and zftl_units.get_production_queue) and zftl_units.get_production_queue(p_fac) or {}
+    local tech_q = (zftl_tech and zftl_tech.get_research_queue) and zftl_tech.get_research_queue(p_fac) or {}
+
+    local entries = {}
+    local function push_prod()
+        for i = 1, #prod_q do
+            local pe = prod_q[i]
+            local tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(pe.template_id) or nil
+            local nm = tpl and translate_or(tpl.display_name, pe.template_id) or tostring(pe.template_id)
+            local ico = (zftl_ui_assets and zftl_ui_assets.get_unit_portrait_texture)
+                and zftl_ui_assets.get_unit_portrait_texture(pe.template_id) or "ui_inGame2_neutral_1"
+            entries[#entries + 1] = {
+                kind          = "unit",
+                q_idx         = i,
+                id            = pe.template_id,
+                name          = nm,
+                tex_override  = ico,
+                remaining_sec = tonumber(pe.remaining_sec) or 0,
+                total_sec     = math_max(0.5, tonumber(pe.total_sec) or 10),
+            }
         end
-
-        local bname = BLDG_NICE_NAME[b.bldg_type] or tostring(b.bldg_type)
-        local hp_pct = math_floor(((b.hp or 1) / math_max(1, b.max_hp or 1)) * 100)
-        local state_str = b.completed and
-            string_format("HP: %d/%d (%d%%)", math_floor(b.hp or 0), math_floor(b.max_hp or 0), hp_pct)
-            or string_format("UNDER CONSTRUCTION: %d%%", math_floor(b.progress or 0))
-        self.txt_sel_summary:SetText(string_format("%s  |  %s", string.upper(bname), state_str))
-
-        local detail = "Right-click ground to set Rally Point."
-        local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
-        if (b.bldg_type == "hq" or b.bldg_type == "barracks") and zftl_units.get_production_queue then
-            local q = zftl_units.get_production_queue(p_fac) or {}
-            if #q > 0 then
-                detail = string_format("Training (%d in queue): %s (%.0fs remaining) | RMB: Rally Point",
-                    #q, tostring(q[1].template_id), q[1].remaining_sec or 0)
-            else
-                detail = (b.bldg_type == "hq")
-                    and "Town Center: Train Workers, advance Tech Tiers, and deposit gathered resources."
-                    or "Barracks: Recruit Combat Squads and train upgraded Stalker ranks."
-            end
-        elseif b.bldg_type == "trader_post" then
-            detail = "Market: Exchange Supplies, Food, and Artifacts for Rubles (+15% trade bonus)."
-        elseif b.bldg_type == "workshop" then
-            detail = "Workshop: Research Equipment, Detectors, and Fortification upgrades."
-        elseif b.bldg_type == "watchtower" then
-            detail = "Watchtower: Extended Fog of War vision (145m) and automated perimeter defense."
+    end
+    local function push_tech()
+        for i = 1, #tech_q do
+            local te = tech_q[i]
+            local info = TECH_INFO[te.tech_id]
+            local nm = (info and info.title) or tostring(te.tech_id)
+            entries[#entries + 1] = {
+                kind          = "tech",
+                q_idx         = i,
+                id            = te.tech_id,
+                name          = nm,
+                icon_id       = "zftl_ico_" .. tostring(te.tech_id),
+                remaining_sec = tonumber(te.remaining_sec) or 0,
+                total_sec     = math_max(0.5, tonumber(te.total_sec) or 20),
+            }
         end
-        if self.txt_bldg_detail then
-            self.txt_bldg_detail:SetText(detail)
-            self.txt_bldg_detail:Show(true)
+    end
+
+    if b.bldg_type == "workshop" then
+        push_tech()
+        push_prod()
+    elseif b.bldg_type == "hq" or b.bldg_type == "barracks" or b.bldg_type == "trader_post" then
+        push_prod()
+        push_tech()
+    end
+
+    if #entries == 0 then
+        if b.bldg_type == "hq" or b.bldg_type == "barracks" or b.bldg_type == "workshop" or b.bldg_type == "trader_post" then
+            self.q_active_lbl:SetText("Queue Idle  —  Use Command Card to train or research")
+            self.q_active_lbl:Show(true)
         end
         return
     end
 
-    if self.txt_bldg_detail then self.txt_bldg_detail:Show(false) end
+    local head = entries[1]
+    self.q_active_entry = head
+    if head.tex_override then
+        pcall(function() self.q_active_icon:InitTexture(head.tex_override) end)
+    else
+        apply_icon_safe(self.q_active_icon, head.icon_id, "ui_inGame2_Craft")
+    end
+    self.q_active_btn:Show(true)
+    self.q_active_icon:Show(true)
+
+    local ratio = math_max(0.0, math_min(1.0, (head.total_sec - head.remaining_sec) / head.total_sec))
+    local pct = math_floor(ratio * 100.0)
+    local verb = (head.kind == "tech") and "Researching" or "Training"
+    self.q_active_lbl:SetText(string_format("%s %d%%  —  %s (%.0fs)", verb, pct, head.name, math_max(0, head.remaining_sec)))
+    self.q_active_lbl:Show(true)
+
+    self.q_prog_bg:Show(true)
+    self.q_prog_fill:SetWndSize(vector2():set(math_max(2, (self.q_prog_max_w or 256) * ratio), self.q_prog_fill:GetHeight()))
+    self.q_prog_fill:SetTextureColor(head.kind == "tech" and CLR_PROG_TECH or CLR_PROG_PROD)
+    self.q_prog_fill:Show(true)
+
+    for i = 1, MAX_QUEUE_SLOTS do
+        local qs = self.q_slots[i]
+        local e = entries[i + 1]
+        if qs and e then
+            qs.entry = e
+            if e.tex_override then
+                pcall(function() qs.icon:InitTexture(e.tex_override) end)
+            else
+                apply_icon_safe(qs.icon, e.icon_id, "ui_inGame2_Craft")
+            end
+            qs.btn:Show(true)
+            qs.icon:Show(true)
+        elseif qs then
+            qs.entry = nil
+            qs.btn:Show(false)
+            qs.icon:Show(false)
+        end
+    end
+end
+
+function ZFTL_HudWnd:UpdateSelectionPanel()
+    if not (self.sel_panel and zftl_selection and zftl_units) then return end
+    self:HideAllInspectorViews()
+
+    local p_fac = (zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+
+    -- View 3: Building Inspector + Live Production / Research Queue
+    local b = cur_selected_bldg and zftl_building and zftl_building.get_building
+        and zftl_building.get_building(cur_selected_bldg) or nil
+    if b and (b.hp or 0) > 0 then
+        self.sel_panel:Show(true)
+        self:SetInspectorFactionHeader(b.faction_id or p_fac)
+
+        local bname = BLDG_NICE_NAME[b.bldg_type] or tostring(b.bldg_type)
+        local max_hp = math_max(1, math_floor(b.max_hp or 1))
+        local cur_hp = math_max(0, math_floor(b.hp or 0))
+        local hp_ratio = math_max(0.0, math_min(1.0, cur_hp / max_hp))
+
+        self.txt_sel_summary:SetText(string.upper(bname))
+        apply_icon_safe(self.b_icon, "zftl_ico_bldg_" .. tostring(b.bldg_type), "ui_inGame2_DownToEarth")
+        self.b_icon_bg:Show(true)
+        self.b_icon:Show(true)
+        self.b_hp_bg:Show(true)
+        self.b_hp_fill:SetWndSize(vector2():set(math_max(1, (self.b_hp_max_w or 66) * hp_ratio), self.b_hp_fill:GetHeight()))
+        self.b_hp_fill:SetTextureColor(hp_ratio < 0.35 and CLR_HP_LOW or (hp_ratio < 0.65 and CLR_HP_MED or CLR_FRIEND_SEL))
+        self.b_hp_fill:Show(true)
+        self.b_hp_txt:SetText(string_format("%d/%d", cur_hp, max_hp))
+        self.b_hp_txt:Show(true)
+
+        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+        local sight = math_floor(tonumber(tpl and tpl.sight_radius) or 65)
+        local stats_lines = {}
+        stats_lines[#stats_lines + 1] = string_format("Sight Radius: %dm", sight)
+
+        local used, cap = 0, 16
+        if zftl_economy and zftl_economy.get_pop_usage then
+            used, cap = zftl_economy.get_pop_usage(p_fac)
+        end
+
+        if b.bldg_type == "hq" then
+            stats_lines[#stats_lines + 1] = string_format("Pop: %d/%d (+8 Cap)", used or 0, cap or 16)
+            stats_lines[#stats_lines + 1] = "Resource Drop-off"
+        elseif b.bldg_type == "barracks" then
+            stats_lines[#stats_lines + 1] = string_format("Pop: %d/%d (+6 Cap)", used or 0, cap or 16)
+            stats_lines[#stats_lines + 1] = "Combat Recruitment"
+        elseif b.bldg_type == "trader_post" then
+            local mult = zftl_economy and zftl_economy.get_trader_bonus_mult and zftl_economy.get_trader_bonus_mult(p_fac) or 1.0
+            stats_lines[#stats_lines + 1] = string_format("Sell Bonus: +%.0f%%", (mult - 1.0) * 100)
+            stats_lines[#stats_lines + 1] = "Resource Drop-off"
+        elseif b.bldg_type == "workshop" then
+            local tier = zftl_tech and zftl_tech.get_unlocked_tier and zftl_tech.get_unlocked_tier(p_fac) or 1
+            stats_lines[#stats_lines + 1] = string_format("Faction Tech Tier: %d", tier)
+            stats_lines[#stats_lines + 1] = "Research Facility"
+        elseif tpl and (tonumber(tpl.turret_range) or 0) > 0 then
+            stats_lines[#stats_lines + 1] = string_format("Turret Range: %dm", math_floor(tpl.turret_range))
+            stats_lines[#stats_lines + 1] = string_format("Firepower: %d DPS", math_floor(tpl.turret_dps or 0))
+        elseif tpl and tpl.is_dropoff then
+            stats_lines[#stats_lines + 1] = "Forward Drop-off"
+        end
+        self.b_stats_txt:SetText(table.concat(stats_lines, "\n"))
+        self.b_stats_txt:Show(true)
+
+        self:PopulateBuildingQueue(b, p_fac)
+        return
+    end
 
     local ids = zftl_selection.get_selected_ids()
     local total = #ids
@@ -2424,384 +3182,143 @@ function ZFTL_HudWnd:UpdateSelectionPanel()
 
     self.sel_panel:Show(true)
 
-    local hp_sum = 0
-    local tier_counts = { [1] = 0, [2] = 0, [3] = 0, [4] = 0 }
+    -- View 2: Single Unit Inspector
+    if total == 1 then
+        local id = ids[1]
+        local u = zftl_units.get_tracked_by_id(id)
+        local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(id) or nil
+        local obj = level.object_by_id(id)
+        local hp = math_max(0.0, math_min(1.0, (obj and obj.health) or (u and u.hp) or 1.0))
+        local fac = (u and u.faction_id) or (h and h.faction_id) or p_fac
+        self:SetInspectorFactionHeader(fac)
 
-    for i = 1, total do
+        local uname = (u and u.name) or "Stalker"
+        self.txt_sel_summary:SetText(uname)
+
+        local portrait = (zftl_ui_assets and zftl_ui_assets.get_unit_portrait_texture)
+            and zftl_ui_assets.get_unit_portrait_texture(id) or "ui_inGame2_neutral_1"
+        pcall(function() self.su_portrait:InitTexture(portrait) end)
+        self.su_portrait_bg:Show(true)
+        self.su_portrait:Show(true)
+
+        self.su_hp_bg:Show(true)
+        self.su_hp_fill:SetWndSize(vector2():set(math_max(1, (self.su_hp_max_w or 66) * hp), self.su_hp_fill:GetHeight()))
+        self.su_hp_fill:SetTextureColor(hp < 0.35 and CLR_HP_LOW or (hp < 0.65 and CLR_HP_MED or CLR_FRIEND_SEL))
+        self.su_hp_fill:Show(true)
+        self.su_hp_txt:SetText(string_format("%d/100", math_floor(hp * 100 + 0.5)))
+        self.su_hp_txt:Show(true)
+
+        local tier = (u and u.rank_tier) or (h and h.rank_tier) or 1
+        local is_wrk = u and zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(u.role)
+        local rtag = is_wrk and "WRK" or ((u and u.rank_tag) or "NOV")
+        self.su_rank_txt:SetText(rtag)
+        self.su_rank_txt:SetTextColor(is_wrk and CLR_WORKER_IDLE or (RANK_COLORS[tier] or RANK_COLORS[1]))
+        self.su_rank_txt:Show(true)
+
+        local role_str = ROLE_NICE[(u and u.role) or (h and h.role) or "combat"] or "Stalker"
+        local stance_str = STANCE_NICE[(u and u.stance) or (h and h.stance) or "aggressive"] or "Aggressive"
+        local vet_xp = math_floor(tonumber(h and h.vet_xp) or 0)
+        self.su_role_txt:SetText(string_format("%s  |  Stance: %s  |  XP: %d", role_str, stance_str, vet_xp))
+        self.su_role_txt:Show(true)
+
+        local wpn_name, outfit_name = "Sidearm", "Standard Suit"
+        if zftl_units.get_unit_gear_summary then
+            wpn_name, outfit_name = zftl_units.get_unit_gear_summary(id)
+        end
+
+        if is_wrk then
+            local task_lbl = (zftl_workers and zftl_workers.get_task_status_label and zftl_workers.get_task_status_label(id)) or "Idle"
+            local res_k, res_amt = nil, 0
+            if zftl_workers and zftl_workers.get_carried_cargo then
+                res_k, res_amt = zftl_workers.get_carried_cargo(id)
+            end
+            local cargo_str = (res_k and (res_amt or 0) > 0)
+                and string_format("%d %s", math_floor(res_amt), tostring(res_k))
+                or "Empty"
+            self.su_gear_txt:SetText(string_format("Task: %s  |  Cargo: %s\nSidearm: %s  |  Suit: %s",
+                task_lbl, cargo_str, wpn_name, outfit_name))
+        else
+            self.su_gear_txt:SetText(string_format("Weapon: %s\nOutfit: %s", wpn_name, outfit_name))
+        end
+        self.su_gear_txt:Show(true)
+
+        if zftl_units.get_unit_medkits then
+            local charges, max_c, cd_rem = zftl_units.get_unit_medkits(id)
+            local cd_str = (cd_rem and cd_rem > 0.5) and string_format("  (Cooldown %.0fs)", math_ceil(cd_rem)) or "  (Ready [T])"
+            self.su_extra_txt:SetText(string_format("Medkits: %d/%d%s", charges, max_c, cd_str))
+        else
+            self.su_extra_txt:SetText("")
+        end
+        self.su_extra_txt:Show(true)
+        return
+    end
+
+    -- View 1: Unit Group Grid (up to 24 tiles in 12x2)
+    self:SetInspectorFactionHeader(p_fac)
+    local overflow = (total > MAX_GROUP_TILES) and string_format(" (+%d)", total - MAX_GROUP_TILES) or ""
+    self.txt_sel_summary:SetText(string_format("SELECTED UNITS: %d%s   [LMB: Focus | Shift+LMB: Remove]", total, overflow))
+
+    local shown = math_min(total, MAX_GROUP_TILES)
+    for i = 1, shown do
         local id = ids[i]
         local u = zftl_units.get_tracked_by_id(id)
         local obj = level.object_by_id(id)
-        local hp = (obj and obj.health) or (u and u.hp) or 1.0
-        hp = math_max(0.0, math_min(1.0, hp))
-        hp_sum = hp_sum + hp
-
+        local hp = math_max(0.0, math_min(1.0, (obj and obj.health) or (u and u.hp) or 1.0))
         local tier = (u and u.rank_tier) or 1
-        tier_counts[tier] = (tier_counts[tier] or 0) + 1
+        local is_wrk = u and zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(u.role)
 
-        if i <= MAX_SEL_CARDS then
-            local card = self.sel_cards[i]
-            card.npc_id = id
+        local tile = self.grp_tiles[i]
+        tile.npc_id = id
 
-            local tag = (u and u.role and ROLE_SHORT[u.role]) or (u and u.rank_tag) or "NOV"
-            local short_name = (u and u.name) or "Stalker"
-            local first_word = string.match(short_name, "^(%S+)") or short_name
-            if #first_word > 7 then
-                first_word = string.sub(first_word, 1, 7)
-            end
+        local portrait = (zftl_ui_assets and zftl_ui_assets.get_unit_portrait_texture)
+            and zftl_ui_assets.get_unit_portrait_texture(id) or "ui_inGame2_neutral_1"
+        pcall(function() tile.icon:InitTexture(portrait) end)
 
-            card.btn:Show(true)
-            local is_wrk = u and zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(u.role)
-            card.rbar:SetTextureColor(is_wrk and CLR_WORKER_IDLE or (RANK_COLORS[tier] or RANK_COLORS[1]))
-            card.rbar:Show(true)
-
-            card.lbl:SetText(tag .. " " .. first_word)
-            card.lbl:Show(true)
-
-            card.hp_bg:Show(true)
-            scratch_size:set(math_max(1, 54 * hp), 3)
-            card.hp_fill:SetWndSize(scratch_size)
-            if hp < 0.35 then
-                card.hp_fill:SetTextureColor(CLR_HP_LOW)
-            elseif hp < 0.65 then
-                card.hp_fill:SetTextureColor(CLR_HP_MED)
-            else
-                card.hp_fill:SetTextureColor(CLR_FRIEND_SEL)
-            end
-            card.hp_fill:Show(true)
-        end
-    end
-
-    for i = total + 1, MAX_SEL_CARDS do
-        local card = self.sel_cards[i]
-        card.npc_id = nil
-        card.btn:Show(false)
-        card.rbar:Show(false)
-        card.lbl:Show(false)
-        card.hp_bg:Show(false)
-        card.hp_fill:Show(false)
-    end
-
-    local parts = {}
-    if tier_counts[1] > 0 then parts[#parts + 1] = "Nov:" .. tier_counts[1] end
-    if tier_counts[2] > 0 then parts[#parts + 1] = "Exp:" .. tier_counts[2] end
-    if tier_counts[3] > 0 then parts[#parts + 1] = "Vet:" .. tier_counts[3] end
-    if tier_counts[4] > 0 then parts[#parts + 1] = "Mst:" .. tier_counts[4] end
-    local rank_str = (#parts > 0) and ("  |  " .. table.concat(parts, " ")) or ""
-    local avg_hp = math_floor((hp_sum / total) * 100.0 + 0.5)
-    local overflow = (total > MAX_SEL_CARDS) and string_format("  (+%d more)", total - MAX_SEL_CARDS) or ""
-
-    if total == 1 and zftl_units.get_unit_medkits then
-        local u = zftl_units.get_tracked_by_id(ids[1])
-        local uname = (u and u.name) or "Stalker"
-        local charges, max_c, cd_rem = zftl_units.get_unit_medkits(ids[1])
-        local cd_str = (cd_rem and cd_rem > 0.5) and string_format(" (CD %.0fs)", math_ceil(cd_rem)) or ""
-        self.txt_sel_summary:SetText(string_format("%s  |  HP: %d%%  |  Medkits: %d/%d%s",
-            uname, avg_hp, charges, max_c, cd_str))
-    elseif zftl_units.get_unit_medkits then
-        local total_meds = 0
-        for i = 1, total do
-            local c = zftl_units.get_unit_medkits(ids[i])
-            total_meds = total_meds + (c or 0)
-        end
-        self.txt_sel_summary:SetText(string_format("GROUP [%d]%s  |  Avg HP: %d%%  |  Medkits: %d%s",
-            total, rank_str, avg_hp, total_meds, overflow))
-    else
-        self.txt_sel_summary:SetText(string_format("GROUP [%d]%s  |  Avg HP: %d%%%s",
-            total, rank_str, avg_hp, overflow))
+        tile.btn:Show(true)
+        tile.icon:Show(true)
+        tile.pip:SetTextureColor(is_wrk and CLR_WORKER_IDLE or (RANK_COLORS[tier] or RANK_COLORS[1]))
+        tile.pip:Show(true)
+        tile.hp_bg:Show(true)
+        tile.hp_fill:SetWndSize(vector2():set(math_max(1, (self.grp_hp_max_w or 36) * hp), tile.hp_fill:GetHeight()))
+        tile.hp_fill:SetTextureColor(hp < 0.35 and CLR_HP_LOW or (hp < 0.65 and CLR_HP_MED or CLR_FRIEND_SEL))
+        tile.hp_fill:Show(true)
     end
 end
 
 -- ---------------------------------------------------------------------------
--- Contextual Drawers Refresh
--- ---------------------------------------------------------------------------
-function ZFTL_HudWnd:RefreshRecruitPanel()
-    if not (self.recruit_panel and self.recruit_panel:IsShown()) then return end
-    if not (zftl_registry and zftl_registry.get_units_for_faction and zftl_units) then return end
-
-    local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
-    local avail = zftl_registry.get_units_for_faction(p_fac, true) or {}
-    local list = {}
-    for _, u in pairs(avail) do
-        -- Consolidate workers: only list unified `worker_general` (hide deprecated worker split roles)
-        local is_deprecated_worker = (u.id == "engineer" or u.id == "food_hunter" or u.id == "artifact_hunter")
-        local matches_bldg = true
-        if cur_recruit_filter == "hq" then
-            matches_bldg = (u.id == "worker_general" or u.required_building == "hq")
-        elseif cur_recruit_filter == "barracks" then
-            matches_bldg = (u.role == "combat" or u.role == "bounty_hunter" or u.role == "leader")
-        elseif cur_recruit_filter == "workshop" then
-            matches_bldg = (u.id == "worker_general" or u.required_building == "workshop")
-        end
-        if (not is_deprecated_worker) and matches_bldg then
-            list[#list + 1] = u
-        end
-    end
-    table.sort(list, function(a, b)
-        if (a.rank_tier or 1) ~= (b.rank_tier or 1) then
-            return (a.rank_tier or 1) < (b.rank_tier or 1)
-        end
-        return tostring(a.id) < tostring(b.id)
-    end)
-
-    if self.txt_recruit_hdr then
-        local hdr = (cur_recruit_filter == "hq" and "TOWN CENTER PRODUCTION")
-            or (cur_recruit_filter == "barracks" and "BARRACKS RECRUITMENT")
-            or "BUILDING PRODUCTION"
-        self.txt_recruit_hdr:SetText(hdr)
-    end
-
-    for i = 1, MAX_RECRUIT_BTNS do
-        local slot = self.recruit_items[i]
-        local u = list[i]
-        if slot and u then
-            slot.template_id = u.id
-            local name = (game and game.translate_string and game.translate_string(u.display_name)) or u.id
-            if name == u.display_name then name = u.id end
-            slot.btn:TextControl():SetText(string_format("%s  [R:%d S:%d F:%d]",
-                name, math_floor(u.cost_rubles or 0), math_floor(u.cost_supplies or 0), math_floor(u.cost_food or 0)))
-            slot.btn:Show(true)
-        elseif slot then
-            slot.template_id = nil
-            slot.btn:Show(false)
-        end
-    end
-
-    if self.txt_recruit_queue and zftl_units.get_production_queue then
-        local q = zftl_units.get_production_queue(p_fac) or {}
-        if #q > 0 then
-            self.txt_recruit_queue:SetText(string_format("Queue (%d): %s (%.0fs)",
-                #q, tostring(q[1].template_id), q[1].remaining_sec or 0))
-        else
-            self.txt_recruit_queue:SetText("Queue: idle")
-        end
-    end
-end
-
-function ZFTL_HudWnd:RefreshMarketPanel()
-    if not (self.market_panel and self.market_panel:IsShown()) then return end
-    if not (zftl_economy and zftl_economy.get_trades) then return end
-
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local trades = zftl_economy.get_trades() or {}
-    local list = {}
-    for _, t in pairs(trades) do
-        list[#list + 1] = t
-    end
-    table.sort(list, function(a, b) return tostring(a.id) < tostring(b.id) end)
-
-    for i = 1, MAX_MARKET_BTNS do
-        local slot = self.market_items[i]
-        local t = list[i]
-        if slot and t then
-            slot.trade_id = t.id
-            local name = (game and game.translate_string and game.translate_string(t.display_name)) or t.id
-            if name == t.display_name then name = t.id end
-            slot.btn:TextControl():SetText(name)
-            slot.btn:Show(true)
-        elseif slot then
-            slot.trade_id = nil
-            slot.btn:Show(false)
-        end
-    end
-
-    if self.txt_market_status then
-        local ok = zftl_economy.has_trader_access and zftl_economy.has_trader_access(p_fac)
-        local mult = zftl_economy.get_trader_bonus_mult and zftl_economy.get_trader_bonus_mult(p_fac) or 1.0
-        if ok then
-            self.txt_market_status:SetText(string_format("Market Active (Sell Bonus: +%.0f%%)", (mult - 1.0) * 100))
-        else
-            self.txt_market_status:SetText("Build a Market on a socket to trade!")
-        end
-    end
-end
-
-function ZFTL_HudWnd:RefreshBuildPanel()
-    if not (self.build_panel and self.build_panel:IsShown()) then return end
-    if not (zftl_registry and zftl_registry.get_buildings and zftl_building) then return end
-
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local entries = {}
-
-    -- Tier A: Socket Buildings (clicking starts Interactive Socket Selection!)
-    local sockets = zftl_building.get_available_sockets and zftl_building.get_available_sockets(p_fac) or {}
-    local socket_order = { "hq", "barracks", "trader_post", "workshop", "watchtower" }
-    for i = 1, #socket_order do
-        local bt = socket_order[i]
-        local cfg = zftl_registry.get_building(bt)
-        if cfg then
-            local open_cnt = 0
-            for s = 1, #sockets do
-                if sockets[s] and sockets[s].allowed_map and sockets[s].allowed_map[bt] then
-                    open_cnt = open_cnt + 1
-                end
-            end
-            local nice = BLDG_NICE_NAME[bt] or bt
-            entries[#entries + 1] = {
-                kind      = "socket",
-                bldg_type = bt,
-                label     = string_format("[Socket:%d] %s (R:%d S:%d)", open_cnt, nice,
-                    math_floor(cfg.cost_rubles or 0), math_floor(cfg.cost_supplies or 0)),
-            }
-        end
-    end
-
-    -- Tier B: Free-placement field defenses
-    local def_order = { "sandbag_wall", "turret_post", "supply_crate", "minefield", "barbed_wire" }
-    for i = 1, #def_order do
-        local cfg = zftl_registry.get_building(def_order[i])
-        if cfg then
-            local nice = BLDG_NICE_NAME[cfg.id] or cfg.id
-            entries[#entries + 1] = {
-                kind      = "defense",
-                bldg_type = cfg.id,
-                label     = string_format("[Field] %s (R:%d S:%d)", nice,
-                    math_floor(cfg.cost_rubles or 0), math_floor(cfg.cost_supplies or 0)),
-            }
-        end
-    end
-
-    for i = 1, MAX_BUILD_BTNS do
-        local slot = self.build_items[i]
-        local e = entries[i]
-        if slot and e then
-            slot.kind      = e.kind
-            slot.bldg_type = e.bldg_type
-            slot.btn:TextControl():SetText(e.label)
-            slot.btn:Show(true)
-        elseif slot then
-            slot.kind      = nil
-            slot.bldg_type = nil
-            slot.btn:Show(false)
-        end
-    end
-
-    if self.txt_build_status then
-        self.txt_build_status:SetText(string_format("Open Sockets: %d | Pick a building, then click a green socket",
-            #sockets))
-    end
-end
-
-function ZFTL_HudWnd:RefreshTechPanel()
-    if not (self.tech_panel and self.tech_panel:IsShown()) then return end
-    if not (zftl_registry and zftl_registry.get_techs and zftl_tech) then return end
-
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local all_techs = zftl_registry.get_techs() or {}
-    local list = {}
-    for _, t in pairs(all_techs) do
-        list[#list + 1] = t
-    end
-    table.sort(list, function(a, b) return tostring(a.id) < tostring(b.id) end)
-
-    for i = 1, MAX_TECH_BTNS do
-        local slot = self.tech_items[i]
-        local t = list[i]
-        if slot and t then
-            slot.tech_id = t.id
-            local done = zftl_tech.is_researched and zftl_tech.is_researched(p_fac, t.id)
-            local tag = done and "[DONE]" or string_format("[R:%d S:%d A:%d]",
-                math_floor(t.cost_rubles or 0), math_floor(t.cost_supplies or 0), math_floor(t.cost_artifacts or 0))
-            slot.btn:TextControl():SetText(string_format("%s %s", t.id, tag))
-            slot.btn:Show(true)
-        elseif slot then
-            slot.tech_id = nil
-            slot.btn:Show(false)
-        end
-    end
-
-    if self.txt_tech_status then
-        local tier = zftl_tech.get_unlocked_tier and zftl_tech.get_unlocked_tier(p_fac) or 1
-        local rq = zftl_tech.get_research_queue and zftl_tech.get_research_queue(p_fac) or {}
-        if #rq > 0 then
-            self.txt_tech_status:SetText(string_format("Tier: %d | Researching: %s (%.0fs)",
-                tier, tostring(rq[1].tech_id), rq[1].remaining_sec or 0))
-        else
-            self.txt_tech_status:SetText(string_format("Tier: %d | Research: idle", tier))
-        end
-    end
-end
-
-function ZFTL_HudWnd:RefreshDiploPanel()
-    if not (self.diplo_panel and self.diplo_panel:IsShown()) then return end
-    if not (zftl_factions and zftl_factions.get_active_factions) then return end
-
-    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local facs = zftl_factions.get_active_factions() or {}
-    local others = {}
-    for i = 1, #facs do
-        if facs[i] ~= p_fac then
-            others[#others + 1] = facs[i]
-        end
-    end
-
-    for i = 1, MAX_DIPLO_ROWS do
-        local row = self.diplo_rows[i]
-        local fid = others[i]
-        if row and fid then
-            row.faction_id = fid
-            local rel = zftl_factions.get_relation and zftl_factions.get_relation(p_fac, fid) or "neutral"
-            local vis = zftl_factions.has_shared_vision and zftl_factions.has_shared_vision(p_fac, fid)
-            row.lbl:SetText(string_format("%s [%s]", string.upper(fid), string.upper(string.sub(rel, 1, 4))))
-            if rel == "allied" then
-                row.lbl:SetTextColor(CLR_FRIEND_SEL)
-            elseif rel == "hostile" then
-                row.lbl:SetTextColor(CLR_HOSTILE)
-            else
-                row.lbl:SetTextColor(CLR_PING_MOVE)
-            end
-            row.lbl:Show(true)
-            row.btn_ally:Show(true)
-            row.btn_truce:Show(true)
-            row.btn_war:Show(true)
-            row.btn_vis:TextControl():SetText(vis and "Vis:ON" or "Vis:OFF")
-            row.btn_vis:Show(true)
-        elseif row then
-            row.faction_id = nil
-            row.lbl:Show(false)
-            row.btn_ally:Show(false)
-            row.btn_truce:Show(false)
-            row.btn_war:Show(false)
-            row.btn_vis:Show(false)
-        end
-    end
-end
-
--- ---------------------------------------------------------------------------
--- Top Economy Bar & AoE2 Faction Scoreboard
+-- Top Resource Pill & Background-Free Scoreboard
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:UpdateEconomyBar()
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    if self.txt_res and zftl_economy and zftl_economy.get_ledger then
+    if zftl_economy and zftl_economy.get_ledger then
         local led = zftl_economy.get_ledger(p_fac) or {}
         local used, cap = 0, 16
         if zftl_economy.get_pop_usage then
             used, cap = zftl_economy.get_pop_usage(p_fac)
         end
-        self.txt_res:SetText(string_format("RUB: %d  |  SUP: %d  |  FOOD: %d  |  ART: %d  |  POP: %d/%d",
-            math_floor(led.rubles or 0),
-            math_floor(led.supplies or 0),
-            math_floor(led.food or 0),
-            math_floor(led.artifacts or 0),
-            used or 0, cap or 16))
+        if self.txt_rub  then self.txt_rub:SetText(tostring(math_floor(led.rubles or 0))) end
+        if self.txt_sup  then self.txt_sup:SetText(tostring(math_floor(led.supplies or 0))) end
+        if self.txt_food then self.txt_food:SetText(tostring(math_floor(led.food or 0))) end
+        if self.txt_art  then self.txt_art:SetText(tostring(math_floor(led.artifacts or 0))) end
+        if self.txt_pop  then self.txt_pop:SetText(string_format("%d/%d", used or 0, cap or 16)) end
     end
-    if self.btn_idle and zftl_workers and zftl_workers.get_idle_workers then
+
+    if self.txt_idle and zftl_workers and zftl_workers.get_idle_workers then
         local idle = zftl_workers.get_idle_workers(p_fac)
-        self.btn_idle:TextControl():SetText(string_format("Idle: %d", idle and #idle or 0))
+        local cnt = idle and #idle or 0
+        self.txt_idle:SetText(string_format("%d idle", cnt))
+        self.txt_idle:SetTextColor(cnt > 0 and CLR_IDLE_ON or CLR_IDLE_OFF)
+        if self.idle_hl then
+            self.idle_hl:Show(cnt > 0)
+        end
     end
+
     if self.dom_banner and self.txt_dom_banner and zftl_core and zftl_core.get_dominance_status then
         local dfac, rem = zftl_core.get_dominance_status()
         if dfac and rem and rem > 0 then
-            local fname = string.upper(tostring(dfac))
-            if zftl_registry and zftl_registry.get_faction then
-                local fcfg = zftl_registry.get_faction(dfac)
-                if fcfg and fcfg.name then fname = fcfg.name end
-            end
+            local fname = get_faction_name(dfac)
             self.txt_dom_banner:SetText(string_format("TOTAL TERRITORY DOMINATION: %s wins in %.0fs", fname, math_ceil(rem)))
-            if dfac == p_fac then
-                self.txt_dom_banner:SetTextColor(GetARGB(255, 130, 240, 145))
-            else
-                self.txt_dom_banner:SetTextColor(GetARGB(255, 255, 120, 100))
-            end
+            self.txt_dom_banner:SetTextColor((dfac == p_fac) and GetARGB(255, 130, 240, 145) or GetARGB(255, 255, 120, 100))
             self.dom_banner:Show(true)
         else
             self.dom_banner:Show(false)
@@ -2813,24 +3330,31 @@ function ZFTL_HudWnd:UpdateScoreboard()
     if not (self.score_rows and zftl_factions and zftl_factions.get_scoreboard) then return end
     local rows = zftl_factions.get_scoreboard() or {}
     for i = 1, MAX_SCORE_ROWS do
-        local w = self.score_rows[i]
+        local sr = self.score_rows[i]
         local r = rows[i]
-        if w and r then
+        if sr and r then
             local c = r.color_rgb or { r = 220, g = 220, b = 220 }
-            w:SetText(string_format("%-9s %5d", tostring(r.name), math_floor(r.score or 0)))
-            w:SetTextColor(GetARGB(245, c.r or 220, c.g or 220, c.b or 220))
-            w:Show(true)
-        elseif w then
-            w:Show(false)
+            local clr = GetARGB(250, c.r or 220, c.g or 220, c.b or 220)
+            apply_icon_safe(sr.patch, "zftl_patch_" .. tostring(r.faction_id or "stalker"), "ui_mm_faction_stalker")
+            sr.name:SetText(tostring(r.name or r.faction_id))
+            sr.name:SetTextColor(clr)
+            sr.score:SetText(tostring(math_floor(r.score or 0)))
+            sr.score:SetTextColor(clr)
+            sr.patch:Show(true)
+            sr.name:Show(true)
+            sr.score:Show(true)
+        elseif sr then
+            sr.patch:Show(false)
+            sr.name:Show(false)
+            sr.score:Show(false)
         end
     end
 end
 
 -- ---------------------------------------------------------------------------
--- Tactical Minimap (Cordon map\map_escape + 16x16 FoW + AoE2 Camera Box)
+-- Tactical Minimap + Layer Filters
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:GetMinimapBounds()
-    -- Exact Cordon `map\map_escape` bound_rect fallback
     local min_x, max_x, min_z, max_z = -317.164, 404.880, -633.718, 811.627
     local tex = "map\\map_escape"
     if zftl_registry and zftl_registry.get_map_config and level and level.name then
@@ -2858,11 +3382,16 @@ function ZFTL_HudWnd:WorldToMinimap(wx, wz, min_x, max_x, min_z, max_z)
     local span_z = math_max(1.0, max_z - min_z)
     local nx = math_max(0.0, math_min(1.0, (wx - min_x) / span_x))
     local nz = math_max(0.0, math_min(1.0, (wz - min_z) / span_z))
-    -- North (+Z) is top of minimap
     return MM_INNER_X + nx * MM_RECT.w, MM_INNER_Y + (1.0 - nz) * MM_RECT.h
 end
 
 function ZFTL_HudWnd:HandleMinimapClick(is_rmb)
+    if (self.btn_mm_pda and self.btn_mm_pda:IsCursorOverWindow())
+        or (self.btn_mm_econ and self.btn_mm_econ:IsCursorOverWindow())
+        or (self.btn_mm_combat and self.btn_mm_combat:IsCursorOverWindow()) then
+        return false
+    end
+
     if not GetCursorPosition then return false end
     local cp = GetCursorPosition()
     if not cp then return false end
@@ -2914,13 +3443,12 @@ function ZFTL_HudWnd:UpdateCameraViewportBox(min_x, max_x, min_z, max_z)
 
     local x1, x2, y1, y2 = nil, nil, nil, nil
     if game and game.ui2world then
-        local corners = { { 140, 110 }, { 884, 110 }, { 140, 620 }, { 884, 620 } }
+        local corners = { { 140, 110 }, { 884, 110 }, { 140, 590 }, { 884, 590 } }
         local min_mx, max_mx, min_my, max_my = 9999, -9999, 9999, -9999
         local valid_cnt = 0
         for i = 1, 4 do
             local ok, wpos, oid = pcall(game.ui2world, vector2():set(corners[i][1], corners[i][2]))
             if ok and wpos and oid and oid > 0 and (wpos.x ~= 0 or wpos.z ~= 0) then
-                -- Clamp far horizon ray hits within 130m of camera focus
                 local dx = math_max(-130, math_min(130, wpos.x - fp.x))
                 local dz = math_max(-130, math_min(130, wpos.z - fp.z))
                 local mx, my = self:WorldToMinimap(fp.x + dx, fp.z + dz, min_x, max_x, min_z, max_z)
@@ -2936,18 +3464,20 @@ function ZFTL_HudWnd:UpdateCameraViewportBox(min_x, max_x, min_z, max_z)
         end
     end
 
-    -- Fallback box centered on focus scaled by camera distance
     if not x1 then
-        local _, _, _, dist = zftl_camera.get_telemetry and zftl_camera.get_telemetry() or 0, 0, 0, 34
-        local half_w = math_max(18, (dist or 34) * 0.95)
-        local half_z = math_max(14, (dist or 34) * 0.72)
+        local dist = 34
+        if zftl_camera.get_telemetry then
+            local _, _, _, d = zftl_camera.get_telemetry()
+            dist = d or 34
+        end
+        local half_w = math_max(18, dist * 0.95)
+        local half_z = math_max(14, dist * 0.72)
         local ax, ay = self:WorldToMinimap(fp.x - half_w, fp.z + half_z, min_x, max_x, min_z, max_z)
         local bx, by = self:WorldToMinimap(fp.x + half_w, fp.z - half_z, min_x, max_x, min_z, max_z)
         x1, x2 = math_min(ax, bx), math_max(ax, bx)
         y1, y2 = math_min(ay, by), math_max(ay, by)
     end
 
-    -- Clamp neatly inside minimap viewport & guarantee minimum visible size
     x1 = math_max(MM_INNER_X, math_min(MM_INNER_X + MM_RECT.w - 8, x1))
     x2 = math_max(x1 + 8, math_min(MM_INNER_X + MM_RECT.w, x2))
     y1 = math_max(MM_INNER_Y, math_min(MM_INNER_Y + MM_RECT.h - 6, y1))
@@ -2979,6 +3509,9 @@ end
 
 function ZFTL_HudWnd:UpdateMinimap()
     if not self.minimap_panel then return end
+    if self.hl_mm_econ then self.hl_mm_econ:Show(mm_filter_mode == "econ") end
+    if self.hl_mm_combat then self.hl_mm_combat:Show(mm_filter_mode == "combat") end
+
     local min_x, max_x, min_z, max_z, tex = self:GetMinimapBounds()
     if self.mm_map and tex and tex ~= loaded_mm_texture then
         loaded_mm_texture = tex
@@ -2988,7 +3521,7 @@ function ZFTL_HudWnd:UpdateMinimap()
     local p_fac  = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
     local fog_on = zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()
 
-    -- 1. Tactical Fog of War 16x16 shroud over Cordon map
+    -- 1. Fog of War Shroud
     if self.mm_fog_cells then
         if fog_on and zftl_fog.world_to_cell and zftl_fog.get_cell_state then
             local cw = (max_x - min_x) / MM_FOG_GRID
@@ -3019,21 +3552,23 @@ function ZFTL_HudWnd:UpdateMinimap()
         end
     end
 
-    -- 2. Discovered Resource Nodes (color-coded: Amber / Green / Cyan)
-    if self.mm_nodes and zftl_workers and zftl_workers.get_nodes then
-        local nodes = zftl_workers.get_nodes()
+    -- 2. Discovered Resource Nodes (Hidden in "combat" filter mode)
+    if self.mm_nodes then
         local slot = 0
-        for _, node in pairs(nodes) do
-            if slot >= MAX_MM_NODES then break end
-            local disc = (not zftl_workers.is_node_discovered) or zftl_workers.is_node_discovered(p_fac, node.id)
-            if disc and node.pos then
-                slot = slot + 1
-                local w = self.mm_nodes[slot]
-                local mx, my = self:WorldToMinimap(node.pos.x, node.pos.z, min_x, max_x, min_z, max_z)
-                scratch_pos:set(mx - 2, my - 2)
-                w:SetWndPos(scratch_pos)
-                w:SetTextureColor(NODE_COLORS[node.node_type] or CLR_PING_MOVE)
-                w:Show(true)
+        if mm_filter_mode ~= "combat" and zftl_workers and zftl_workers.get_nodes then
+            local nodes = zftl_workers.get_nodes()
+            for _, node in pairs(nodes) do
+                if slot >= MAX_MM_NODES then break end
+                local disc = (not zftl_workers.is_node_discovered) or zftl_workers.is_node_discovered(p_fac, node.id)
+                if disc and node.pos then
+                    slot = slot + 1
+                    local w = self.mm_nodes[slot]
+                    local mx, my = self:WorldToMinimap(node.pos.x, node.pos.z, min_x, max_x, min_z, max_z)
+                    scratch_pos:set(mx - 2, my - 2)
+                    w:SetWndPos(scratch_pos)
+                    w:SetTextureColor(NODE_COLORS[node.node_type] or CLR_PING_MOVE)
+                    w:Show(true)
+                end
             end
         end
         for i = slot + 1, MAX_MM_NODES do
@@ -3041,30 +3576,32 @@ function ZFTL_HudWnd:UpdateMinimap()
         end
     end
 
-    -- 3. Strategic zones (enemy ownership hidden until explored)
-    if self.mm_zones and zftl_territory and zftl_territory.get_zone_list then
-        local zones = zftl_territory.get_zone_list()
+    -- 3. Strategic Zones (Hidden in "econ" filter mode)
+    if self.mm_zones then
         local slot = 0
-        for i = 1, #zones do
-            if slot >= MAX_MM_ZONES then break end
-            local z = zones[i]
-            if z.pos then
-                local exp = (not fog_on) or (z.owner == p_fac) or
-                (zftl_fog.is_pos_explored and zftl_fog.is_pos_explored(p_fac, z.pos))
-                if exp then
-                    slot = slot + 1
-                    local w = self.mm_zones[slot]
-                    local mx, my = self:WorldToMinimap(z.pos.x, z.pos.z, min_x, max_x, min_z, max_z)
-                    scratch_pos:set(mx - 3.5, my - 3.5)
-                    w:SetWndPos(scratch_pos)
-                    if z.owner == p_fac then
-                        w:SetTextureColor(CLR_FRIEND_SEL)
-                    elseif z.owner then
-                        w:SetTextureColor(CLR_HOSTILE)
-                    else
-                        w:SetTextureColor(RANK_COLORS[1])
+        if mm_filter_mode ~= "econ" and zftl_territory and zftl_territory.get_zone_list then
+            local zones = zftl_territory.get_zone_list()
+            for i = 1, #zones do
+                if slot >= MAX_MM_ZONES then break end
+                local z = zones[i]
+                if z.pos then
+                    local exp = (not fog_on) or (z.owner == p_fac) or
+                        (zftl_fog.is_pos_explored and zftl_fog.is_pos_explored(p_fac, z.pos))
+                    if exp then
+                        slot = slot + 1
+                        local w = self.mm_zones[slot]
+                        local mx, my = self:WorldToMinimap(z.pos.x, z.pos.z, min_x, max_x, min_z, max_z)
+                        scratch_pos:set(mx - 3.5, my - 3.5)
+                        w:SetWndPos(scratch_pos)
+                        if z.owner == p_fac then
+                            w:SetTextureColor(CLR_FRIEND_SEL)
+                        elseif z.owner then
+                            w:SetTextureColor(CLR_HOSTILE)
+                        else
+                            w:SetTextureColor(RANK_COLORS[1])
+                        end
+                        w:Show(true)
                     end
-                    w:Show(true)
                 end
             end
         end
@@ -3073,20 +3610,24 @@ function ZFTL_HudWnd:UpdateMinimap()
         end
     end
 
-    -- 4. Buildings (enemy buildings gated by FoW)
-    if self.mm_bldgs and zftl_building and zftl_building.get_buildings then
-        local bldgs = zftl_building.get_buildings()
+    -- 4. Buildings (In "econ" mode, show drop-off structures only)
+    if self.mm_bldgs then
         local slot = 0
-        for _, b in pairs(bldgs) do
-            if slot >= MAX_MM_BLDGS then break end
-            if b.pos and (b.hp or 0) > 0 and (b.faction_id == p_fac or (not fog_on) or (zftl_fog.is_pos_visible and zftl_fog.is_pos_visible(p_fac, b.pos))) then
-                slot = slot + 1
-                local w = self.mm_bldgs[slot]
-                local mx, my = self:WorldToMinimap(b.pos.x, b.pos.z, min_x, max_x, min_z, max_z)
-                scratch_pos:set(mx - 2.5, my - 2.5)
-                w:SetWndPos(scratch_pos)
-                w:SetTextureColor((b.faction_id == p_fac) and CLR_MM_BLDG or CLR_HOSTILE)
-                w:Show(true)
+        if zftl_building and zftl_building.get_buildings then
+            local bldgs = zftl_building.get_buildings()
+            for _, b in pairs(bldgs) do
+                if slot >= MAX_MM_BLDGS then break end
+                local is_dropoff = (b.bldg_type == "hq" or b.bldg_type == "trader_post" or b.bldg_type == "supply_crate")
+                local mode_ok = (mm_filter_mode ~= "econ") or (b.faction_id == p_fac and is_dropoff)
+                if mode_ok and b.pos and (b.hp or 0) > 0 and (b.faction_id == p_fac or (not fog_on) or (zftl_fog.is_pos_visible and zftl_fog.is_pos_visible(p_fac, b.pos))) then
+                    slot = slot + 1
+                    local w = self.mm_bldgs[slot]
+                    local mx, my = self:WorldToMinimap(b.pos.x, b.pos.z, min_x, max_x, min_z, max_z)
+                    scratch_pos:set(mx - 2.5, my - 2.5)
+                    w:SetWndPos(scratch_pos)
+                    w:SetTextureColor((b.faction_id == p_fac) and (is_dropoff and CLR_WORKER_IDLE or CLR_MM_BLDG) or CLR_HOSTILE)
+                    w:Show(true)
+                end
             end
         end
         for i = slot + 1, MAX_MM_BLDGS do
@@ -3094,23 +3635,29 @@ function ZFTL_HudWnd:UpdateMinimap()
         end
     end
 
-    -- 5. Units (hostiles gated by FoW)
-    if self.mm_units and zftl_units and zftl_units.get_tracked_units then
-        local units = zftl_units.get_tracked_units()
+    -- 5. Units (Filtered by Econ = Workers only; Combat = Combat & Hostiles only)
+    if self.mm_units then
         local slot = 0
-        for i = 1, #units do
-            if slot >= MAX_MM_UNITS then break end
-            local u = units[i]
-            local vis = u.is_friendly or (not fog_on) or
-                (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
-            if vis and u.ground_pos then
-                slot = slot + 1
-                local w = self.mm_units[slot]
-                local mx, my = self:WorldToMinimap(u.ground_pos.x, u.ground_pos.z, min_x, max_x, min_z, max_z)
-                scratch_pos:set(mx - 1.5, my - 1.5)
-                w:SetWndPos(scratch_pos)
-                w:SetTextureColor(u.is_friendly and CLR_FRIEND_SEL or CLR_HOSTILE)
-                w:Show(true)
+        if zftl_units and zftl_units.get_tracked_units then
+            local units = zftl_units.get_tracked_units()
+            for i = 1, #units do
+                if slot >= MAX_MM_UNITS then break end
+                local u = units[i]
+                local is_wrk = u.is_friendly and zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(u.role)
+                local mode_ok = (mm_filter_mode == "all")
+                    or (mm_filter_mode == "econ" and is_wrk)
+                    or (mm_filter_mode == "combat" and not is_wrk)
+                local vis = u.is_friendly or (not fog_on) or
+                    (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
+                if mode_ok and vis and u.ground_pos then
+                    slot = slot + 1
+                    local w = self.mm_units[slot]
+                    local mx, my = self:WorldToMinimap(u.ground_pos.x, u.ground_pos.z, min_x, max_x, min_z, max_z)
+                    scratch_pos:set(mx - 1.5, my - 1.5)
+                    w:SetWndPos(scratch_pos)
+                    w:SetTextureColor(u.is_friendly and (is_wrk and CLR_WORKER_IDLE or CLR_FRIEND_SEL) or CLR_HOSTILE)
+                    w:Show(true)
+                end
             end
         end
         for i = slot + 1, MAX_MM_UNITS do
@@ -3118,7 +3665,7 @@ function ZFTL_HudWnd:UpdateMinimap()
         end
     end
 
-    -- 6. Combat alert ping & AoE2 4-edge camera viewport box
+    -- 6. Combat Alert Ping & Camera Viewport Box
     if self.mm_alert then
         if mm_alert_pos and time_global() < mm_alert_until and (math_floor(time_global() / 250) % 2 == 0) then
             local mx, my = self:WorldToMinimap(mm_alert_pos.x, mm_alert_pos.z, min_x, max_x, min_z, max_z)
@@ -3134,7 +3681,7 @@ function ZFTL_HudWnd:UpdateMinimap()
 end
 
 -- ---------------------------------------------------------------------------
--- Staggered Camera-to-Unit Occlusion Check (Drives DX11 Depth-Fail 3D Rim Shader)
+-- Staggered Camera-to-Unit Occlusion Check (DX11 Depth-Fail 3D Rim)
 -- ---------------------------------------------------------------------------
 function ZFTL_HudWnd:SyncOccludedRimColors()
     if not (zftl_rim and zftl_rim.set_unit_occluded and zftl_units and zftl_units.get_tracked_by_id) then
@@ -3149,7 +3696,7 @@ function ZFTL_HudWnd:SyncOccludedRimColors()
                 (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
             local is_sel = u.is_friendly and zftl_selection and zftl_selection.is_selected(u.id)
             local is_wrk = u.is_friendly and zftl_workers and zftl_workers.is_worker_role and
-            zftl_workers.is_worker_role(u.role)
+                zftl_workers.is_worker_role(u.role)
             zftl_rim.set_unit_occluded(u.id, fog_vis, u.is_friendly, is_sel, is_wrk)
         else
             occluded_units[npc_id] = nil
@@ -3196,7 +3743,6 @@ function ZFTL_HudWnd:UpdateOcclusionBatch()
             local is_occl = false
             if dist > 2.5 then
                 local dir = vector():set(dx / dist, dy / dist, dz / dist)
-                local rp = ray_pick(cam_pos, dir, dist - 1.1, rq_target.rqtStatic or 2, db.actor)
                 local u_obj = level.object_by_id(u.id) or db.actor
                 local rp = ray_pick(cam_pos, dir, dist - 0.85, rq_target.rqtBoth or 3, u_obj)
                 is_occl = (rp and rp:query()) and true or false
@@ -3208,7 +3754,7 @@ function ZFTL_HudWnd:UpdateOcclusionBatch()
                     (zftl_fog.is_entity_visible and zftl_fog.is_entity_visible(p_fac, u.id))
                 local is_sel = u.is_friendly and zftl_selection and zftl_selection.is_selected(u.id)
                 local is_wrk = u.is_friendly and zftl_workers and zftl_workers.is_worker_role and
-                zftl_workers.is_worker_role(u.role)
+                    zftl_workers.is_worker_role(u.role)
                 zftl_rim.set_unit_occluded(u.id, is_occl and fog_vis, u.is_friendly, is_sel, is_wrk)
             end
         end
@@ -3223,11 +3769,6 @@ function ZFTL_HudWnd:UpdateTelemetry()
     self:UpdateMinimap()
     self:UpdateScoreboard()
     self:UpdateEconomyBar()
-    self:RefreshRecruitPanel()
-    self:RefreshMarketPanel()
-    self:RefreshBuildPanel()
-    self:RefreshTechPanel()
-    self:RefreshDiploPanel()
     self:UpdateSelectionPanel()
     self:RefreshCmdCard()
     if zftl_pda and zftl_pda.on_fast_tick then
@@ -3241,6 +3782,7 @@ end
 function ZFTL_HudWnd:Update()
     CUIScriptWnd.Update(self)
     self:PollMouseWheel()
+    self:UpdateTooltip()
     if self.alert_banner and self.txt_alert_banner then
         if alert_text and time_global() < alert_until_tg then
             self.txt_alert_banner:SetText(alert_text)
@@ -3274,10 +3816,13 @@ function open()
         dmg_entries       = {}
         pre_hit_hp        = {}
         loaded_mm_texture = nil
+        worker_page       = "main"
+        mm_filter_mode    = "all"
         GUI:RecenterWheelCatcher()
         GUI:RefreshCmdCard()
         GUI:UpdateSelectionPanel()
         GUI:UpdateScoreboard()
+        GUI:UpdateEconomyBar()
         GUI:UpdateMinimap()
         GUI:ShowDialog(true)
         Register_UI("ZFTL_HudWnd", "zftl_ui")
@@ -3311,6 +3856,7 @@ function close()
         if GUI.place_ghost_txt then GUI.place_ghost_txt:Show(false) end
         if GUI.alert_banner then GUI.alert_banner:Show(false) end
         if GUI.dom_banner then GUI.dom_banner:Show(false) end
+        if GUI.cmd_tooltip then GUI.cmd_tooltip:Show(false) end
         GUI:HideMarquee()
         GUI:HidePing()
         GUI:HideDialog()
@@ -3342,6 +3888,7 @@ function set_sdk_hud_hidden(hidden)
     if GUI.score_panel then GUI.score_panel:Show(show) end
     if GUI.minimap_panel then GUI.minimap_panel:Show(show) end
     if GUI.cmd_card then GUI.cmd_card:Show(show) end
+    if GUI.cmd_tooltip and hidden then GUI.cmd_tooltip:Show(false) end
     if GUI.sel_panel then
         if hidden then
             GUI.sel_panel:Show(false)
@@ -3353,6 +3900,11 @@ end
 
 function set_selected_count(count)
     cur_selected_count = count or 0
+    local workers = get_selected_worker_ids()
+    local sel_ids = (zftl_selection and zftl_selection.get_selected_ids) and zftl_selection.get_selected_ids() or {}
+    if #workers == 0 or #workers ~= #sel_ids then
+        worker_page = "main"
+    end
     if GUI then
         GUI:RefreshCmdCard()
         GUI:UpdateSelectionPanel()
@@ -3362,8 +3914,10 @@ end
 
 function set_selected_building(uid)
     cur_selected_bldg = uid
+    if uid ~= nil then
+        worker_page = "main"
+    end
     if GUI then
-        GUI:CloseAllDrawers()
         GUI:RefreshCmdCard()
         GUI:UpdateSelectionPanel()
     end
@@ -3379,9 +3933,32 @@ end
 function toggle_worker_build()
     if not (GUI and GUI:IsShown()) then return end
     local workers = get_selected_worker_ids()
-    if #workers > 0 then
-        GUI:OpenDrawer("build")
+    local sel_ids = (zftl_selection and zftl_selection.get_selected_ids) and zftl_selection.get_selected_ids() or {}
+    if #workers > 0 and #workers == #sel_ids then
+        worker_page = (worker_page == "tier_a") and "main" or "tier_a"
+        GUI:RefreshCmdCard()
     end
+end
+
+function toggle_worker_defense()
+    if not (GUI and GUI:IsShown()) then return end
+    local workers = get_selected_worker_ids()
+    local sel_ids = (zftl_selection and zftl_selection.get_selected_ids) and zftl_selection.get_selected_ids() or {}
+    if #workers > 0 and #workers == #sel_ids then
+        worker_page = (worker_page == "tier_b") and "main" or "tier_b"
+        GUI:RefreshCmdCard()
+    end
+end
+
+function pop_worker_subpage()
+    if worker_page ~= "main" then
+        worker_page = "main"
+        if GUI and GUI:IsShown() then
+            GUI:RefreshCmdCard()
+        end
+        return true
+    end
+    return false
 end
 
 function show_match_result(result)
@@ -3390,24 +3967,16 @@ function show_match_result(result)
     local is_win = result and (result.winner_faction == p_fac)
     if GUI.txt_match_title then
         local key = is_win and "st_zftl_match_victory" or "st_zftl_match_defeat"
-        local label = game and game.translate_string and game.translate_string(key) or key
+        local label = translate_or(key, key)
         GUI.txt_match_title:SetText(label)
-        if is_win then
-            GUI.txt_match_title:SetTextColor(GetARGB(255, 145, 240, 150))
-        else
-            GUI.txt_match_title:SetTextColor(GetARGB(255, 245, 115, 105))
-        end
+        GUI.txt_match_title:SetTextColor(is_win and GetARGB(255, 145, 240, 150) or GetARGB(255, 245, 115, 105))
     end
     if GUI.txt_match_detail then
         local st = (result and result.stats) or {}
         local elapsed = tonumber(st.elapsed_sec) or 0
         local mins = math_floor(elapsed / 60)
         local secs = math_floor(elapsed % 60)
-        local wfac = tostring(result and result.winner_faction or "?")
-        if zftl_registry and zftl_registry.get_faction then
-            local fcfg = zftl_registry.get_faction(result and result.winner_faction)
-            if fcfg and fcfg.name then wfac = fcfg.name end
-        end
+        local wfac = get_faction_name(result and result.winner_faction)
         GUI.txt_match_detail:SetText(string_format(
             "Winner: %s  (%s)\nReason: %s\nDuration: %02d:%02d   |   Zones Controlled: %d / %d\nUnits Trained: %d   |   Units Lost: %d   |   Enemies Eliminated: %d",
             wfac,
@@ -3445,7 +4014,7 @@ local function on_alert_unit_spawned(handle)
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
     if handle.faction_id ~= p_fac then return end
     local tpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit(handle.template_id) or nil
-    local uname = (tpl and tpl.name) or tostring(handle.template_id or "Unit")
+    local uname = (tpl and translate_or(tpl.display_name, handle.template_id)) or tostring(handle.template_id or "Unit")
     local pos = handle.pos
     if (not pos) and handle.member_ids and handle.member_ids[1] then
         local obj = level and level.object_by_id and level.object_by_id(handle.member_ids[1]) or nil
@@ -3460,7 +4029,7 @@ end
 local function on_alert_territory_captured(zone_id, new_owner, old_owner)
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
     local zone = zftl_territory and zftl_territory.get_zone and zftl_territory.get_zone(zone_id) or nil
-    local zname = (zone and zone.display_name) or tostring(zone_id or "Zone")
+    local zname = (zone and translate_or(zone.display_name, zone_id)) or tostring(zone_id or "Zone")
     local zpos = zone and zone.pos or nil
     if new_owner == p_fac then
         trigger_alert("zone_captured", string_format("ZONE CAPTURED: %s", zname), zpos)
@@ -3485,6 +4054,8 @@ function on_game_start()
             mm_alert_until    = 0
             dmg_entries       = {}
             pre_hit_hp        = {}
+            worker_page       = "main"
+            mm_filter_mode    = "all"
         end)
         zftl_events.register("zftl_on_building_attacked", on_alert_building_attacked)
         zftl_events.register("zftl_on_building_completed", on_alert_building_completed)

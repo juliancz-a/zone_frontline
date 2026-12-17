@@ -1,15 +1,22 @@
 --[[
-    Zone Frontline — Config-Driven UI Art & Icon Resolver (zftl_ui_assets.script)
+    Zone Frontline — Config-Driven UI Art, Icon & Portrait Resolver (zftl_ui_assets.script)
 
-    Reads `gamedata/configs/zftl/zftl_ui_assets.ltx` so UI buttons, portraits,
-    panel backgrounds, and minimap markers can be skinned manually via `.ltx`
-    + `.dds` sprite atlases without editing Lua scripts.
+    Reads `gamedata/configs/zftl/zftl_ui_assets.ltx` so HUD icons, faction
+    patches, building/tech/trade buttons, and unit portraits can be skinned
+    via `.ltx` + `.dds` sprite atlases without editing Lua scripts.
 --]]
 
-local ASSETS_PATH = "zftl\\zftl_ui_assets.ltx"
+local level        = level
+local alife_object = alife_object
+local tostring     = tostring
+local tonumber     = tonumber
+local type         = type
+local pcall        = pcall
 
-local ini   = nil
-local cache = {}
+local ASSETS_PATH  = "zftl\\zftl_ui_assets.ltx"
+
+local ini          = nil
+local cache        = {}
 
 local function ensure_ini()
     if not ini then
@@ -43,9 +50,150 @@ function get_texture(category, key, fallback)
     return tex
 end
 
+function get_icon(semantic_id, fallback)
+    if not semantic_id or semantic_id == "" then
+        return fallback or "ui_inGame2_white_rect"
+    end
+    local k = tostring(semantic_id)
+    local ck = "icon:" .. k
+    if cache[ck] ~= nil then
+        return cache[ck]
+    end
+
+    local cfg = ensure_ini()
+    local tex = nil
+    if cfg and cfg:section_exist("zftl_ui_icons") and cfg:line_exist("zftl_ui_icons", k) then
+        local v = cfg:r_string_ex("zftl_ui_icons", k)
+        if v and v ~= "" then
+            tex = v
+        end
+    end
+
+    if not tex then
+        tex = fallback or "ui_inGame2_white_rect"
+    end
+    cache[ck] = tex
+    return tex
+end
+
 function apply_texture(ctrl, category, key, fallback)
     if not (ctrl and ctrl.InitTexture) then return false end
     local tex = get_texture(category, key, fallback)
     return pcall(function() ctrl:InitTexture(tex) end)
 end
 
+function apply_icon(ctrl, semantic_id, fallback)
+    if not (ctrl and ctrl.InitTexture) then return false end
+    local tex = get_icon(semantic_id, fallback)
+    return pcall(function() ctrl:InitTexture(tex) end)
+end
+
+function get_faction_patch_texture(faction_id)
+    local fac = tostring(faction_id or "stalker")
+    return get_icon("zftl_patch_" .. fac, "ui_mm_faction_stalker")
+end
+
+local TIER_FALLBACK_SUFFIX = {
+    [1] = "novice",
+    [2] = "advanced",
+    [3] = "veteran",
+    [4] = "alpha",
+}
+
+function get_unit_portrait_texture(npc_or_template)
+    local npc_id      = nil
+    local obj         = nil
+    local template_id = nil
+    local faction_id  = nil
+    local role        = nil
+    local rank_tier   = 1
+
+    local t = type(npc_or_template)
+    if t == "number" then
+        npc_id = npc_or_template
+    elseif t == "string" then
+        template_id = npc_or_template
+    elseif t == "userdata" then
+        obj = npc_or_template
+        if obj.id then
+            local ok, id_val = pcall(function() return obj:id() end)
+            if ok then npc_id = id_val end
+        end
+    elseif t == "table" then
+        npc_id      = tonumber(npc_or_template.id) or (npc_or_template.member_ids and tonumber(npc_or_template.member_ids[1]))
+        template_id = npc_or_template.template_id
+        faction_id  = npc_or_template.faction_id
+        role        = npc_or_template.role
+        rank_tier   = tonumber(npc_or_template.rank_tier) or 1
+    end
+
+    if npc_id and not obj and level and level.object_by_id then
+        obj = level.object_by_id(npc_id)
+    end
+
+    if obj and obj.character_icon then
+        local ok, ico = pcall(function() return obj:character_icon() end)
+        if ok and ico and ico ~= "" then
+            return ico
+        end
+    end
+
+    if npc_id and alife_object then
+        local se = alife_object(npc_id)
+        if se and se.character_icon then
+            local ok, ico = pcall(function() return se:character_icon() end)
+            if ok and ico and ico ~= "" then
+                return ico
+            end
+        end
+    end
+
+    if npc_id and zftl_units then
+        local u = zftl_units.get_tracked_by_id and zftl_units.get_tracked_by_id(npc_id) or nil
+        if u then
+            template_id = template_id or u.template_id
+            faction_id  = faction_id or u.faction_id
+            role        = role or u.role
+            rank_tier   = tonumber(u.rank_tier) or rank_tier
+        end
+        local h = (not template_id) and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(npc_id) or nil
+        if h then
+            template_id = template_id or h.template_id
+            faction_id  = faction_id or h.faction_id
+            role        = role or h.role
+            rank_tier   = tonumber(h.rank_tier) or rank_tier
+        end
+    end
+
+    if template_id and template_id ~= "" then
+        local key = "zftl_ico_unit_" .. tostring(template_id)
+        local tex = get_icon(key, "")
+        if tex ~= "" then
+            return tex
+        end
+    end
+
+    if role and role ~= "" then
+        if role == "worker" then
+            return get_icon("zftl_ico_unit_worker_general", "ui_inGame2_neutral_0")
+        end
+        local rtex = get_texture("units", role, "")
+        if rtex ~= "" and rtex ~= "ui_inGame2_white_rect" then
+            return rtex
+        end
+    end
+
+    if faction_id and faction_id ~= "" then
+        local suf = TIER_FALLBACK_SUFFIX[rank_tier] or "novice"
+        local ftex = get_icon("zftl_ico_unit_" .. tostring(faction_id) .. "_" .. suf, "")
+        if ftex ~= "" then
+            return ftex
+        end
+        local fnov = get_icon("zftl_ico_unit_" .. tostring(faction_id) .. "_novice", "")
+        if fnov ~= "" then
+            return fnov
+        end
+    end
+
+    return "ui_inGame2_neutral_1"
+end
