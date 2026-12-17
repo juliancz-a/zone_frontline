@@ -343,6 +343,8 @@ local function parse_buildings_ini(ini)
                 max_slope_deg         = r_num(ini, sec, "max_slope_deg", 25),
                 turret_range          = r_num(ini, sec, "turret_range", 0),
                 turret_dps            = r_num(ini, sec, "turret_dps", 0),
+                turret_fire_interval  = r_num(ini, sec, "turret_fire_interval", 0.85),
+                turret_shot_damage    = r_num(ini, sec, "turret_shot_damage", 0.16),
                 mine_damage           = r_num(ini, sec, "mine_damage", 0),
                 mine_radius           = r_num(ini, sec, "mine_radius", 0),
             }

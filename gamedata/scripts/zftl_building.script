@@ -36,6 +36,21 @@ local IsStalker                    = IsStalker
 local IsMonster                    = IsMonster
 local character_community          = character_community
 
+local BUILDING_TARGET_PRIORITY     = {
+    hq           = 100,
+    barracks     = 85,
+    turret_post  = 80,
+    watchtower   = 75,
+    workshop     = 65,
+    trader_post  = 60,
+    supply_crate = 40,
+    sandbag_wall = 20,
+    barbed_wire  = 15,
+}
+
+function get_target_priority(bldg_type)
+    return BUILDING_TARGET_PRIORITY[tostring(bldg_type or "")] or 30
+end
 local INVALID_LVID                 = 4294967295
 local CLEARANCE_MIN_M              = 3.0
 local FRIENDLY_BLDG_BUILD_RADIUS_M = 45.0
@@ -1977,29 +1992,88 @@ local function collect_online_entities()
     return entities
 end
 
-local function tick_turret(b, tpl, entities, dt, tg)
-    local range = tonumber(tpl.turret_range) or 0
-    local dps   = tonumber(tpl.turret_dps) or 0
-    if range <= 0 or dps <= 0 or not b.pos then return end
+local function has_turret_los(origin_pos, target_pos, ignore_obj)
+    if not (ray_pick and rq_target and origin_pos and target_pos) then
+        return true
+    end
+    local dx = target_pos.x - origin_pos.x
+    local dy = target_pos.y - origin_pos.y
+    local dz = target_pos.z - origin_pos.z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist <= 1.2 then return true end
+    local dir = vector():set(dx / dist, dy / dist, dz / dist)
+    local orig = vector():set(origin_pos.x, origin_pos.y, origin_pos.z)
+    local rq_mask = rq_target.rqtStatic or 2
+    local ok, rp = pcall(ray_pick, orig, dir, dist, rq_mask, ignore_obj)
+    if not (ok and rp) then return true end
+    local d_hit = nil
+    pcall(function()
+        if rp:query() then
+            d_hit = rp:get_distance()
+        end
+    end)
+    if d_hit and d_hit < (dist - 0.85) then
+        return false
+    end
+    return true
+end
 
+local function play_turret_fx(muzzle_pos, hit_pos)
+    if particles_object then
+        pcall(function()
+            local mfx = particles_object("amik\\weapons\\btr\\muzzle6ways1")
+            if mfx then mfx:play_at_pos(muzzle_pos) end
+        end)
+        pcall(function()
+            local hfx = particles_object("hit_fx\\blood\\blood")
+            if hfx then hfx:play_at_pos(hit_pos) end
+        end)
+    end
+    if zftl_audio and zftl_audio.play_turret_shot then
+        zftl_audio.play_turret_shot(muzzle_pos)
+    end
+end
+
+local function tick_turret(b, tpl, entities, dt, tg)
+    local range    = tonumber(tpl.turret_range) or 0
+    local shot_dmg = tonumber(tpl.turret_shot_damage) or 0
+    if shot_dmg <= 0 and (tonumber(tpl.turret_dps) or 0) > 0 then
+        shot_dmg = 0.16
+    end
+    if range <= 0 or shot_dmg <= 0 or not b.pos then return end
+
+    local fire_iv_ms = math_max(150, math_floor((tonumber(tpl.turret_fire_interval) or 0.85) * 1000))
+    if (tg - (b.last_fire_tg or 0)) < fire_iv_ms then
+        return
+    end
+
+    local muzzle_y = (b.pos.y or 0) + ((b.bldg_type == "watchtower") and 3.2 or 1.4)
+    local muzzle_pos = vector():set(b.pos.x, muzzle_y, b.pos.z)
     local range_sqr = range * range
     local best_obj  = nil
+    local best_tpos = nil
     local best_d2   = range_sqr
 
     for i = 1, #entities do
         local ent = entities[i]
-        if ent.obj:alive() and is_hostile_to_faction(ent.obj, b.faction_id) then
+        if ent.obj and ((IsStalker and IsStalker(ent.obj)) or (IsMonster and IsMonster(ent.obj)))
+            and type(ent.obj.alive) == "function" and ent.obj:alive()
+            and is_hostile_to_faction(ent.obj, b.faction_id) then
             local d2 = dist_3d_sqr(b.pos, ent.pos)
             if d2 <= best_d2 then
-                best_d2  = d2
-                best_obj = ent.obj
+                local tpos = vector():set(ent.pos.x, ent.pos.y + 1.1, ent.pos.z)
+                if has_turret_los(muzzle_pos, tpos, ent.obj) then
+                    best_d2   = d2
+                    best_obj  = ent.obj
+                    best_tpos = tpos
+                end
             end
         end
     end
 
-    if best_obj then
-        local dmg = dps * dt
-        apply_xray_hit(best_obj, dmg, b.pos, hit and hit.fire_wound or nil, 8.0, b.prop_id)
+    if best_obj and best_tpos then
+        apply_xray_hit(best_obj, shot_dmg, muzzle_pos, hit and hit.fire_wound or nil, 8.0, b.prop_id)
+        play_turret_fx(muzzle_pos, best_tpos)
         b.last_fire_tg = tg
     end
 end
@@ -2038,24 +2112,61 @@ local function tick_minefield(b, tpl, entities)
 end
 
 local function tick_proximity_siege(b, entities, dt)
-    if not b.pos then return end
+    if not b or not b.pos then return end
+    -- Tier B field defenses (sandbags, barbed wire, turrets, crates) never drain passively from passersby
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
+    if b.tier == "defense" or (tpl and tpl.tier == "defense") then
+        -- Still allow active explicit siege attacks (hostiles within 14m with LOS whose order targets this building/zone)
+        local active_attackers = 0
+        local first_attacker = nil
+        local atk_sqr = 14.0 * 14.0
+        local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.1, b.pos.z)
+        for i = 1, #entities do
+            local ent = entities[i]
+            if ent.obj and ((IsStalker and IsStalker(ent.obj)) or (IsMonster and IsMonster(ent.obj)))
+                and type(ent.obj.alive) == "function" and ent.obj:alive()
+                and is_hostile_to_faction(ent.obj, b.faction_id) then
+                if dist_3d_sqr(b.pos, ent.pos) <= atk_sqr then
+                    local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(ent.id) or nil
+                    if ord and (ord.target_bldg_uid == b.uid or ord.mode == "attack_target") then
+                        local u_eye = vector():set(ent.pos.x, (ent.pos.y or 0) + 1.3, ent.pos.z)
+                        if has_turret_los(u_eye, b_aim, ent.obj) then
+                            active_attackers = active_attackers + 1
+                            first_attacker = first_attacker or ent.id
+                        end
+                    end
+                end
+            end
+        end
+        if active_attackers > 0 then
+            local dps = math_min(55.0, 14.0 * active_attackers)
+            damage_building(b.uid, dps * dt, first_attacker)
+        end
+        return
+    end
+
     local siege_sqr = SIEGE_RANGE_M * SIEGE_RANGE_M
     local guard_sqr = DEFENDER_GUARD_RANGE_M * DEFENDER_GUARD_RANGE_M
+    local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.2, b.pos.z)
 
     local hostile_count = 0
     local first_hostile_id = nil
     for i = 1, #entities do
         local ent = entities[i]
-        if ent.obj:alive() then
+        if ent.obj and ((IsStalker and IsStalker(ent.obj)) or (IsMonster and IsMonster(ent.obj)))
+            and type(ent.obj.alive) == "function" and ent.obj:alive() then
             if is_friendly_combat_defender(ent.obj, b.faction_id) then
                 if dist_3d_sqr(b.pos, ent.pos) <= guard_sqr then
                     return
                 end
             elseif is_hostile_to_faction(ent.obj, b.faction_id) then
                 if dist_3d_sqr(b.pos, ent.pos) <= siege_sqr then
-                    hostile_count = hostile_count + 1
-                    if not first_hostile_id then
-                        first_hostile_id = ent.id
+                    local u_eye = vector():set(ent.pos.x, (ent.pos.y or 0) + 1.3, ent.pos.z)
+                    if has_turret_los(u_eye, b_aim, ent.obj) then
+                        hostile_count = hostile_count + 1
+                        if not first_hostile_id then
+                            first_hostile_id = ent.id
+                        end
                     end
                 end
             end
@@ -2105,7 +2216,7 @@ function on_medium_tick(dt)
                 if tpl then
                     if (tonumber(tpl.mine_damage) or 0) > 0 then
                         destroyed = tick_minefield(b, tpl, entities)
-                    elseif (tonumber(tpl.turret_dps) or 0) > 0 then
+                    elseif (tonumber(tpl.turret_shot_damage) or 0) > 0 or (tonumber(tpl.turret_dps) or 0) > 0 then
                         tick_turret(b, tpl, entities, dt, tg)
                     end
                 end

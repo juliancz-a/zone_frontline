@@ -1464,27 +1464,34 @@ local function find_nearest_hostile_target(fac, ref_pos, phase)
         end
     end
 
-    if zftl_building and zftl_building.get_hq then
+    -- Score hostile buildings by Building Target Priority Table (HQ/Barracks/Turrets ahead of sandbags!)
+    if zftl_building and zftl_building.get_faction_buildings then
         for i = 1, #active_factions do
             local other = active_factions[i]
             if other ~= fac and is_hostile(fac, other) then
-                local hq = zftl_building.get_hq(other)
-                if hq and (hq.hp or 0) > 0 then
-                    local p = hq.rally_pos or hq.pos
-                    local lvid, vec = resolve_dest_lvid_and_vec(p, hq.rally_lvid)
-                    if lvid and vec then
-                        local score = dist_sqr_3d(ref, p)
-                        if phase == "late" then
-                            score = score * 0.40
-                        end
-                        if score < best_score then
-                            best_score = score
-                            best_tgt = {
-                                pos   = to_plain_pos(p),
-                                lvid  = lvid,
-                                vec   = vec,
-                                label = "hq:" .. other,
-                            }
+                local obldgs = zftl_building.get_faction_buildings(other) or {}
+                for bi = 1, #obldgs do
+                    local b = obldgs[bi]
+                    if b and (b.hp or 0) > 0 and b.pos then
+                        local p = b.rally_pos or b.pos
+                        local lvid, vec = resolve_dest_lvid_and_vec(p, b.rally_lvid)
+                        if lvid and vec then
+                            local prio = (zftl_building.get_target_priority and zftl_building.get_target_priority(b.bldg_type)) or 30
+                            local prio_mult = 120.0 / math_max(15.0, prio)
+                            local score = dist_sqr_3d(ref, p) * prio_mult
+                            if phase == "late" then
+                                score = score * 0.45
+                            end
+                            if score < best_score then
+                                best_score = score
+                                best_tgt = {
+                                    pos      = to_plain_pos(p),
+                                    lvid     = lvid,
+                                    vec      = vec,
+                                    bldg_uid = b.uid,
+                                    label    = tostring(b.bldg_type) .. ":" .. other,
+                                }
+                            end
                         end
                     end
                 end
@@ -1588,6 +1595,12 @@ local function ai_step_tactical(fac, timer, preset, phase)
         if hostile_tgt then
             for i = 1, #ready_squads do
                 zftl_orders.issue_order(ready_squads[i].member_ids, "attack_move", hostile_tgt.lvid, hostile_tgt.vec)
+                if hostile_tgt.bldg_uid and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
+                    for _, mid in ipairs(ready_squads[i].member_ids) do
+                        local o = zftl_ai_scheme.get_npc_order(mid)
+                        if o then o.target_bldg_uid = hostile_tgt.bldg_uid end
+                    end
+                end
             end
             timer.wave_timer = 0
             zftl_events.debug_log("factions", "AI '%s' (%s) launched attack wave (%d squads) -> %s.",

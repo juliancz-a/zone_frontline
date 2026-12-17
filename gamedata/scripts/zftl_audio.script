@@ -20,6 +20,7 @@ local UI_COOLDOWN_MS    = 120
 local last_voice_tg     = 0
 local last_ui_tg        = 0
 local last_alert_tg     = 0
+local last_turret_tg    = 0
 local cached_valid_ogg  = {} -- { [path] = true|false }
 
 -- Candidate relative paths under each NPC's `sound_prefix()` (verified Anomaly layout)
@@ -199,6 +200,43 @@ function play_heal()
     for i = 1, #cands do
         if play_2d_ogg(cands[i], 0.65) then
             return true
+        end
+    end
+    return false
+end
+
+local TURRET_SHOT_CANDIDATES = {
+    "weapons\\ak74\\ak74_shoot",
+    "weapons\\ak74_shoot",
+    "weapons\\pkm\\pkm_shoot",
+    "weapons\\lr300\\lr300_shoot",
+    "weapons\\mp5\\mp5_shoot",
+}
+
+function play_turret_shot(world_pos)
+    local tg = time_global and time_global() or 0
+    if (tg - last_turret_tg) < 260 then return false end
+    for i = 1, #TURRET_SHOT_CANDIDATES do
+        local p = TURRET_SHOT_CANDIDATES[i]
+        if sound_exists(p) then
+            local played = false
+            pcall(function()
+                local snd = sound_object(p)
+                if snd and world_pos and sound_object.s3d then
+                    local v = (type(world_pos) == "userdata") and world_pos or vector():set(world_pos.x, world_pos.y, world_pos.z)
+                    snd:play_at_pos(db.actor, v, 0, sound_object.s3d)
+                    snd.volume = 0.85
+                    played = true
+                elseif snd and db and db.actor then
+                    snd:play(db.actor, 0, sound_object.s2d)
+                    snd.volume = 0.35
+                    played = true
+                end
+            end)
+            if played then
+                last_turret_tg = tg
+                return true
+            end
         end
     end
     return false
