@@ -103,6 +103,7 @@ local worker_threat_pos      = {} -- { [fac] = { x, y, z } }
 local explored_zones         = {} -- { [fac] = { [zone_id] = true } }
 local spotted_enemy_bases    = {} -- { [fac] = { [enemy_fac] = { pos = {x,y,z}, lvid = num } } }
 local ai_next_goal           = {} -- { [fac] = bldg_type }
+local ai_saving_goal         = {} -- { [fac] = { btype = ..., rubles = ..., supplies = ... } }
 local ai_market_cd           = {} -- { [fac] = tg_ms }
 local squad_retreat_until    = {} -- { [uid] = tg_ms }
 
@@ -240,6 +241,7 @@ local function reset_state()
     explored_zones      = {}
     spotted_enemy_bases = {}
     ai_next_goal        = {}
+    ai_saving_goal      = {}
     ai_market_cd        = {}
     squad_retreat_until = {}
 end
@@ -822,7 +824,7 @@ local function try_ai_market_trades(fac)
         if zftl_economy.execute_trade(fac, "sell_artifacts") then
             zftl_events.debug_log("factions", "AI '%s' traded artifact for rubles.", fac)
         end
-    elseif s > 260 and r < 600 then
+    elseif (s > 400 and r < 1800) or (s > 260 and r < 600) then
         if zftl_economy.execute_trade(fac, "sell_supplies") then
             zftl_events.debug_log("factions", "AI '%s' sold excess supplies (%d) for rubles.", fac, s)
         end
@@ -839,7 +841,10 @@ local function try_ai_forward_dropoff(fac, worker_id, node)
     end
     if zftl_economy and zftl_economy.get_ledger then
         local led = zftl_economy.get_ledger(fac)
-        if not led or (tonumber(led.rubles) or 0) < 550 or (tonumber(led.supplies) or 0) < 40 then
+        local sg = ai_saving_goal[fac]
+        local min_r = sg and math_max(550, (sg.rubles or 0) + 350) or 550
+        local min_s = sg and math_max(40, (sg.supplies or 0) + 20) or 40
+        if not led or (tonumber(led.rubles) or 0) < min_r or (tonumber(led.supplies) or 0) < min_s then
             return false
         end
     end
@@ -1082,6 +1087,7 @@ local function ai_step_building_and_tech(fac, timer, preset)
                 local built_handle = nil
                 local next_goal = "none"
                 local build_status = "done"
+                local saving_goal = nil
 
                 -- Priority 0 (AoM Style): Rebuild HQ on an owned unoccupied HQ socket if primary HQ is lost
                 local has_hq = (zftl_building.get_hq and zftl_building.get_hq(fac) ~= nil)
@@ -1100,6 +1106,11 @@ local function ai_step_building_and_tech(fac, timer, preset)
                             end
                         else
                             build_status = "saving_res"
+                            saving_goal = {
+                                btype    = "hq",
+                                rubles   = tonumber(hq_tpl.cost_rubles) or 0,
+                                supplies = tonumber(hq_tpl.cost_supplies) or 0,
+                            }
                         end
                     end
                 end
@@ -1107,7 +1118,7 @@ local function ai_step_building_and_tech(fac, timer, preset)
                 -- Pass 1: strict priority build order (barracks -> trader_post -> workshop -> watchtower)
                 -- Save resources for the next missing core structure rather than falling through to watchtowers.
                 local all_core_built = true
-                if not built_handle then
+                if not built_handle and not saving_goal then
                     for i = 1, #BUILD_PRIORITY do
                         local btype = BUILD_PRIORITY[i]
                         if (existing_counts[btype] or 0) < 1 then
@@ -1129,19 +1140,52 @@ local function ai_step_building_and_tech(fac, timer, preset)
                                 end
                             else
                                 build_status = "saving_for:" .. tostring(btype)
+                                if tpl then
+                                    saving_goal = {
+                                        btype    = btype,
+                                        rubles   = tonumber(tpl.cost_rubles) or 0,
+                                        supplies = tonumber(tpl.cost_supplies) or 0,
+                                    }
+                                end
                                 break
                             end
                         end
                     end
                 end
 
-                -- Pass 2: once core build order is complete, reinforce with second barracks -> extra watchtowers
-                if not built_handle and all_core_built then
+                -- Pass 1.5 (Expansion): Once core barracks + trader_post exist, construct Forward HQ on conquered settlement zones!
+                if not built_handle and not saving_goal
+                    and (existing_counts["barracks"] or 0) >= 1
+                    and (existing_counts["trader_post"] or 0) >= 1
+                    and (existing_counts["hq"] or 0) < 3 then
+                    local fhq_sock = find_socket_for_type(avail_sockets, "hq")
+                    local fhq_tpl  = zftl_registry and zftl_registry.get_building and zftl_registry.get_building("hq") or nil
+                    if fhq_sock and fhq_tpl then
+                        next_goal = "hq_forward"
+                        if (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, fhq_tpl)) then
+                            local handle = zftl_building.place_socket_building(fac, fhq_sock.id, "hq")
+                            if handle then
+                                built_handle = handle
+                                build_status = "built"
+                            end
+                        else
+                            build_status = "saving_for:hq_forward"
+                            saving_goal = {
+                                btype    = "hq",
+                                rubles   = tonumber(fhq_tpl.cost_rubles) or 0,
+                                supplies = tonumber(fhq_tpl.cost_supplies) or 0,
+                            }
+                        end
+                    end
+                end
+
+                -- Pass 2: once core build order is complete, reinforce with second barracks -> watchtowers on owned sockets
+                if not built_handle and not saving_goal and all_core_built then
                     local extra_order = { "barracks", "watchtower" }
                     for i = 1, #extra_order do
                         local btype = extra_order[i]
                         local cur_cnt = existing_counts[btype] or 0
-                        local max_cnt = (btype == "barracks") and 2 or 3
+                        local max_cnt = (btype == "barracks") and 2 or 4
                         if cur_cnt < max_cnt then
                             local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
                                 nil
@@ -1159,6 +1203,7 @@ local function ai_step_building_and_tech(fac, timer, preset)
                     end
                 end
 
+                ai_saving_goal[fac] = saving_goal
                 ai_next_goal[fac] = next_goal
                 if zftl_ai_trace and zftl_ai_trace.set_build_telemetry then
                     zftl_ai_trace.set_build_telemetry(fac, next_goal, build_status)
@@ -1363,7 +1408,7 @@ local function ai_step_recruitment(fac, preset, phase)
         target_sq = target_sq + 1
     end
 
-    -- Prevent Tier-1 squad spam from starving the first Barracks/Watchtower
+    -- Prevent Tier-1 squad spam from starving core buildings (`ai_saving_goal`)
     local has_barracks = zftl_building and zftl_building.has_building and zftl_building.has_building(fac, "barracks")
     if (not has_barracks) and (combat_count + queued_combat) >= 2 and zftl_economy and zftl_economy.get_ledger then
         local led = zftl_economy.get_ledger(fac)
@@ -1375,6 +1420,17 @@ local function ai_step_recruitment(fac, preset, phase)
     if (combat_count + queued_combat) < target_sq and #q < 3 then
         local best = pick_best_combat_template(fac)
         if best then
+            local sg = ai_saving_goal[fac]
+            if sg and (combat_count + queued_combat) >= 2 and zftl_economy and zftl_economy.get_ledger then
+                local led = zftl_economy.get_ledger(fac)
+                if led then
+                    local rem_r = (tonumber(led.rubles) or 0) - (tonumber(best.cost_rubles) or 0)
+                    local rem_s = (tonumber(led.supplies) or 0) - (tonumber(best.cost_supplies) or 0)
+                    if rem_r < (sg.rubles or 0) or rem_s < (sg.supplies or 0) then
+                        return
+                    end
+                end
+            end
             zftl_units.enqueue_production(fac, best.id)
         end
     end
@@ -1438,10 +1494,13 @@ local function ai_step_fortification(fac, timer, preset, phase)
         return
     end
 
-    -- Moderate resource reserve so field defenses occur reliably without starving recruitment
+    -- Moderate resource reserve so field defenses occur reliably without starving saving goals/recruitment
     if zftl_economy and zftl_economy.get_ledger then
         local led = zftl_economy.get_ledger(fac)
-        if not led or (tonumber(led.rubles) or 0) < 900 or (tonumber(led.supplies) or 0) < 60 then
+        local sg = ai_saving_goal[fac]
+        local min_r = sg and math_max(900, (sg.rubles or 0) + 250) or 900
+        local min_s = sg and math_max(60, (sg.supplies or 0) + 25) or 60
+        if not led or (tonumber(led.rubles) or 0) < min_r or (tonumber(led.supplies) or 0) < min_s then
             if zftl_ai_trace and zftl_ai_trace.set_tier_b_attempt then
                 zftl_ai_trace.set_tier_b_attempt(fac, "low_reserve")
             end
