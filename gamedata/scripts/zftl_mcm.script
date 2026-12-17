@@ -58,6 +58,13 @@ function on_mcm_load()
             { id = "debug_mode_key",          type = "key_bind", val = 2, def = DIK_keys and DIK_keys.DIK_F8 or 66 },
             { id = "debug_imgui_enabled",     type = "check", val = 1, def = true },
             { id = "debug_log",               type = "check", val = 1, def = true },
+
+            { id = "div_hotkeys", type = "line" },
+            { id = "hdr_hotkeys", type = "title", text = "ui_mcm_zftl_hdr_hotkeys", clr = { 255, 225, 185, 95 } },
+            { id = "key_jump_hq",             type = "key_bind", val = 2, def = DIK_keys and DIK_keys.DIK_HOME or 199 },
+            { id = "key_idle_worker",         type = "key_bind", val = 2, def = DIK_keys and DIK_keys.DIK_PERIOD or 52 },
+            { id = "key_last_alert",          type = "key_bind", val = 2, def = DIK_keys and DIK_keys.DIK_SPACE or 57 },
+            { id = "key_heal_units",          type = "key_bind", val = 2, def = DIK_keys and DIK_keys.DIK_T or 20 },
         },
     }
     return op

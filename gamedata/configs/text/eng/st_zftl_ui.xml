@@ -184,6 +184,33 @@
 	<string id="ui_mcm_zftl_debug_log_desc">
 		<text>Write detailed [ZFTL] diagnostics to the Anomaly xray log file.</text>
 	</string>
+	<string id="ui_mcm_zftl_hdr_hotkeys">
+		<text>RTS Hotkeys</text>
+	</string>
+	<string id="ui_mcm_zftl_key_jump_hq">
+		<text>Select &amp; Jump to HQ</text>
+	</string>
+	<string id="ui_mcm_zftl_key_jump_hq_desc">
+		<text>Selects your headquarters and focuses the RTS camera on it. Default: Home.</text>
+	</string>
+	<string id="ui_mcm_zftl_key_idle_worker">
+		<text>Cycle Idle Worker</text>
+	</string>
+	<string id="ui_mcm_zftl_key_idle_worker_desc">
+		<text>Cycles through idle faction workers and focuses the camera on the next one. Default: Period (.).</text>
+	</string>
+	<string id="ui_mcm_zftl_key_last_alert">
+		<text>Jump to Last Alert</text>
+	</string>
+	<string id="ui_mcm_zftl_key_last_alert_desc">
+		<text>Focuses the RTS camera on the most recent tactical alert (under attack, unit ready, or capture). Default: Space.</text>
+	</string>
+	<string id="ui_mcm_zftl_key_heal_units">
+		<text>Heal Selected Units</text>
+	</string>
+	<string id="ui_mcm_zftl_key_heal_units_desc">
+		<text>Uses personal medkits on selected wounded stalkers (single unit &lt;95% HP, multi-select &lt;75% HP). Default: T.</text>
+	</string>
 
 	<!-- General HUD & Match Strings -->
 	<string id="st_zftl_hud_title">
@@ -202,7 +229,7 @@
 		<text>VICTORY - ZONE SECURED</text>
 	</string>
 	<string id="st_zftl_match_defeat">
-		<text>DEFEAT - HQ LOST</text>
+		<text>DEFEAT - SECTOR LOST</text>
 	</string>
 	<string id="st_zftl_res_bar_idle">
 		<text>Idle Workers</text>

@@ -45,6 +45,7 @@ local CALLBACKS = {
     "zftl_on_territory_captured",
     "zftl_on_building_placed",
     "zftl_on_building_completed",
+    "zftl_on_building_attacked",
     "zftl_on_building_destroyed",
 
     -- AI, Diplomacy & Threats

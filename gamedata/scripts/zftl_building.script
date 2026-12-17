@@ -1930,6 +1930,12 @@ function damage_building(uid, amount, killer_id)
     if dmg <= 0 then return false end
 
     b.hp = (b.hp or 0) - dmg
+    if b.hp > 0 then
+        if zftl_events and zftl_events.emit then
+            zftl_events.emit("zftl_on_building_attacked", b, dmg, killer_id)
+        end
+        return false
+    end
     if b.hp <= 0 then
         b.hp = 0
         release_building_props(b)

@@ -19,6 +19,7 @@ local UI_COOLDOWN_MS    = 120
 
 local last_voice_tg     = 0
 local last_ui_tg        = 0
+local last_alert_tg     = 0
 local cached_valid_ogg  = {} -- { [path] = true|false }
 
 -- Candidate relative paths under each NPC's `sound_prefix()` (verified Anomaly layout)
@@ -153,6 +154,50 @@ end
 function play_building_complete()
     for i = 1, #BLDG_DONE_CANDIDATES do
         if play_2d_ogg(BLDG_DONE_CANDIDATES[i], 0.70) then
+            return true
+        end
+    end
+    return false
+end
+
+function play_alert_attack()
+    local tg = time_global and time_global() or 0
+    if (tg - last_alert_tg) < 4000 then return false end
+    local cands = { "device\\pda\\pda_sos", "detectors\\da-2_beep1" }
+    for i = 1, #cands do
+        if play_2d_ogg(cands[i], 0.72) then
+            last_alert_tg = tg
+            return true
+        end
+    end
+    return false
+end
+
+function play_alert_zone(is_lost)
+    local cands = is_lost
+        and { "device\\pda\\pda_sos", "device\\pda\\pda_news" }
+        or  { "device\\pda\\pda_objective", "device\\pda\\pda_news" }
+    for i = 1, #cands do
+        if play_2d_ogg(cands[i], 0.75) then
+            return true
+        end
+    end
+    return false
+end
+
+function play_alert_unit()
+    for i = 1, #TRAIN_CLICK_CANDIDATES do
+        if play_2d_ogg(TRAIN_CLICK_CANDIDATES[i], 0.55) then
+            return true
+        end
+    end
+    return false
+end
+
+function play_heal()
+    local cands = { "interface\\inv_bandage", "interface\\inv_medkit", "interface\\inv_use", "device\\pda\\pda_tip" }
+    for i = 1, #cands do
+        if play_2d_ogg(cands[i], 0.65) then
             return true
         end
     end

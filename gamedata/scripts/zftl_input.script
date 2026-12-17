@@ -336,9 +336,39 @@ function on_key_event(dik, is_pressed, is_over_hud)
         end
 
         local mods = get_modifiers()
-        if dik == DIK_keys.DIK_SPACE or dik == DIK_keys.DIK_HOME then
-            if zftl_camera and zftl_camera.reset_to_origin then
+        local key_last_alert = (zftl_config and zftl_config.get_dik)
+            and zftl_config.get_dik("zftl_input", "key_last_alert", DIK_keys.DIK_SPACE)
+            or DIK_keys.DIK_SPACE
+        local key_jump_hq = (zftl_config and zftl_config.get_dik)
+            and zftl_config.get_dik("zftl_input", "key_jump_hq", DIK_keys.DIK_HOME)
+            or DIK_keys.DIK_HOME
+        local key_idle_worker = (zftl_config and zftl_config.get_dik)
+            and zftl_config.get_dik("zftl_input", "key_idle_worker", DIK_keys.DIK_PERIOD)
+            or DIK_keys.DIK_PERIOD
+        local key_heal_units = (zftl_config and zftl_config.get_dik)
+            and zftl_config.get_dik("zftl_input", "key_heal_units", DIK_keys.DIK_T)
+            or DIK_keys.DIK_T
+
+        if dik == key_last_alert then
+            if zftl_ui and zftl_ui.jump_to_last_alert then
+                zftl_ui.jump_to_last_alert()
+            elseif zftl_camera and zftl_camera.reset_to_origin then
                 zftl_camera.reset_to_origin()
+            end
+        elseif dik == key_jump_hq then
+            if zftl_ui and zftl_ui.select_hq_and_focus then
+                zftl_ui.select_hq_and_focus()
+            elseif zftl_camera and zftl_camera.reset_to_origin then
+                zftl_camera.reset_to_origin()
+            end
+        elseif dik == key_idle_worker then
+            local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+            if zftl_workers and zftl_workers.cycle_idle_worker then
+                zftl_workers.cycle_idle_worker(p_fac)
+            end
+        elseif dik == key_heal_units then
+            if zftl_units and zftl_units.heal_selected_units then
+                zftl_units.heal_selected_units()
             end
         elseif dik == DIK_keys.DIK_H then
             set_armed_command(nil)
