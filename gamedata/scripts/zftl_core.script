@@ -372,13 +372,6 @@ function purge_vanilla_alife(target_level)
             if shutting_down then break end
             local entry = to_release[i]
             local se = entry.se
-            -- Disable online mine/restrictor object immediately before release queues
-            if level and level.object_by_id then
-                local obj = level.object_by_id(se.id)
-                if obj and obj.disable_anomaly then
-                    pcall(function() obj:disable_anomaly() end)
-                end
-            end
             safe_release(se)
             if entry.kind == "mine" then
                 released_mines = released_mines + 1
