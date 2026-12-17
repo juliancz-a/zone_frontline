@@ -63,7 +63,7 @@ local RTS_AIM_CVARS = {
     ai_hold_position_inertia_base     = "200",
     ai_hold_position_inertia_random   = "300",
     ai_move_to_cover_run              = "0",
-    g_restriction_rebuild_frames      = "1",
+    g_restriction_rebuild_frames      = "5",
 }
 
 local function run_console_cmd(con, cmd)

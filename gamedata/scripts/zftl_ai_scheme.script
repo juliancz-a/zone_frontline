@@ -38,9 +38,9 @@ local npc_orders   = {}
 -- Idle stance anchors (for defensive / stand_ground when no active order exists)
 local idle_anchors = {}
 -- One-time space-restrictor cleanup cache for online zftl_managed stalkers
-local cleared_restr  = {}
-local disabled_anom_det = {}
-local last_restr_sweep_tg = 0
+local cleared_restr      = {}
+local disabled_anom_det  = {}
+local failed_restr_cache = {}
 
 local INVALID_LVID             = 4294967295
 local ARRIVAL_DIST_SQR         = 2.25 * 2.25
@@ -63,7 +63,7 @@ local REPATH_INTERVAL_MS     = 1800
 
 local FAST_SET_EXTRA = { fast_set = true }
 
-local function strip_all_npc_restrictions(npc, clear_anim)
+local function strip_all_npc_restrictions(npc)
     if not (npc and IsStalker and IsStalker(npc) and type(npc.alive) == "function" and npc:alive()) then
         return false
     end
@@ -85,30 +85,47 @@ local function strip_all_npc_restrictions(npc, clear_anim)
         end)
     end
 
-    local had_restr = false
+    local out_r = npc.out_restrictions and npc:out_restrictions() or ""
+    local in_r  = npc.in_restrictions and npc:in_restrictions() or ""
+    if type(out_r) ~= "string" then out_r = "" end
+    if type(in_r) ~= "string" then in_r = "" end
+
+    if out_r == "" and in_r == "" then
+        failed_restr_cache[id] = nil
+        return false
+    end
+
+    local sig = out_r .. "|" .. in_r
+    if failed_restr_cache[id] == sig then
+        -- Already attempted to strip this exact restriction signature; never loop or stun-lock
+        return false
+    end
+
     pcall(function()
-        local out_r = npc.out_restrictions and npc:out_restrictions() or ""
-        local in_r  = npc.in_restrictions and npc:in_restrictions() or ""
-        if (type(out_r) == "string" and out_r ~= "") or (type(in_r) == "string" and in_r ~= "") then
-            had_restr = true
-            if npc.remove_restrictions then
-                npc:remove_restrictions(out_r or "", in_r or "")
-                local rem_in = npc.in_restrictions and npc:in_restrictions() or ""
-                if type(rem_in) == "string" and rem_in ~= "" then
-                    npc:remove_restrictions("", rem_in)
-                end
-            end
-            local still_out = npc.out_restrictions and npc:out_restrictions() or ""
-            local still_in  = npc.in_restrictions and npc:in_restrictions() or ""
-            if ((still_out ~= "") or (still_in ~= "")) and npc.remove_all_restrictions then
-                npc:remove_all_restrictions()
+        if npc.remove_restrictions then
+            npc:remove_restrictions(out_r, in_r)
+            local rem_in = npc.in_restrictions and npc:in_restrictions() or ""
+            if type(rem_in) == "string" and rem_in ~= "" then
+                npc:remove_restrictions("", rem_in)
             end
         end
+        local still_out = npc.out_restrictions and npc:out_restrictions() or ""
+        local still_in  = npc.in_restrictions and npc:in_restrictions() or ""
+        if ((type(still_out) == "string" and still_out ~= "")
+            or (type(still_in) == "string" and still_in ~= ""))
+            and npc.remove_all_restrictions then
+            npc:remove_all_restrictions()
+        end
+        still_out = npc.out_restrictions and npc:out_restrictions() or ""
+        still_in  = npc.in_restrictions and npc:in_restrictions() or ""
+        if (type(still_out) == "string" and still_out ~= "")
+            or (type(still_in) == "string" and still_in ~= "") then
+            failed_restr_cache[id] = sig
+        else
+            failed_restr_cache[id] = nil
+        end
     end)
-    if clear_anim or had_restr then
-        pcall(function() npc:clear_animations() end)
-    end
-    return had_restr
+    return true
 end
 
 function strip_all_online_restrictions()
@@ -119,8 +136,9 @@ function strip_all_online_restrictions()
                 local nid = h.member_ids[i]
                 local obj = nid and level.object_by_id(nid) or nil
                 if obj and IsStalker and IsStalker(obj) and type(obj.alive) == "function" and obj:alive() then
-                    cleared_restr[nid] = true
-                    strip_all_npc_restrictions(obj, false)
+                    cleared_restr[nid]      = true
+                    failed_restr_cache[nid] = nil
+                    strip_all_npc_restrictions(obj)
                 end
             end
         end
@@ -144,13 +162,6 @@ end
 
 local function send_npc_to_dest(npc, nav_lvid, nav_pos)
     if not (npc and nav_lvid and nav_lvid < INVALID_LVID) then return nil, nil end
-    local id = npc:id()
-    if not cleared_restr[id] then
-        cleared_restr[id] = true
-        strip_all_npc_restrictions(npc, true)
-    else
-        strip_all_npc_restrictions(npc, false)
-    end
 
     local target_vec = nav_pos or level.vertex_position(nav_lvid)
     local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, nav_lvid, "zftl_order")
@@ -162,8 +173,7 @@ local function send_npc_to_dest(npc, nav_lvid, nav_pos)
     end
 
     -- Resolved collapsed back near npc:position() (> 3.5m from intended target).
-    -- Preserve intended destination and command direct AI-mesh navigation after stripping restrictions.
-    strip_all_npc_restrictions(npc, true)
+    -- Preserve intended destination and command direct AI-mesh navigation.
     pcall(function()
         npc:set_dest_level_vertex_id(nav_lvid)
     end)
@@ -333,11 +343,10 @@ end
 
 local function pick_move_state(mode, dist_sqr, stance)
     if mode == "retreat" then
-        return "sprint"
+        return "rush"
     elseif mode == "move" then
-        -- AoE2 micro feel: keep weapon raised (`assault`) for short repositions (<18m)
-        -- so units open fire the instant they stop; sprint only for long cross-map moves.
-        return (dist_sqr > SHORT_MICRO_DIST_SQR) and "sprint" or "assault"
+        -- Weapon-ready movement (`rush` > 18m, `assault` <= 18m): never use `sprint` which holsters weapons & stalls to walk
+        return (dist_sqr > SHORT_MICRO_DIST_SQR) and "rush" or "assault"
     elseif mode == "attack_move" or mode == "attack_target" or mode == "attack_building" or mode == "patrol" then
         return (dist_sqr > 49.0) and "rush" or "assault"
     elseif mode == "hold" then
@@ -627,7 +636,9 @@ local function kick_npc_immediately(npc, ord)
     local already_moving = (ord.was_already_moving == true)
 
     -- Break campfire/idle animations ONLY if transitioning out of non-moving state (prevents mid-stride freeze on rapid clicks)
-    strip_all_npc_restrictions(npc, not already_moving)
+    if not already_moving then
+        pcall(function() npc:clear_animations() end)
+    end
 
     local is_cmd = is_player_commandable(npc)
 
@@ -801,7 +812,6 @@ function set_npc_order(npc_id, order)
 
         local npc = level.object_by_id(npc_id)
         if npc and npc:alive() then
-            strip_all_npc_restrictions(npc, not order.was_already_moving)
             order.last_check_pos = vector():set(npc:position())
             if (order.mode == "move" or order.mode == "retreat") and (not order.was_already_moving) then
                 stop_firing_immediately(npc)
@@ -861,11 +871,12 @@ end
 
 local function cleanup_npc_caches(npc_id)
     if npc_id then
-        npc_orders[npc_id]        = nil
-        idle_anchors[npc_id]      = nil
-        cleared_restr[npc_id]     = nil
-        disabled_anom_det[npc_id] = nil
-        target_vel_cache[npc_id]  = nil
+        npc_orders[npc_id]         = nil
+        idle_anchors[npc_id]       = nil
+        cleared_restr[npc_id]      = nil
+        disabled_anom_det[npc_id]  = nil
+        failed_restr_cache[npc_id] = nil
+        target_vel_cache[npc_id]   = nil
     end
 end
 
@@ -1125,11 +1136,12 @@ function force_unstick(npc_id, allow_nudge)
 end
 
 function clear_all_orders()
-    npc_orders        = {}
-    idle_anchors      = {}
-    cleared_restr     = {}
-    disabled_anom_det = {}
-    target_vel_cache  = {}
+    npc_orders         = {}
+    idle_anchors       = {}
+    cleared_restr      = {}
+    disabled_anom_det  = {}
+    failed_restr_cache = {}
+    target_vel_cache   = {}
 end
 
 function save_state(st)
@@ -1171,11 +1183,12 @@ function save_state(st)
 end
 
 function load_state(st)
-    npc_orders        = {}
-    idle_anchors      = {}
-    cleared_restr     = {}
-    disabled_anom_det = {}
-    target_vel_cache  = {}
+    npc_orders         = {}
+    idle_anchors       = {}
+    cleared_restr      = {}
+    disabled_anom_det  = {}
+    failed_restr_cache = {}
+    target_vel_cache   = {}
     if type(st) ~= "table" or type(st.orders) ~= "table" then return end
     for k, ord in pairs(st.orders) do
         local nid = tonumber(k)
@@ -1210,33 +1223,17 @@ end
 -- Periodic awareness tick (10 Hz from zftl_core): ensures RTS units actively
 -- notice flanking dogs/bandits according to stance and complete queued attack_targets.
 function on_fast_tick()
-    -- Strip vanilla base/dynamic space restrictors on first online tick & periodically every 2.0s
+    -- Strip vanilla base/dynamic space restrictors once when a managed stalker first comes online
     if zftl_units and zftl_units.get_all_handles and level and level.object_by_id then
-        local tg_now = time_global and time_global() or 0
-        local do_sweep = (tg_now >= last_restr_sweep_tg)
-        if do_sweep then
-            last_restr_sweep_tg = tg_now + 2000
-        end
         for _, h in pairs(zftl_units.get_all_handles()) do
             if h and type(h.member_ids) == "table" then
                 for i = 1, #h.member_ids do
                     local nid = h.member_ids[i]
-                    if nid then
-                        local needs = (not cleared_restr[nid])
-                        if needs or do_sweep then
-                            local obj = level.object_by_id(nid)
-                            if obj and IsStalker and IsStalker(obj) and type(obj.alive) == "function" and obj:alive() then
-                                if needs then
-                                    cleared_restr[nid] = true
-                                    strip_all_npc_restrictions(obj, true)
-                                else
-                                    local out_r = obj.out_restrictions and obj:out_restrictions() or ""
-                                    local in_r  = obj.in_restrictions and obj:in_restrictions() or ""
-                                    if (out_r and out_r ~= "") or (in_r and in_r ~= "") then
-                                        strip_all_npc_restrictions(obj, true)
-                                    end
-                                end
-                            end
+                    if nid and not cleared_restr[nid] then
+                        local obj = level.object_by_id(nid)
+                        if obj and IsStalker and IsStalker(obj) and type(obj.alive) == "function" and obj:alive() then
+                            cleared_restr[nid] = true
+                            strip_all_npc_restrictions(obj)
                         end
                     end
                 end
@@ -1925,29 +1922,6 @@ function act_zftl_order:execute()
             nav_lvid = ord.detour_lvid
             nav_pos  = ord.detour_pos
         end
-    elseif (not ord.detour_lvid) and dest_pos and tg >= (ord.bldg_avoid_cd_tg or 0)
-        and zftl_building and zftl_building.get_blocking_building and zftl_building.find_building_bypass_waypoint then
-        local bb = zftl_building.get_blocking_building(cur_pos, dest_pos, 2.0, ord.target_bldg_uid)
-        if bb and bb.pos then
-            local b_rad = (tonumber(bb.avoidance_radius) or 2.8) + 5.0
-            local bdx = cur_pos.x - (bb.pos.x or 0)
-            local bdz = cur_pos.z - (bb.pos.z or 0)
-            if (bdx * bdx + bdz * bdz) <= (b_rad * b_rad) then
-                local bp = zftl_building.find_building_bypass_waypoint(cur_pos, dest_pos, 2.0, ord.target_bldg_uid)
-                if bp and bp.lvid and bp.lvid < INVALID_LVID and bp.pos
-                    and not (ord.failed_lvids and ord.failed_lvids[bp.lvid]) then
-                    local bvec = vector():set(bp.pos.x, bp.pos.y, bp.pos.z)
-                    if is_clear_open_vertex(cur_pos, bvec) then
-                        ord.detour_lvid      = bp.lvid
-                        ord.detour_pos       = bvec
-                        ord.bldg_avoid_cd_tg = tg + 3200
-                        nav_lvid             = bp.lvid
-                        nav_pos              = bvec
-                        self.next_repath_tg  = 0
-                    end
-                end
-            end
-        end
     end
 
     if npc:path_type() ~= game_object.level_path then
@@ -2024,14 +1998,14 @@ function act_zftl_order:execute()
             end
 
             if stage == 1 then
-                local dlvid, dpos = nil, nil
+                local dlvid, dpos, bypass_used = nil, nil, false
                 if dest_pos and zftl_building and zftl_building.find_building_bypass_waypoint then
                     local bp = zftl_building.find_building_bypass_waypoint(cur_pos, dest_pos, 2.0, ord.target_bldg_uid)
                     if bp and bp.lvid and bp.lvid < INVALID_LVID and bp.pos
                         and not (ord.failed_lvids and ord.failed_lvids[bp.lvid]) then
                         local bvec = vector():set(bp.pos.x, bp.pos.y, bp.pos.z)
                         if is_clear_open_vertex(cur_pos, bvec) then
-                            dlvid, dpos = bp.lvid, bvec
+                            dlvid, dpos, bypass_used = bp.lvid, bvec, true
                         end
                     end
                 end
@@ -2043,12 +2017,17 @@ function act_zftl_order:execute()
                     ord.detour_pos  = vector():set(dpos)
                     send_npc_to_dest(npc, dlvid, dpos)
                     if zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode() then
-                        zftl_events.log("ai_scheme", "[PATH_DETOUR] id=%d stage=%d -> lvid=%d", id, stage, dlvid)
+                        if bypass_used then
+                            zftl_events.log("ai_scheme", "[PATH_DETOUR] id=%d stage=1 reason=bldg_bypass -> lvid=%d",
+                                id, dlvid)
+                        else
+                            zftl_events.log("ai_scheme", "[PATH_DETOUR] id=%d stage=%d -> lvid=%d", id, stage, dlvid)
+                        end
                     end
                 end
             elseif stage == 2 then
-                -- Re-strip any dynamic restrictions at >= 2 stuck cycles (~7.6s) before detouring
-                strip_all_npc_restrictions(npc, true)
+                -- Check restriction cache once on Stage 2 (~7.6s) before detouring
+                strip_all_npc_restrictions(npc)
                 reset_state_mgr_for_move(npc)
                 local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, -1, 3.8, ord.failed_lvids)
                 if dlvid and dpos then
@@ -2148,7 +2127,7 @@ function act_zftl_order:execute()
                         return
                     end
                 else
-                    strip_all_npc_restrictions(npc, true)
+                    strip_all_npc_restrictions(npc)
                     local ulvid, upos = find_unwedge_vertex(cur_pos, dest_pos, npc:level_vertex_id(), ord.failed_lvids)
                     if ulvid and upos then
                         if npc.set_npc_position then
@@ -2447,7 +2426,7 @@ local function on_npc_net_spawn(npc, se_obj)
     if npc and IsStalker and IsStalker(npc) and zftl_units and zftl_units.get_handle_by_npc
         and zftl_units.get_handle_by_npc(npc:id()) then
         cleared_restr[npc:id()] = true
-        strip_all_npc_restrictions(npc, true)
+        strip_all_npc_restrictions(npc)
     end
 end
 
@@ -2463,7 +2442,7 @@ local function hook_restrictor_manager()
                 local obj = self and self.object
                 if obj and zftl_core and zftl_core.is_active and zftl_core.is_active()
                     and zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(obj:id()) then
-                    strip_all_npc_restrictions(obj, false)
+                    strip_all_npc_restrictions(obj)
                     return
                 end
                 return orig_add(self, out_r, in_r)
@@ -2475,7 +2454,7 @@ local function hook_restrictor_manager()
                 local obj = self and self.object
                 if obj and zftl_core and zftl_core.is_active and zftl_core.is_active()
                     and zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(obj:id()) then
-                    strip_all_npc_restrictions(obj, false)
+                    strip_all_npc_restrictions(obj)
                     return
                 end
                 return orig_reset(self, st, section)

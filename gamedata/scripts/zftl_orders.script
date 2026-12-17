@@ -302,10 +302,9 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir,
         slots = compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, tight_move)
     end
 
-    -- Compute squad centroid + optional macro corridor waypoints (> 85m) + building bypass check
-    local group_centroid = nil
+    -- Compute squad centroid + optional macro corridor waypoints (> 85m)
     local macro_wps = nil
-    if ctx.mode == "move" or ctx.mode == "attack_move" then
+    if (ctx.mode == "move" or ctx.mode == "attack_move") and zftl_navgraph and zftl_navgraph.get_corridor_waypoints then
         local sx, sy, sz, sc = 0, 0, 0, 0
         for i = 1, #ctx.unit_ids do
             local obj = level.object_by_id and level.object_by_id(ctx.unit_ids[i]) or nil
@@ -320,26 +319,10 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir,
             end
         end
         if sc > 0 then
-            group_centroid = { x = sx / sc, y = sy / sc, z = sz / sc }
-            if zftl_navgraph and zftl_navgraph.get_corridor_waypoints then
-                macro_wps = zftl_navgraph.get_corridor_waypoints(
-                    group_centroid,
-                    { x = anchor_pos.x, y = anchor_pos.y, z = anchor_pos.z }
-                )
-            end
-        end
-    end
-
-    local bldg_bypass = nil
-    if group_centroid and zftl_building and zftl_building.find_building_bypass_waypoint then
-        local first_tgt = (macro_wps and macro_wps[1] and macro_wps[1].pos)
-            or { x = anchor_pos.x, y = anchor_pos.y, z = anchor_pos.z }
-        local cand_bp = zftl_building.find_building_bypass_waypoint(group_centroid, first_tgt, 2.0, ctx.target_bldg_uid)
-        if cand_bp and cand_bp.lvid and cand_bp.pos and is_formation_slot_accessible(group_centroid, cand_bp.pos) then
-            bldg_bypass = {
-                lvid = cand_bp.lvid,
-                pos  = { x = cand_bp.pos.x, y = cand_bp.pos.y, z = cand_bp.pos.z },
-            }
+            macro_wps = zftl_navgraph.get_corridor_waypoints(
+                { x = sx / sc, y = sy / sc, z = sz / sc },
+                { x = anchor_pos.x, y = anchor_pos.y, z = anchor_pos.z }
+            )
         end
     end
 
@@ -372,22 +355,14 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir,
         local init_pos  = vector():set(slot.pos)
         local slot_switched = (not shared_corridor) or (not unit_far)
 
-        if bldg_bypass or (macro_wps and #macro_wps > 0) then
+        if macro_wps and #macro_wps > 0 then
             order_wps = {}
-            if bldg_bypass then
+            for wi = 1, #macro_wps do
+                local mwp = macro_wps[wi]
                 order_wps[#order_wps + 1] = {
-                    lvid = bldg_bypass.lvid,
-                    pos  = { x = bldg_bypass.pos.x, y = bldg_bypass.pos.y, z = bldg_bypass.pos.z },
+                    lvid = mwp.lvid,
+                    pos  = { x = mwp.pos.x, y = mwp.pos.y, z = mwp.pos.z },
                 }
-            end
-            if macro_wps and #macro_wps > 0 then
-                for wi = 1, #macro_wps do
-                    local mwp = macro_wps[wi]
-                    order_wps[#order_wps + 1] = {
-                        lvid = mwp.lvid,
-                        pos  = { x = mwp.pos.x, y = mwp.pos.y, z = mwp.pos.z },
-                    }
-                end
             end
             if shared_corridor then
                 order_wps[#order_wps + 1] = {
@@ -455,9 +430,12 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir,
                 local wp_n  = order_wps and #order_wps or 0
                 local mv_t  = npc_d.movement_type and tonumber(npc_d:movement_type()) or -1
                 local bp_c  = npc_d.path_completed and tostring(npc_d:path_completed()) or "?"
+                local cpos  = npc_d.position and npc_d:position() or nil
                 zftl_events.log("orders",
-                    "[PATH_DIAG] id=%d cur_lvid=%d dest=%d acc=%s out_r='%s' in_r='%s' wp=%d mv=%d bp=%s",
-                    id, tonumber(cur_lvid) or -1, tonumber(init_lvid) or -1, acc, out_r, in_r, wp_n, mv_t, bp_c)
+                    "[PATH_DIAG] id=%d cur_lvid=%d dest=%d acc=%s out_r='%s' in_r='%s' wp=%d mv=%d bp=%s cur=(%.1f,%.1f) dst=(%.1f,%.1f)",
+                    id, tonumber(cur_lvid) or -1, tonumber(init_lvid) or -1, acc, out_r, in_r, wp_n, mv_t, bp_c,
+                    cpos and (cpos.x or 0) or 0, cpos and (cpos.z or 0) or 0,
+                    init_pos and (init_pos.x or 0) or 0, init_pos and (init_pos.z or 0) or 0)
             end
         end
     end
