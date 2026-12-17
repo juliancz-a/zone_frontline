@@ -287,8 +287,68 @@ function heal_selected_units()
     return healed_count
 end
 
+local function format_killer_desc(killer, killer_id)
+    if killer then
+        local sec = (killer.section and killer:section()) or "entity"
+        local nm = (killer.character_name and killer:character_name()) or ""
+        if nm ~= "" then
+            return tostring(sec) .. "/" .. tostring(nm) .. "#" .. tostring(killer:id())
+        end
+        return tostring(sec) .. "#" .. tostring(killer:id())
+    elseif killer_id then
+        local kobj = level and level.object_by_id and level.object_by_id(killer_id) or nil
+        if kobj and kobj.section then
+            return tostring(kobj:section()) .. "#" .. tostring(killer_id)
+        end
+        return "#" .. tostring(killer_id)
+    end
+    return "environment_or_anomaly"
+end
+
+local remove_member_from_handle_ref = nil
+
 function on_slow_tick(dt)
     if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then return end
+
+    -- Failsafe reaper: detect AI/player NPCs killed offline or deleted without triggering npc_on_death_callback
+    local sim = alife and alife() or nil
+    local missing = {}
+    for _, h in pairs(handles_by_uid) do
+        if h and type(h.member_ids) == "table" then
+            for i = 1, #h.member_ids do
+                local nid = h.member_ids[i]
+                local obj = level and level.object_by_id and level.object_by_id(nid) or nil
+                local se = sim and sim:object(nid) or nil
+                local dead = false
+                if obj then
+                    if (IsStalker(obj) or IsMonster(obj)) and type(obj.alive) == "function" and not obj:alive() then
+                        dead = true
+                    end
+                elseif not se or (se.alive and not se:alive()) then
+                    dead = true
+                end
+                if dead then
+                    local pos = (obj and obj.position and obj:position()) or (se and se.position) or nil
+                    missing[#missing + 1] = {
+                        id   = nid,
+                        fac  = h.faction_id,
+                        role = h.role,
+                        pos  = pos and { x = pos.x, y = pos.y, z = pos.z } or nil,
+                    }
+                end
+            end
+        end
+    end
+    for i = 1, #missing do
+        local m = missing[i]
+        if zftl_ai_trace and zftl_ai_trace.record_death then
+            zftl_ai_trace.record_death(m.fac, m.role, m.id, m.pos, "offline_or_unhooked_death")
+        end
+        if remove_member_from_handle_ref then
+            remove_member_from_handle_ref(m.id, nil)
+        end
+    end
+
     if not (zftl_building and zftl_building.get_faction_buildings and level and level.present()) then return end
 
     local s_dt = tonumber(dt) or 2.0
@@ -371,10 +431,28 @@ function get_faction_handles(faction_id)
     return out
 end
 
+local pending_rally_orders = {} -- { { member_ids = {...}, mode = ..., rally_lvid = ..., rally_pos = {x,y,z}, expire_tg = ... } }
+
+function has_pending_rally(npc_id)
+    if not npc_id then return false end
+    for i = 1, #pending_rally_orders do
+        local pr = pending_rally_orders[i]
+        if pr and type(pr.member_ids) == "table" then
+            for m = 1, #pr.member_ids do
+                if pr.member_ids[m] == npc_id then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 function clear_all_handles()
-    handles_by_uid = {}
-    npc_to_uid     = {}
-    medkit_state   = {}
+    handles_by_uid       = {}
+    npc_to_uid           = {}
+    medkit_state         = {}
+    pending_rally_orders = {}
 end
 
 function remove_handle(uid)
@@ -1164,17 +1242,71 @@ function tick_production(dt)
                 elseif rally_pos and handle.member_ids and #handle.member_ids > 0 and zftl_orders and zftl_orders.issue_order then
                     local s_vec = to_vector(spawn_pos)
                     local r_vec = to_vector(rally_pos)
-                    if s_vec and r_vec and s_vec:distance_to_sqr(r_vec) >= (3.0 * 3.0) then
+                    if s_vec and r_vec and s_vec:distance_to_sqr(r_vec) >= (2.5 * 2.5) then
                         local r_lvid = tonumber(rally_lvid)
                         if (not r_lvid or r_lvid >= INVALID_LVID) and zftl_raycast and zftl_raycast.find_nearest_lvid then
                             r_lvid = zftl_raycast.find_nearest_lvid(r_vec, 12.0)
                         end
                         if r_lvid and r_lvid < INVALID_LVID then
                             local mode = WORKER_ROLE_SET[handle.role] and "move" or "attack_move"
-                            zftl_orders.issue_order(handle.member_ids, mode, r_lvid, r_vec)
+                            local mids_copy = {}
+                            for mi = 1, #handle.member_ids do
+                                mids_copy[#mids_copy + 1] = handle.member_ids[mi]
+                            end
+                            pending_rally_orders[#pending_rally_orders + 1] = {
+                                member_ids = mids_copy,
+                                mode       = mode,
+                                rally_lvid = r_lvid,
+                                rally_pos  = { x = r_vec.x, y = r_vec.y, z = r_vec.z },
+                                expire_tg  = (time_global and time_global() or 0) + 6000,
+                            }
                         end
                     end
                 end
+            end
+        end
+    end
+end
+
+function on_fast_tick()
+    if #pending_rally_orders == 0 then return end
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        pending_rally_orders = {}
+        return
+    end
+
+    local tg = time_global and time_global() or 0
+    local sim = alife and alife() or nil
+
+    for i = #pending_rally_orders, 1, -1 do
+        local pr = pending_rally_orders[i]
+        if not pr or tg > (pr.expire_tg or 0) then
+            table_remove(pending_rally_orders, i)
+        else
+            local ready_mids = {}
+            local all_ready = true
+            for m = 1, #pr.member_ids do
+                local nid = pr.member_ids[m]
+                local obj = level and level.object_by_id and level.object_by_id(nid) or nil
+                if obj and (IsStalker(obj) or IsMonster(obj)) and type(obj.alive) == "function" then
+                    if obj:alive() then
+                        ready_mids[#ready_mids + 1] = nid
+                    end
+                else
+                    -- If server object vanished cleanly, don't block surviving members forever
+                    local se = sim and sim:object(nid) or nil
+                    if se and (not se.alive or se:alive()) then
+                        all_ready = false
+                        break
+                    end
+                end
+            end
+            if all_ready then
+                if #ready_mids > 0 and zftl_orders and zftl_orders.issue_order and pr.rally_pos then
+                    local r_vec = vector():set(pr.rally_pos.x, pr.rally_pos.y, pr.rally_pos.z)
+                    zftl_orders.issue_order(ready_mids, pr.mode, pr.rally_lvid, r_vec)
+                end
+                table_remove(pending_rally_orders, i)
             end
         end
     end
@@ -1229,13 +1361,17 @@ local function remove_member_from_handle(victim_id, killer_id)
     end
 end
 
+remove_member_from_handle_ref = remove_member_from_handle
+
 local function on_npc_death(victim, killer)
     if not victim then return end
     local victim_id = victim:id()
     local killer_id = killer and killer:id() or nil
 
-    if zftl_ai_trace and zftl_ai_trace.record_ai_death then
-        zftl_ai_trace.record_ai_death(victim_id, killer_id)
+    local h = get_handle_by_npc(victim_id)
+    if h and zftl_ai_trace and zftl_ai_trace.record_death then
+        local vpos = victim.position and victim:position() or nil
+        zftl_ai_trace.record_death(h.faction_id, h.role, victim_id, vpos, format_killer_desc(killer, killer_id))
     end
     award_killer_xp(killer, 15)
     remove_member_from_handle(victim_id, killer_id)

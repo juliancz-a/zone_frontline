@@ -868,7 +868,13 @@ local function ai_step_economy(fac, preset)
                     local anchor = get_faction_anchor_pos(fac)
                     local ntype = node_pref[((i - 1) % #node_pref) + 1]
                     local node = anchor and zftl_workers.find_node_near(anchor, nil, ntype, true) or nil
-                    if node then
+                    local near_threat = false
+                    if node and node.pos and (worker_death_cd[fac] or 0) > 0 and worker_threat_pos[fac] then
+                        if dist_sqr_3d(node.pos, worker_threat_pos[fac]) <= (42.0 * 42.0) then
+                            near_threat = true
+                        end
+                    end
+                    if node and not near_threat then
                         assigned = zftl_workers.assign_gather(nid, node.id)
                     end
                 end

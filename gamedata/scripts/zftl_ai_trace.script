@@ -129,34 +129,20 @@ function record_unwedge_s3(npc_id, target_lvid, alt_lvid, status)
         tostring(npc_id), tostring(target_lvid), tostring(alt_lvid or "nil"), tostring(status or "reroute")))
 end
 
-function record_ai_death(victim_id, killer_id)
-    if not victim_id then return end
-    local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(victim_id) or nil
-    if not h then return end
+function record_death(fac, role, victim_id, pos, killer_desc)
+    if not fac then return end
     local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
-    local fac = h.faction_id
-    if not fac or fac == p_fac then return end
+    if fac == p_fac then return end
 
     deaths_since_last[fac] = (deaths_since_last[fac] or 0) + 1
 
-    local obj = level and level.object_by_id and level.object_by_id(victim_id) or nil
-    local pos = obj and obj.position and obj:position() or nil
-    local px = pos and pos.x or 0
-    local py = pos and pos.y or 0
-    local pz = pos and pos.z or 0
+    local px = pos and tonumber(pos.x) or 0
+    local py = pos and tonumber(pos.y) or 0
+    local pz = pos and tonumber(pos.z) or 0
+    local k_desc = (killer_desc and killer_desc ~= "") and tostring(killer_desc) or "environment_or_anomaly"
 
-    local k_desc = "none"
-    if killer_id then
-        local kobj = level and level.object_by_id and level.object_by_id(killer_id) or nil
-        if kobj and kobj.section then
-            k_desc = tostring(kobj:section()) .. "#" .. tostring(killer_id)
-        else
-            k_desc = "#" .. tostring(killer_id)
-        end
-    end
-
-    if (h.role == "worker" or h.role == "engineer" or h.role == "food_hunter"
-        or h.role == "artifact_hunter" or h.role == "trader") then
+    if (role == "worker" or role == "engineer" or role == "food_hunter"
+        or role == "artifact_hunter" or role == "trader") then
         if zftl_factions and zftl_factions.notify_worker_death then
             zftl_factions.notify_worker_death(fac, pos and { x = px, y = py, z = pz } or nil)
         end
@@ -164,8 +150,28 @@ function record_ai_death(victim_id, killer_id)
 
     if is_enabled() then
         emit_trace_line(string_format("[AI_DEATH] fac=%s role=%s id=%d pos=(%.1f,%.1f,%.1f) killer=%s",
-            tostring(fac), tostring(h.role), tonumber(victim_id) or -1, px, py, pz, k_desc))
+            tostring(fac), tostring(role or "?"), tonumber(victim_id) or -1, px, py, pz, k_desc))
     end
+end
+
+function record_ai_death(victim_id, killer_id)
+    if not victim_id then return end
+    local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(victim_id) or nil
+    if not h then return end
+
+    local obj = level and level.object_by_id and level.object_by_id(victim_id) or nil
+    local pos = obj and obj.position and obj:position() or nil
+    local k_desc = "environment_or_anomaly"
+    if killer_id then
+        local kobj = level and level.object_by_id and level.object_by_id(killer_id) or nil
+        if kobj and kobj.section then
+            local nm = (kobj.character_name and kobj:character_name()) or ""
+            k_desc = tostring(kobj:section()) .. ((nm ~= "") and ("/" .. tostring(nm)) or "") .. "#" .. tostring(killer_id)
+        else
+            k_desc = "#" .. tostring(killer_id)
+        end
+    end
+    record_death(h.faction_id, h.role, victim_id, pos, k_desc)
 end
 
 local function is_npc_alive_by_id(nid)

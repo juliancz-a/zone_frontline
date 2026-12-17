@@ -2049,6 +2049,9 @@ local function is_npc_idle_worker(npc_id)
     if task and task.task_type ~= "idle" then
         return false
     end
+    if zftl_units and zftl_units.has_pending_rally and zftl_units.has_pending_rally(npc_id) then
+        return false
+    end
     local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(npc_id) or nil
     if ord and (ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "attack_target") and not ord.arrived then
         return false

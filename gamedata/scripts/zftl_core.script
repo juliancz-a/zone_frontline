@@ -280,7 +280,9 @@ function purge_vanilla_alife(target_level)
     local actor_se = sim:actor()
     local cur_lid = (gg and actor_se) and gg:vertex(actor_se.m_game_vertex_id):level_id() or nil
 
-    local released = 0
+    local released_npcs    = 0
+    local released_mines   = 0
+    local released_hazards = 0
 
     -- 1. Remove vanilla SIMBOARD squads on this level (skipping ZFTL-managed squads)
     if SIMBOARD and type(SIMBOARD.squads) == "table" then
@@ -321,49 +323,76 @@ function purge_vanilla_alife(target_level)
                     safe_release(se_sq)
                 end
             end)
-            released = released + 1
+            released_npcs = released_npcs + 1
         end
     end
 
-    -- 2. Release any remaining non-squad vanilla stalkers / monsters and Cordon minefields/BTR/minigun on this level
+    -- 2. Release remaining vanilla stalkers/monsters and ALL Cordon minefields/kill-restrictors/BTR/minigun
     if cur_lid and gg then
-        local npc_to_release = {}
+        local clsid_mine   = clsid and clsid.zone_mine_field or nil
+        local clsid_mine_s = clsid and clsid.zone_mine_s or nil
+        local to_release = {}
         for id = 1, 65534 do
             local se = sim:object(id)
             if se and se.id ~= 0 and se.m_game_vertex_id then
                 local clsid_val = se:clsid()
                 local is_actor_or_mob = (IsStalker and IsStalker(nil, clsid_val)) or (IsMonster and IsMonster(nil, clsid_val))
-                local is_cordon_hazard = false
-                if not is_actor_or_mob then
+                local kind = nil
+                if is_actor_or_mob then
+                    kind = "npc"
+                else
                     local sec = (se.section_name and se:section_name()) or ""
                     local nm  = (se.name and se:name()) or ""
-                    if string.find(sec, "zone_mine_field_soc", 1, true)
-                        or string.find(nm, "esc_zone_mine_field_soc", 1, true)
-                        or nm == "esc_btr"
-                        or nm == "esc_smart_terrain_3_16_minigun" then
-                        is_cordon_hazard = true
+                    if string.find(sec, "zone_mine_field", 1, true)
+                        or string.find(nm, "zone_mine_field", 1, true)
+                        or (clsid_mine and clsid_val == clsid_mine)
+                        or (clsid_mine_s and clsid_val == clsid_mine_s) then
+                        kind = "mine"
+                    elseif nm == "esc_btr"
+                        or nm == "esc_smart_terrain_3_16_minigun"
+                        or nm == "esc_lager_guard_kill_zone"
+                        or nm == "esc_2_12_stalker_wolf_kill_zone"
+                        or string.find(nm, "kill_zone", 1, true)
+                        or string.find(sec, "kill_zone", 1, true) then
+                        kind = "hazard"
                     end
                 end
-                if is_actor_or_mob or is_cordon_hazard then
+                if kind then
                     local ok_v, vtx = pcall(function() return gg:vertex(se.m_game_vertex_id) end)
                     if ok_v and vtx and vtx:level_id() == cur_lid then
-                        local is_zftl = is_actor_or_mob and (zftl_units and zftl_units.get_handle and zftl_units.get_handle(id) ~= nil)
+                        local is_zftl = (kind == "npc") and (zftl_units and zftl_units.get_handle and zftl_units.get_handle(id) ~= nil)
                         if not is_zftl then
-                            npc_to_release[#npc_to_release + 1] = se
+                            to_release[#to_release + 1] = { se = se, kind = kind }
                         end
                     end
                 end
             end
         end
-        for i = 1, #npc_to_release do
+        for i = 1, #to_release do
             if shutting_down then break end
-            safe_release(npc_to_release[i])
-            released = released + 1
+            local entry = to_release[i]
+            local se = entry.se
+            -- Disable online mine/restrictor object immediately before release queues
+            if level and level.object_by_id then
+                local obj = level.object_by_id(se.id)
+                if obj and obj.disable_anomaly then
+                    pcall(function() obj:disable_anomaly() end)
+                end
+            end
+            safe_release(se)
+            if entry.kind == "mine" then
+                released_mines = released_mines + 1
+            elseif entry.kind == "hazard" then
+                released_hazards = released_hazards + 1
+            else
+                released_npcs = released_npcs + 1
+            end
         end
     end
 
-    zftl_events.log("core", "Purged %d vanilla A-Life squads/NPCs on '%s' for RTS mode.", released, cur_lvl)
-    return released
+    zftl_events.log("core", "Purged %d vanilla squads/NPCs, %d mines, %d hazards on '%s' for RTS mode.",
+        released_npcs, released_mines, released_hazards, cur_lvl)
+    return released_npcs + released_mines + released_hazards
 end
 
 -- ---------------------------------------------------------------------------
@@ -820,9 +849,37 @@ local function evaluate_match_victory(dt)
 
     -- 1. Annihilation check for player
     if is_faction_eliminated(p_fac) then
-        local first_enemy = (match_state.ai_factions and match_state.ai_factions[1]) or "bandit"
+        local ai_list = match_state.ai_factions or {}
+        local candidates = {}
+        for i = 1, #ai_list do
+            local af = ai_list[i]
+            if not is_faction_eliminated(af) then
+                candidates[#candidates + 1] = af
+            end
+        end
+        if #candidates == 0 then
+            candidates = ai_list
+        end
+
+        local best_fac = candidates[1] or "bandit"
+        local best_score, best_zones, best_units = -1, -1, -1
+        for i = 1, #candidates do
+            local af = candidates[i]
+            local sc, un, _, zn = 0, 0, 0, 0
+            if zftl_factions and zftl_factions.get_faction_score then
+                sc, un, _, zn = zftl_factions.get_faction_score(af)
+            end
+            if (sc > best_score)
+                or (sc == best_score and zn > best_zones)
+                or (sc == best_score and zn == best_zones and un > best_units) then
+                best_fac   = af
+                best_score = sc
+                best_zones = zn
+                best_units = un
+            end
+        end
         end_match({
-            winner_faction = first_enemy,
+            winner_faction = best_fac,
             reason         = "Annihilation - Player HQs and production lost",
             stats          = build_match_stats("Annihilation"),
         })
@@ -926,6 +983,7 @@ function update_frame(dt_override)
     if tg >= next_fast_tg then
         next_fast_tg = tg + fast_ms
         if zftl_units     and zftl_units.refresh_tracked_units then zftl_units.refresh_tracked_units() end
+        if zftl_units     and zftl_units.on_fast_tick          then zftl_units.on_fast_tick()          end
         if zftl_ai_scheme and zftl_ai_scheme.on_fast_tick      then zftl_ai_scheme.on_fast_tick()      end
         if zftl_selection and zftl_selection.prune_dead        then zftl_selection.prune_dead()        end
         if zftl_input     and zftl_input.on_fast_tick          then zftl_input.on_fast_tick()          end
