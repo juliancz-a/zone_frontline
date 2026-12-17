@@ -50,8 +50,8 @@ local function compute_formation_vertices(center_lvid, center_pos, count, tight_
     end
 
     local radius = tight_move
-        and math_max(1.8, math.min(3.8, 1.4 + count * 0.4))
-        or  math_max(3.5, math.min(5.2, count * 1.15))
+        and math_max(1.5, math.min(3.2, 1.3 + count * 0.35))
+        or  math_max(2.2, math.min(3.2, 1.8 + count * 0.3))
     local raw_verts = level.get_nearby_vertices(center_pos, radius)
     local candidates = {}
 
@@ -183,11 +183,12 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
 
     local anchor_pos = ctx.dest_pos or level.vertex_position(ctx.dest_lvid)
     local tight_move = (ctx.mode == "move" or ctx.mode == "retreat")
+    local shared_corridor = (#ctx.unit_ids > 1) and (ctx.mode == "move" or ctx.mode == "attack_move" or ctx.mode == "retreat")
     local slots = facing_dir
         and compute_line_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, facing_dir)
         or compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, tight_move)
 
-    -- Compute squad centroid + optional macro corridor waypoints for long (> 55m) Move/Attack-Move orders
+    -- Compute squad centroid + optional macro corridor waypoints for long (> 85m) Move/Attack-Move orders
     local macro_wps = nil
     if (ctx.mode == "move" or ctx.mode == "attack_move") and zftl_navgraph and zftl_navgraph.get_corridor_waypoints then
         local sx, sy, sz, sc = 0, 0, 0, 0
@@ -211,6 +212,8 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
         end
     end
 
+    local rally_tbl = { x = anchor_pos.x, y = anchor_pos.y, z = anchor_pos.z }
+
     for i = 1, #ctx.unit_ids do
         local id = ctx.unit_ids[i]
         local slot = slots[i]
@@ -219,9 +222,25 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
             fpos = vector():set(slot.pos.x + (facing_dir.x or 0) * 12.0, slot.pos.y, slot.pos.z + (facing_dir.z or 0) * 12.0)
         end
 
+        local slot_tbl = { x = slot.pos.x, y = slot.pos.y, z = slot.pos.z }
+        local unit_far = false
+        if shared_corridor then
+            local obj = level.object_by_id and level.object_by_id(id) or nil
+            if obj and obj.alive and obj:alive() then
+                local op = obj:position()
+                if op and op:distance_to_sqr(anchor_pos) > (6.5 * 6.5) then
+                    unit_far = true
+                end
+            else
+                unit_far = true
+            end
+        end
+
         local order_wps, wp_idx = nil, nil
         local init_lvid = slot.lvid
         local init_pos  = vector():set(slot.pos)
+        local slot_switched = (not shared_corridor) or (not unit_far)
+
         if macro_wps and #macro_wps > 0 then
             order_wps = {}
             for wi = 1, #macro_wps do
@@ -231,24 +250,40 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
                     pos  = { x = mwp.pos.x, y = mwp.pos.y, z = mwp.pos.z },
                 }
             end
-            order_wps[#order_wps + 1] = {
-                lvid = slot.lvid,
-                pos  = { x = slot.pos.x, y = slot.pos.y, z = slot.pos.z },
-            }
+            if shared_corridor then
+                order_wps[#order_wps + 1] = {
+                    lvid = ctx.dest_lvid,
+                    pos  = { x = anchor_pos.x, y = anchor_pos.y, z = anchor_pos.z },
+                }
+            else
+                order_wps[#order_wps + 1] = {
+                    lvid = slot.lvid,
+                    pos  = { x = slot.pos.x, y = slot.pos.y, z = slot.pos.z },
+                }
+            end
             wp_idx    = 1
             init_lvid = order_wps[1].lvid
             init_pos  = vector():set(order_wps[1].pos.x, order_wps[1].pos.y, order_wps[1].pos.z)
+        elseif shared_corridor and unit_far then
+            -- March together down the exact same corridor toward shared destination until within 6.5m
+            init_lvid = ctx.dest_lvid
+            init_pos  = vector():set(anchor_pos.x, anchor_pos.y, anchor_pos.z)
         end
 
         zftl_ai_scheme.set_npc_order(id, {
-            mode        = ctx.mode,
-            target_lvid = init_lvid,
-            target_pos  = init_pos,
-            waypoints   = order_wps,
-            wp_index    = wp_idx,
-            target_id   = ctx.target_id,
-            facing_pos  = fpos,
-            issued_tg   = tg,
+            mode            = ctx.mode,
+            target_lvid     = init_lvid,
+            target_pos      = init_pos,
+            rally_dest_lvid = shared_corridor and ctx.dest_lvid or nil,
+            rally_dest_pos  = shared_corridor and { x = rally_tbl.x, y = rally_tbl.y, z = rally_tbl.z } or nil,
+            slot_lvid       = shared_corridor and slot.lvid or nil,
+            slot_pos        = shared_corridor and slot_tbl or nil,
+            slot_switched   = slot_switched,
+            waypoints       = order_wps,
+            wp_index        = wp_idx,
+            target_id       = ctx.target_id,
+            facing_pos      = fpos,
+            issued_tg       = tg,
         })
     end
 

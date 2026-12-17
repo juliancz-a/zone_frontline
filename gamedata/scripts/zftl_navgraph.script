@@ -17,7 +17,7 @@ local math_sqrt   = math.sqrt
 local math_huge   = math.huge
 local table_sort  = table.sort
 
-local MACRO_MIN_DIST_SQR  = 55.0 * 55.0
+local MACRO_MIN_DIST_SQR  = 85.0 * 85.0
 local HUB_MATCH_MAX_SQR   = 150.0 * 150.0
 local FINAL_SNAP_SKIP_SQR = 14.0 * 14.0
 
@@ -221,7 +221,7 @@ local function astar_hubs(hubs, start_id, goal_id)
 end
 
 -- Returns an array of intermediate { lvid, pos = {x,y,z} } hubs (excluding final destination)
--- when start->dest spans > 55m and road waypoints shorten/clean the route.
+-- when start->dest spans > 85m and road waypoints strictly advance closer without pulling sideways.
 function get_corridor_waypoints(start_pos, dest_pos)
     if not (start_pos and dest_pos and level and level.name) then
         return nil
@@ -248,19 +248,33 @@ function get_corridor_waypoints(start_pos, dest_pos)
         return nil
     end
 
-    -- Trim leading backtrack hubs (if a unit is already closer to the destination than the first hub)
-    -- and trailing hub if already right next to destination.
+    local fdx = (dest_pos.x or 0) - (start_pos.x or 0)
+    local fdz = (dest_pos.z or 0) - (start_pos.z or 0)
+    local first_max_d2 = total_d2 * (0.92 * 0.92)
+
+    -- Trim leading backtrack/sideways hubs (the first hub must strictly lie ahead and move closer
+    -- to the destination than the direct line) and trailing hubs already next to destination.
     local out = {}
     for i = 1, #raw_path do
         local wp = raw_path[i]
         local d_start_wp = dist_2d_sqr(start_pos, wp.pos)
         local d_wp_dest  = dist_2d_sqr(wp.pos, dest_pos)
         if d_start_wp > (10.0 * 10.0) and d_wp_dest > FINAL_SNAP_SKIP_SQR then
-            if #out > 0 or (d_wp_dest < total_d2 and d_start_wp < total_d2) then
+            if #out > 0 then
                 out[#out + 1] = {
                     lvid = wp.lvid,
                     pos  = { x = wp.pos.x, y = wp.pos.y, z = wp.pos.z },
                 }
+            else
+                local hdx = (wp.pos.x or 0) - (start_pos.x or 0)
+                local hdz = (wp.pos.z or 0) - (start_pos.z or 0)
+                local dot_fwd = hdx * fdx + hdz * fdz
+                if dot_fwd > 0 and d_wp_dest < first_max_d2 and d_start_wp < total_d2 then
+                    out[#out + 1] = {
+                        lvid = wp.lvid,
+                        pos  = { x = wp.pos.x, y = wp.pos.y, z = wp.pos.z },
+                    }
+                end
             end
         end
     end
