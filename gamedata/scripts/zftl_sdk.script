@@ -319,7 +319,7 @@ local function export_current_map_ltx()
             local sd = s.dir or { x = 0.0, y = 0.0, z = 1.0 }
             lines[#lines + 1] = string_format("dir                 = %.3f, 0.000, %.3f", tonumber(sd.x) or 0.0, tonumber(sd.z) or 1.0)
             lines[#lines + 1] = string_format("rally_lvid          = %d", tonumber(s.rally_lvid or s.lvid) or 0)
-            lines[#lines + 1] = "allowed_types       = " .. (#types_list > 0 and table_concat(types_list, ", ") or "hq, barracks, workshop, trader_post, watchtower")
+            lines[#lines + 1] = "allowed_types       = " .. (#types_list > 0 and table_concat(types_list, ", ") or "barracks, workshop, trader_post, watchtower")
             lines[#lines + 1] = ""
         end
     end
@@ -339,6 +339,193 @@ local function export_current_map_ltx()
     end
 
     write_export_file(string_format("zftl_map_%s_export.ltx", tostring(lvl)), table_concat(lines, "\n"))
+end
+
+local function get_map_ltx_path(lvl)
+    local fname = string_format("zftl\\maps\\zftl_map_%s.ltx", tostring(lvl))
+    if getFS then
+        local ok, p = pcall(function() return getFS():update_path("$game_config$", fname) end)
+        if ok and type(p) == "string" and p ~= "" then
+            return p
+        end
+    end
+    return "gamedata\\configs\\" .. fname
+end
+
+local function build_full_map_ltx(lvl)
+    local map_cfg = (zftl_registry and zftl_registry.get_map_config and zftl_registry.get_map_config(lvl)) or {}
+    local sockets = (zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()) or {}
+    local nodes   = (zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()) or {}
+    local zones   = (zftl_territory and zftl_territory.get_zones and zftl_territory.get_zones()) or {}
+
+    local z_keys = sorted_keys(zones)
+    local n_keys_all = sorted_keys(nodes)
+    local n_keys = {}
+    for i = 1, #n_keys_all do
+        local n = nodes[n_keys_all[i]]
+        if n and n.pos and n.node_type ~= "carcass" then
+            n_keys[#n_keys + 1] = n_keys_all[i]
+        end
+    end
+
+    local bmin = map_cfg.bounds_min or { x = -320, y = -25, z = -420 }
+    local bmax = map_cfg.bounds_max or { x = 360, y = 120, z = 680 }
+    local dcam = map_cfg.default_cam_pos or { x = -195, y = 45, z = -135 }
+    local mm_rect = map_cfg.minimap_bound_rect or { min_x = -317.164, min_z = -633.718, max_x = 404.880, max_z = 811.627 }
+    local fac_starts = {}
+    if type(map_cfg.faction_starts) == "table" then
+        for _, fk in ipairs(sorted_keys(map_cfg.faction_starts)) do
+            fac_starts[#fac_starts + 1] = string_format("%s:%s", fk, tostring(map_cfg.faction_starts[fk]))
+        end
+    end
+
+    local lines = {
+        "; =============================================================================",
+        string_format("; Zone Frontline — Map Definition (gamedata/configs/zftl/maps/zftl_map_%s.ltx)", tostring(lvl)),
+        "; Saved from in-game ZFTL 3D SDK Studio.",
+        "; =============================================================================",
+        "",
+        string_format("[zftl_map_%s]", tostring(lvl)),
+        string_format("bounds_min          = %.2f, %.2f, %.2f", bmin.x, bmin.y, bmin.z),
+        string_format("bounds_max          = %.2f, %.2f, %.2f", bmax.x, bmax.y, bmax.z),
+    }
+    if map_cfg.minimap_texture then
+        lines[#lines + 1] = string_format("minimap_texture     = %s", tostring(map_cfg.minimap_texture))
+    end
+    lines[#lines + 1] = string_format("minimap_bound_rect  = %.3f, %.3f, %.3f, %.3f",
+        mm_rect.min_x or -317.164, mm_rect.min_z or -633.718, mm_rect.max_x or 404.880, mm_rect.max_z or 811.627)
+    lines[#lines + 1] = string_format("default_cam_pos     = %.2f, %.2f, %.2f", dcam.x, dcam.y, dcam.z)
+    lines[#lines + 1] = "zones               = " .. table_concat(z_keys, ", ")
+    lines[#lines + 1] = "nodes               = " .. table_concat(n_keys, ", ")
+    if #fac_starts > 0 then
+        lines[#lines + 1] = "faction_starts      = " .. table_concat(fac_starts, ", ")
+    end
+    lines[#lines + 1] = ""
+
+    -- Strategic Zones
+    lines[#lines + 1] = "; -----------------------------------------------------------------------------"
+    lines[#lines + 1] = "; Strategic Zones"
+    lines[#lines + 1] = "; -----------------------------------------------------------------------------"
+    local socks_by_zone = {}
+    for sid, s in pairs(sockets) do
+        if s and s.pos then
+            local zid = s.zone_id or "unassigned"
+            socks_by_zone[zid] = socks_by_zone[zid] or {}
+            socks_by_zone[zid][#socks_by_zone[zid] + 1] = sid
+        end
+    end
+    for _, zid in ipairs(z_keys) do
+        local z = zones[zid]
+        local zc = z.center or z.pos or { x = 0, y = 0, z = 0 }
+        local zsocks = socks_by_zone[zid] or {}
+        table_sort(zsocks)
+        lines[#lines + 1] = string_format("[%s]", zid)
+        lines[#lines + 1] = string_format("display_name        = %s", tostring(z.display_name or zid))
+        if z.smart_terrain and z.smart_terrain ~= "" then
+            lines[#lines + 1] = string_format("smart_terrain       = %s", tostring(z.smart_terrain))
+        end
+        lines[#lines + 1] = string_format("center              = %.2f, %.2f, %.2f", zc.x, zc.y, zc.z)
+        lines[#lines + 1] = string_format("capture_radius      = %d", tonumber(z.capture_radius) or 30)
+        lines[#lines + 1] = string_format("income_rubles       = %d", tonumber(z.income_rubles) or 120)
+        lines[#lines + 1] = string_format("income_supplies     = %d", tonumber(z.income_supplies) or 12)
+        lines[#lines + 1] = string_format("income_food         = %d", tonumber(z.income_food) or 3)
+        lines[#lines + 1] = "sockets             = " .. table_concat(zsocks, ", ")
+        lines[#lines + 1] = ""
+    end
+
+    -- Building Sockets
+    lines[#lines + 1] = "; -----------------------------------------------------------------------------"
+    lines[#lines + 1] = "; Building Sockets (offsets relative to parent zone center)"
+    lines[#lines + 1] = "; -----------------------------------------------------------------------------"
+    local all_sids = sorted_keys(sockets)
+    for i = 1, #all_sids do
+        local sid = all_sids[i]
+        local s = sockets[sid]
+        if s and s.pos then
+            local z = s.zone_id and zones[s.zone_id] or nil
+            local zc = z and (z.center or z.pos) or nil
+            local types_list = {}
+            if type(s.allowed_types) == "table" then
+                for k, v in pairs(s.allowed_types) do
+                    if type(k) == "number" and type(v) == "string" then
+                        types_list[#types_list + 1] = v
+                    elseif v == true then
+                        types_list[#types_list + 1] = tostring(k)
+                    end
+                end
+                table_sort(types_list)
+            end
+            local yaw_deg = (zftl_building and zftl_building.get_socket_yaw_deg and zftl_building.get_socket_yaw_deg(s)) or 0
+            local yrad = math.rad(yaw_deg)
+            local dx, dz = math.sin(yrad), math.cos(yrad)
+            lines[#lines + 1] = string_format("[%s]", sid)
+            if zc then
+                lines[#lines + 1] = string_format("offset              = %.2f, %.2f, %.2f",
+                    s.pos.x - zc.x, s.pos.y - zc.y, s.pos.z - zc.z)
+            else
+                lines[#lines + 1] = string_format("pos                 = %.2f, %.2f, %.2f", s.pos.x, s.pos.y, s.pos.z)
+            end
+            lines[#lines + 1] = string_format("dir                 = %.4f, 0.0000, %.4f", dx, dz)
+            lines[#lines + 1] = "allowed_types       = " .. (#types_list > 0 and table_concat(types_list, ", ") or "barracks, workshop, trader_post, watchtower")
+            lines[#lines + 1] = ""
+        end
+    end
+
+    -- Resource Nodes
+    lines[#lines + 1] = "; -----------------------------------------------------------------------------"
+    lines[#lines + 1] = "; Resource Nodes"
+    lines[#lines + 1] = "; -----------------------------------------------------------------------------"
+    for i = 1, #n_keys do
+        local nid = n_keys[i]
+        local n = nodes[nid]
+        local np = n.pos
+        lines[#lines + 1] = string_format("[%s]", nid)
+        lines[#lines + 1] = string_format("display_name        = %s", tostring(n.display_name or nid))
+        if n.smart_terrain and n.smart_terrain ~= "" then
+            lines[#lines + 1] = string_format("smart_terrain       = %s", tostring(n.smart_terrain))
+        end
+        lines[#lines + 1] = string_format("node_type           = %s", tostring(n.node_type or "salvage"))
+        lines[#lines + 1] = string_format("center              = %.2f, %.2f, %.2f", np.x, np.y, np.z)
+        lines[#lines + 1] = ""
+    end
+
+    return table_concat(lines, "\n")
+end
+
+function override_current_map_ltx()
+    local lvl = (level and level.present and level.present() and level.name()) or "l01_escape"
+    local map_path = get_map_ltx_path(lvl)
+    local stamp = os and os.date and os.date("%Y%m%d_%H%M%S") or tostring(time_global and time_global() or 0)
+    local bak_name = string_format("zftl_map_%s_%s.ltx.bak", tostring(lvl), tostring(stamp))
+
+    -- 1. Save timestamped .bak of existing map file (if readable) into _sdk_exports/
+    if io and io.open then
+        local orig_f = io.open(map_path, "r")
+        if orig_f then
+            local orig_txt = orig_f:read("*a")
+            orig_f:close()
+            if orig_txt and #orig_txt > 0 then
+                write_export_file(bak_name, orig_txt)
+            end
+        end
+    end
+
+    -- 2. Write complete updated map LTX directly to gamedata/configs/zftl/maps/zftl_map_<level>.ltx
+    local content = build_full_map_ltx(lvl)
+    if io and io.open then
+        local f, err = io.open(map_path, "w")
+        if f then
+            f:write(content)
+            f:close()
+            last_export_msg = string_format("Overwrote zftl_map_%s.ltx (+ .bak)", tostring(lvl))
+            zftl_events.log("sdk", "Overwrote '%s' (backup '%s').", map_path, bak_name)
+            return true, last_export_msg
+        end
+        zftl_events.log("sdk", "Override failed for '%s': %s", map_path, tostring(err))
+    end
+    write_export_file(string_format("zftl_map_%s_export.ltx", tostring(lvl)), content)
+    last_export_msg = "Override failed (exported to _sdk_exports)"
+    return false, last_export_msg
 end
 
 local function export_prefab_ltx()

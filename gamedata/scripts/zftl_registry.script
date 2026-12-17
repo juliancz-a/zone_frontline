@@ -665,8 +665,8 @@ local function autodiscover_map_config(level_name)
 
                 local zid = "zone_" .. smart_name
                 local s_hq = "sock_" .. smart_name .. "_hq"
-                local s_brk = "sock_" .. smart_name .. "_barracks"
-                local s_wt = "sock_" .. smart_name .. "_watchtower"
+                local s_01 = "sock_" .. smart_name .. "_01"
+                local s_02 = "sock_" .. smart_name .. "_02"
 
                 map_cfg.sockets[s_hq] = {
                     id            = s_hq,
@@ -674,26 +674,26 @@ local function autodiscover_map_config(level_name)
                     offset        = { x = 0, y = 0, z = 0 },
                     pos           = { x = center.x, y = center.y, z = center.z },
                     dir           = { x = 0, y = 0, z = 1 },
-                    allowed_types = { "hq", "trader_post" },
-                    allowed_map   = { hq = true, trader_post = true },
+                    allowed_types = { "hq" },
+                    allowed_map   = { hq = true },
                 }
-                map_cfg.sockets[s_brk] = {
-                    id            = s_brk,
+                map_cfg.sockets[s_01] = {
+                    id            = s_01,
                     zone_id       = zid,
                     offset        = { x = -6, y = 0, z = 5 },
                     pos           = { x = center.x - 6, y = center.y, z = center.z + 5 },
                     dir           = { x = 0, y = 0, z = 1 },
-                    allowed_types = { "barracks", "workshop" },
-                    allowed_map   = { barracks = true, workshop = true },
+                    allowed_types = { "barracks", "workshop", "trader_post", "watchtower" },
+                    allowed_map   = { barracks = true, workshop = true, trader_post = true, watchtower = true },
                 }
-                map_cfg.sockets[s_wt] = {
-                    id            = s_wt,
+                map_cfg.sockets[s_02] = {
+                    id            = s_02,
                     zone_id       = zid,
                     offset        = { x = 6, y = 0, z = -5 },
                     pos           = { x = center.x + 6, y = center.y, z = center.z - 5 },
                     dir           = { x = 0, y = 0, z = 1 },
-                    allowed_types = { "watchtower" },
-                    allowed_map   = { watchtower = true },
+                    allowed_types = { "barracks", "workshop", "trader_post", "watchtower" },
+                    allowed_map   = { barracks = true, workshop = true, trader_post = true, watchtower = true },
                 }
 
                 map_cfg.zones[zid] = {
@@ -706,7 +706,7 @@ local function autodiscover_map_config(level_name)
                     income_rubles   = 120,
                     income_supplies = 12,
                     income_food     = 3,
-                    sockets         = { s_hq, s_brk, s_wt },
+                    sockets         = { s_hq, s_01, s_02 },
                 }
             end
         end

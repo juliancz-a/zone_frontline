@@ -21,7 +21,8 @@ v2p_zftl_socket _main(v_model v)
 		v.P.y >= 0.5 ? 1.0 : -1.0,
 		v.P.z >= 0.0 ? 1.0 : -1.0
 	);
-	float3 world_p = center_w + dir * float3(7.5, 5.5, 7.5);
+	float3 local_p = dir * float3(7.5, 5.5, 7.5);
+	float3 world_p = mul(m_W, float4(local_p, 1.0)).xyz;
 	float4 hpos    = mul(m_VP, float4(world_p, 1.0));
 
 	o.center_w = center_w;

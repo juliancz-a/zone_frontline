@@ -583,8 +583,11 @@ end
 function on_slow_tick(dt)
     if not dt or dt <= 0 then return end
     local scale = dt / 60.0
+    local frozen = (zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen()) == true
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
 
     for fac, ledger in pairs(ledgers) do
+        if (not frozen) or (fac == p_fac) then
         local fac_acc = accum[fac]
         if not fac_acc then
             fac_acc = {}
@@ -617,6 +620,7 @@ function on_slow_tick(dt)
                     end
                 end
             end
+        end
         end
     end
 end

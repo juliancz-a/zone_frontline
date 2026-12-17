@@ -191,11 +191,24 @@ local last_stage_tg   = 0
 local pending_shaders = false
 
 -- Active Map / Unit selection
-local cur_map_kind    = nil -- "socket" | "node"
-local cur_map_id      = nil
-local cur_unit_id     = nil
+local cur_map_kind          = nil -- "socket" | "node"
+local cur_map_id            = nil
+local cur_unit_id           = nil
 
-local left_entries    = {}
+-- Map Mode: Socket Building Ghost Preview & Live Add/Delete Socket
+local map_ghost_idx         = 1 -- 1 = "OFF", 2..N = socket building types from zftl_registry
+local map_ghost_ids         = {}
+local map_ghost_key         = nil -- "<socket_id>:<btype>:<x>:<y>:<z>:<yaw>"
+local map_ghost_spawn_tg    = 0
+
+local add_socket_mode       = false
+local add_sock_ghost_ids    = {}
+local add_sock_ghost_pos    = nil
+local add_sock_ghost_valid  = nil
+local add_sock_ghost_reason = ""
+local add_sock_spawn_tg     = 0
+
+local left_entries          = {}
 
 -- ---------------------------------------------------------------------------
 -- Helpers
@@ -281,9 +294,14 @@ end
 
 function clear_stage()
     if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
-        stage_prop_ids  = {}
-        pending_release = {}
-        pending_shaders = false
+        stage_prop_ids     = {}
+        pending_release    = {}
+        pending_shaders    = false
+        map_ghost_ids      = {}
+        map_ghost_key      = nil
+        add_sock_ghost_ids = {}
+        add_sock_ghost_pos = nil
+        add_socket_mode    = false
         return
     end
     local tg = time_global and time_global() or 0
@@ -294,7 +312,127 @@ function clear_stage()
     end
     stage_prop_ids  = {}
     pending_shaders = false
+    if #map_ghost_ids > 0 and zftl_building and zftl_building.release_sdk_ghost_ids then
+        zftl_building.release_sdk_ghost_ids(map_ghost_ids, map_ghost_spawn_tg)
+    end
+    map_ghost_ids = {}
+    map_ghost_key = nil
+    if #add_sock_ghost_ids > 0 and zftl_building and zftl_building.release_sdk_ghost_ids then
+        zftl_building.release_sdk_ghost_ids(add_sock_ghost_ids, add_sock_spawn_tg)
+    end
+    add_sock_ghost_ids   = {}
+    add_sock_ghost_pos   = nil
+    add_sock_ghost_valid = nil
+    add_socket_mode      = false
     flush_pending_releases(false)
+end
+
+local function get_map_ghost_options()
+    local opts = { "OFF" }
+    local bldgs = (zftl_registry and zftl_registry.get_buildings and zftl_registry.get_buildings()) or {}
+    local keys = sorted_keys(bldgs)
+    for i = 1, #keys do
+        local k = keys[i]
+        local tpl = bldgs[k]
+        if tpl and tpl.tier == "socket" then
+            opts[#opts + 1] = k
+        end
+    end
+    return opts
+end
+
+local function clear_map_ghost()
+    if #map_ghost_ids > 0 then
+        if not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+            if zftl_building and zftl_building.release_sdk_ghost_ids then
+                zftl_building.release_sdk_ghost_ids(map_ghost_ids, map_ghost_spawn_tg)
+            end
+        end
+        map_ghost_ids = {}
+    end
+    map_ghost_key = nil
+end
+
+local function sync_map_ghost()
+    if not (is_shown and active_mode == 2 and cur_map_kind == "socket" and cur_map_id) then
+        clear_map_ghost()
+        return
+    end
+    local opts = get_map_ghost_options()
+    if map_ghost_idx > #opts then map_ghost_idx = 1 end
+    local btype = opts[map_ghost_idx] or "OFF"
+    if btype == "OFF" then
+        clear_map_ghost()
+        return
+    end
+    local sock = zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id] or nil
+    if not (sock and sock.pos) then
+        clear_map_ghost()
+        return
+    end
+    local yaw = (zftl_building.get_socket_yaw_deg and zftl_building.get_socket_yaw_deg(sock)) or 0
+    local key = string_format("%s:%s:%.2f:%.2f:%.2f:%.1f",
+        tostring(cur_map_id), tostring(btype), sock.pos.x, sock.pos.y, sock.pos.z, yaw)
+    if key == map_ghost_key then
+        return
+    end
+    clear_map_ghost()
+    if zftl_building and zftl_building.spawn_sdk_ghost then
+        map_ghost_ids = zftl_building.spawn_sdk_ghost(btype, sock.pos, yaw, true) or {}
+        map_ghost_key = key
+        map_ghost_spawn_tg = time_global and time_global() or 0
+    end
+end
+
+local function clear_add_socket_ghost()
+    if #add_sock_ghost_ids > 0 then
+        if not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+            if zftl_building and zftl_building.release_sdk_ghost_ids then
+                zftl_building.release_sdk_ghost_ids(add_sock_ghost_ids, add_sock_spawn_tg)
+            end
+        end
+        add_sock_ghost_ids = {}
+    end
+    add_sock_ghost_pos   = nil
+    add_sock_ghost_valid = nil
+end
+
+local function sync_add_socket_cursor_ghost()
+    if not (is_shown and active_mode == 2 and add_socket_mode) then
+        clear_add_socket_ghost()
+        return
+    end
+    if is_cursor_over() then return end
+    local cx, cy = nil, nil
+    if zftl_input and zftl_input.get_cursor_xy then
+        cx, cy = zftl_input.get_cursor_xy()
+    end
+    if not (cx and cy and zftl_raycast and zftl_raycast.screen_to_world) then return end
+    local hit = zftl_raycast.screen_to_world(cx, cy)
+    if not (hit and hit.hit) then return end
+    local raw_p = hit.snapped_pos or hit.pos
+    if not (raw_p and zftl_building and zftl_building.validate_new_socket_spot) then return end
+
+    local ok, reason, _, grounded = zftl_building.validate_new_socket_spot(raw_p)
+    local p = grounded or raw_p
+    add_sock_ghost_reason = tostring(reason or "")
+
+    local tg = time_global and time_global() or 0
+    local moved = (not add_sock_ghost_pos)
+        or ((p.x - add_sock_ghost_pos.x) ^ 2 + (p.z - add_sock_ghost_pos.z) ^ 2) > (0.65 * 0.65)
+    if (#add_sock_ghost_ids == 0 or moved) and (tg - add_sock_spawn_tg) >= 260 then
+        clear_add_socket_ghost()
+        local opts = get_map_ghost_options()
+        local btype = (map_ghost_idx > 1 and opts[map_ghost_idx]) or "barracks"
+        add_sock_ghost_ids = zftl_building.spawn_sdk_ghost(btype, p, 0, ok) or {}
+        add_sock_ghost_pos = { x = p.x, y = p.y, z = p.z }
+        add_sock_ghost_valid = ok
+        add_sock_spawn_tg = tg
+    elseif add_sock_ghost_valid ~= ok and #add_sock_ghost_ids > 0 and zftl_building.update_sdk_ghost_visuals then
+        if zftl_building.update_sdk_ghost_visuals(add_sock_ghost_ids, ok) then
+            add_sock_ghost_valid = ok
+        end
+    end
 end
 
 local function apply_physics_freeze(obj)
@@ -354,11 +492,31 @@ local function spawn_one_stage_part(idx, sec, dx, dy, dz, yaw_deg)
         if lv and lv < 4294967295 then lvid = lv end
     end
     local gvid = db.actor:game_vertex_id()
-    local ok, se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid)
-    if ok and se then
-        if yaw_deg and yaw_deg ~= 0 then
-            pcall(function() se.angle = vector():set(0, math_rad(yaw_deg), 0) end)
+    local sim = alife and alife() or nil
+    local yrad = (yaw_deg and yaw_deg ~= 0) and math_rad(yaw_deg) or 0
+    local se = nil
+    if sim and sim.register and yrad ~= 0 then
+        local ok_u, u_se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid, 65535, false)
+        if ok_u and u_se then
+            pcall(function() u_se.angle = vector():set(0, yrad, 0) end)
+            if u_se.set_yaw then pcall(function() u_se:set_yaw(yrad) end) end
+            u_se.repack = { direction = vector():set(0, yrad, 0) }
+            if pcall(function() sim:register(u_se) end) then
+                se = u_se
+            end
         end
+    end
+    if not se then
+        local ok, reg_se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid)
+        if ok and reg_se then
+            se = reg_se
+            if yrad ~= 0 then
+                pcall(function() se.angle = vector():set(0, yrad, 0) end)
+                if se.set_yaw then pcall(function() se:set_yaw(yrad) end) end
+            end
+        end
+    end
+    if se then
         stage_prop_ids[idx] = se.id
     end
 end
@@ -461,9 +619,42 @@ local function point_seg_dist2(px, py, ax, ay, bx, by)
     return dx * dx + dy * dy
 end
 
--- Interactive 3D Axis Gizmo drag in the open center viewport (#1/#5: never closes SDK or zooms!)
+function on_viewport_rmb(cx, cy)
+    if not is_shown then return false end
+    if active_mode == 2 and add_socket_mode then
+        add_socket_mode = false
+        clear_add_socket_ghost()
+        status_msg = "Cancelled + Add Socket"
+        refresh()
+        return true
+    end
+    return false
+end
+
+-- Interactive 3D Axis Gizmo drag & Add-Socket click in the open center viewport (#1/#5: never closes SDK or zooms!)
 function on_viewport_lmb(cx, cy, is_pressed)
     if not (is_shown and zftl_raycast and zftl_raycast.world_to_ui_many) then return end
+    if active_mode == 2 and add_socket_mode then
+        if is_pressed and not is_cursor_over() then
+            local hit = zftl_raycast.screen_to_world and zftl_raycast.screen_to_world(cx, cy) or nil
+            local p = hit and hit.hit and (hit.snapped_pos or hit.pos) or add_sock_ghost_pos
+            if p and zftl_building and zftl_building.add_socket_live then
+                local sock, reason = zftl_building.add_socket_live(p, 0)
+                if sock then
+                    cur_map_kind    = "socket"
+                    cur_map_id      = sock.id
+                    add_socket_mode = false
+                    clear_add_socket_ghost()
+                    sync_map_ghost()
+                    status_msg      = "Created " .. tostring(sock.id)
+                else
+                    status_msg = "Invalid spot: " .. tostring(reason)
+                end
+                refresh()
+            end
+        end
+        return
+    end
     if is_pressed then
         local o = get_gizmo_origin()
         if not o then return end
@@ -535,6 +726,7 @@ function on_viewport_lmb(cx, cy, is_pressed)
                         target.pos[g.axis] = target.pos[g.axis] + snapped
                         if cur_map_kind == "socket" and zftl_building.refresh_socket_pad then
                             zftl_building.refresh_socket_pad(cur_map_id)
+                            sync_map_ghost()
                         elseif cur_map_kind == "node" then
                             target.gather_slots = nil
                         end
@@ -580,6 +772,25 @@ local function load_building(bldg_id, auto_stage)
 end
 
 local function apply_prefab_to_registry()
+    if active_mode == 2 and cur_map_kind == "socket" and cur_map_id then
+        local sock = zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id] or nil
+        if sock and sock.pos then
+            if sock.zone_id and zftl_territory and zftl_territory.get_zone then
+                local z = zftl_territory.get_zone(sock.zone_id)
+                local zc = z and (z.center or z.pos) or nil
+                if zc then
+                    sock.offset = { x = sock.pos.x - zc.x, y = sock.pos.y - zc.y, z = sock.pos.z - zc.z }
+                end
+            end
+            sock.portal_warning = zftl_building.is_clear_sky and (not zftl_building.is_clear_sky(sock.pos, 2.4)) or false
+            if zftl_building.refresh_socket_pad then
+                zftl_building.refresh_socket_pad(cur_map_id)
+            end
+            sync_map_ghost()
+            status_msg = "Applied live: " .. tostring(cur_map_id)
+        end
+        return
+    end
     if not cur_bldg_id then return end
     local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(cur_bldg_id) or nil
     if not tpl then return end
@@ -719,11 +930,13 @@ local function adjust_transform(axis, sign)
             local cur_y = (zftl_building.get_socket_yaw_deg and zftl_building.get_socket_yaw_deg(target)) or 0
             local new_y = (cur_y + sign * rstep) % 360
             zftl_building.set_socket_yaw_deg(cur_map_id, new_y)
+            sync_map_ghost()
             status_msg = string_format("Rotated %s -> %d deg", tostring(cur_map_id), math_floor(new_y + 0.5))
         elseif target and target.pos and (axis == "x" or axis == "y" or axis == "z") then
             target.pos[axis] = target.pos[axis] + sign * step
             if cur_map_kind == "socket" and zftl_building.refresh_socket_pad then
                 zftl_building.refresh_socket_pad(cur_map_id)
+                sync_map_ghost()
             elseif cur_map_kind == "node" then
                 target.gather_slots = nil
             end
@@ -740,9 +953,13 @@ function refresh()
     if not (ui and is_shown) then return end
 
     local fow_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true
+    local frz_on = (zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen()) == true
     ui.btn_step:TextControl():SetText(string_format("Step: %.1fm", MOVE_STEPS[step_idx]))
     ui.btn_rot:TextControl():SetText(string_format("Rot: %d", ROT_STEPS[rot_idx]))
     ui.btn_fow:TextControl():SetText(fow_on and "FoW: ON" or "FoW: OFF")
+    if ui.btn_freeze then
+        ui.btn_freeze:TextControl():SetText(frz_on and "Frz: ON" or "Frz: OFF")
+    end
     if ui.btn_phys then
         ui.btn_phys:TextControl():SetText(freeze_physics and "Phys:FRZ" or "Phys:DYN")
     end
@@ -756,6 +973,16 @@ function refresh()
     for i = 1, #(ui.tfm_widgets or {}) do ui.tfm_widgets[i]:Show(show_tfm) end
     for i = 1, #(ui.prefab_only or {}) do ui.prefab_only[i]:Show(is_prefab) end
     for i = 1, #(ui.cat_widgets or {}) do ui.cat_widgets[i]:Show(is_prefab) end
+    for i = 1, #(ui.map_widgets or {}) do ui.map_widgets[i]:Show(is_map) end
+    if not is_map then
+        clear_map_ghost()
+        if add_socket_mode then
+            add_socket_mode = false
+            clear_add_socket_ghost()
+        end
+    else
+        sync_map_ghost()
+    end
 
     -- Build Left Direct-Selection List
     left_entries = {}
@@ -885,20 +1112,32 @@ function refresh()
                 end
             },
             {
-                label = "Toggle Freeze Rival AI",
+                label = "Toggle Freeze AI & World",
                 fn = function()
-                    if zftl_core and zftl_core.is_ai_frozen and zftl_core.set_ai_frozen then
-                        zftl_core.set_ai_frozen(not zftl_core.is_ai_frozen())
-                        status_msg = zftl_core.is_ai_frozen() and "AI Frozen" or "AI Active"
+                    if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.set_sandbox_frozen then
+                        local nxt = zftl_core.set_sandbox_frozen(not zftl_core.is_sandbox_frozen())
+                        status_msg = nxt and "Sandbox Frozen" or "World Active"
+                    end
+                end
+            },
+            {
+                label = "Clear Hostiles / Mutants",
+                fn = function()
+                    if zftl_core and zftl_core.clear_hostiles_and_mutants then
+                        local n = zftl_core.clear_hostiles_and_mutants()
+                        status_msg = string_format("Cleared %d hostile(s)", tonumber(n) or 0)
                     end
                 end
             },
             {
                 label = "+ New Socket at Cam",
                 fn = function()
-                    if zftl_sdk and zftl_sdk.pda_create_socket_at_cam then
-                        status_msg = zftl_sdk
-                            .pda_create_socket_at_cam()
+                    local fp = get_cam_focus()
+                    if zftl_building and zftl_building.add_socket_live then
+                        local sock, reason = zftl_building.add_socket_live(fp, 0)
+                        status_msg = sock and ("Added " .. sock.id) or ("Blocked: " .. tostring(reason))
+                    elseif zftl_sdk and zftl_sdk.pda_create_socket_at_cam then
+                        status_msg = zftl_sdk.pda_create_socket_at_cam()
                     end
                 end
             },
@@ -997,23 +1236,48 @@ function refresh()
                 tonumber(tpl.cost_rubles) or 0, tonumber(tpl.cost_supplies) or 0,
                 tonumber(tpl.max_hp) or 0, tonumber(tpl.sight_radius) or 0))
         end
-    elseif active_mode == 2 and cur_map_id then
-        ui.sel_name:SetText(tostring(cur_map_id))
-        local target = (cur_map_kind == "socket" and zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id])
-            or (cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()[cur_map_id]) or
-            nil
-        local tp = target and target.pos or { x = 0, y = 0, z = 0 }
-        ui.val_x:SetText(string_format("%.1f", tp.x))
-        ui.val_y:SetText(string_format("%.1f", tp.y))
-        ui.val_z:SetText(string_format("%.1f", tp.z))
-        if cur_map_kind == "socket" and target and zftl_building and zftl_building.get_socket_yaw_deg then
-            ui.val_rot:SetText(string_format("%d deg", math_floor(zftl_building.get_socket_yaw_deg(target) + 0.5) % 360))
-            ui.stat_info:SetText("Use X/Y/Z & Yaw +/- to move\\nand rotate socket (gold arrow).")
-        else
-            ui.val_rot:SetText("-")
-            ui.stat_info:SetText("Use X/Y/Z +/- to reposition\\nsocket or resource node live.")
+    elseif active_mode == 2 then
+        local opts = get_map_ghost_options()
+        if map_ghost_idx > #opts then map_ghost_idx = 1 end
+        if ui.lbl_mghost then
+            ui.lbl_mghost:SetText(tostring(opts[map_ghost_idx] or "OFF"))
         end
-        ui.val_sc:SetText("-")
+        if ui.btn_add_sock then
+            ui.btn_add_sock:TextControl():SetText(add_socket_mode and "[Placing...]" or "+ Add Socket")
+        end
+        if cur_map_id then
+            ui.sel_name:SetText(tostring(cur_map_id))
+            local target = (cur_map_kind == "socket" and zftl_building and zftl_building.get_sockets and zftl_building.get_sockets()[cur_map_id])
+                or (cur_map_kind == "node" and zftl_workers and zftl_workers.get_nodes and zftl_workers.get_nodes()[cur_map_id]) or nil
+            local tp = target and target.pos or { x = 0, y = 0, z = 0 }
+            ui.val_x:SetText(string_format("%.1f", tp.x))
+            ui.val_y:SetText(string_format("%.1f", tp.y))
+            ui.val_z:SetText(string_format("%.1f", tp.z))
+            if cur_map_kind == "socket" and target and zftl_building and zftl_building.get_socket_yaw_deg then
+                ui.val_rot:SetText(string_format("%d deg", math_floor(zftl_building.get_socket_yaw_deg(target) + 0.5) % 360))
+                ui.stat_info:SetText("X/Y/Z & Yaw +/- rotate pad\\nand ghost building live.")
+                if ui.map_help then
+                    local warn_str = target.portal_warning and "WARN: Portal/Wall!" or "Clearance: OK"
+                    ui.map_help:SetText(string_format("Zone: %s\\n%s%s",
+                        tostring(target.zone_id or "none"),
+                        warn_str,
+                        add_socket_mode and ("\\nCursor: " .. tostring(add_sock_ghost_reason)) or ""))
+                end
+            else
+                ui.val_rot:SetText("-")
+                ui.stat_info:SetText("Use X/Y/Z +/- to reposition\\nsocket or resource node live.")
+                if ui.map_help then
+                    ui.map_help:SetText(add_socket_mode and ("Placing socket: " .. tostring(add_sock_ghost_reason)) or "Select a socket to preview\\nghost or rotate Yaw.")
+                end
+            end
+            ui.val_sc:SetText("-")
+        else
+            ui.sel_name:SetText("(Select Socket / Node)")
+            ui.val_x:SetText("-"); ui.val_y:SetText("-"); ui.val_z:SetText("-"); ui.val_rot:SetText("-"); ui.val_sc:SetText("-")
+            if ui.map_help then
+                ui.map_help:SetText(add_socket_mode and ("Click valid terrain (Green)\\nRMB cancels. State: " .. tostring(add_sock_ghost_reason)) or "Click a socket on the left\\nor press + Add Socket.")
+            end
+        end
     elseif active_mode == 3 and cur_unit_id then
         ui.sel_name:SetText("UNIT: " .. tostring(cur_unit_id))
         local tpl = zftl_registry and zftl_registry.get_units and zftl_registry.get_units()[cur_unit_id] or nil
@@ -1089,6 +1353,12 @@ function init(parent_wnd)
     local btn_fow  = reg(xml:Init3tButton("sdk_toolbar:btn_fow", toolbar), "zftl_sdk_fow", function()
         if zftl_fog and zftl_fog.is_enabled and zftl_fog.set_enabled then zftl_fog.set_enabled(not zftl_fog.is_enabled()) end
     end)
+    local btn_freeze = reg(xml:Init3tButton("sdk_toolbar:btn_freeze", toolbar), "zftl_sdk_freeze", function()
+        if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.set_sandbox_frozen then
+            local nxt = zftl_core.set_sandbox_frozen(not zftl_core.is_sandbox_frozen())
+            status_msg = nxt and "Sandbox Frozen" or "World Active"
+        end
+    end)
     local btn_phys   = reg(xml:Init3tButton("sdk_toolbar:btn_nvg", toolbar), "zftl_sdk_phys", function()
         freeze_physics = not freeze_physics
         for _, pid in pairs(stage_prop_ids) do
@@ -1147,6 +1417,7 @@ function init(parent_wnd)
     local tfm_widgets = {}
     local prefab_only = {}
     local cat_widgets = {}
+    local map_widgets = {}
     local function add_w(tbl, w) tbl[#tbl + 1] = w; return w end
 
     xml:InitTextWnd("sdk_right:sel_hdr", right_dock)
@@ -1236,6 +1507,50 @@ function init(parent_wnd)
     local lbl_cpage = add_w(cat_widgets, xml:InitTextWnd("sdk_right:lbl_cpage", right_dock))
     add_w(cat_widgets, reg(xml:Init3tButton("sdk_right:btn_cnext", right_dock), "zftl_sdk_cnext", function() cat_page = cat_page + 1 end))
 
+    -- Map Mode Controls
+    add_w(map_widgets, xml:InitTextWnd("sdk_right:map_ghost_hdr", right_dock))
+    add_w(map_widgets, reg(xml:Init3tButton("sdk_right:btn_mghost_prev", right_dock), "zftl_sdk_mg_prev", function()
+        local opts = get_map_ghost_options()
+        map_ghost_idx = ((map_ghost_idx - 2) % #opts) + 1
+        sync_map_ghost()
+    end))
+    local lbl_mghost = add_w(map_widgets, xml:InitTextWnd("sdk_right:lbl_mghost", right_dock))
+    add_w(map_widgets, reg(xml:Init3tButton("sdk_right:btn_mghost_next", right_dock), "zftl_sdk_mg_next", function()
+        local opts = get_map_ghost_options()
+        map_ghost_idx = (map_ghost_idx % #opts) + 1
+        sync_map_ghost()
+    end))
+    local btn_add_sock = add_w(map_widgets, reg(xml:Init3tButton("sdk_right:btn_add_sock", right_dock), "zftl_sdk_add_sock", function()
+        add_socket_mode = not add_socket_mode
+        if not add_socket_mode then
+            clear_add_socket_ghost()
+            status_msg = "Cancelled + Add Socket"
+        else
+            status_msg = "LMB terrain to place socket"
+        end
+    end))
+    add_w(map_widgets, reg(xml:Init3tButton("sdk_right:btn_del_sock", right_dock), "zftl_sdk_del_sock", function()
+        if cur_map_kind == "socket" and cur_map_id and zftl_building and zftl_building.delete_socket_live then
+            local ok, reason = zftl_building.delete_socket_live(cur_map_id)
+            if ok then
+                status_msg = "Deleted " .. tostring(cur_map_id)
+                cur_map_id = nil
+                clear_map_ghost()
+            else
+                status_msg = "Cannot delete: " .. tostring(reason)
+            end
+        else
+            status_msg = "Select a non-HQ socket first"
+        end
+    end))
+    add_w(map_widgets, reg(xml:Init3tButton("sdk_right:btn_override", right_dock), "zftl_sdk_override", function()
+        if zftl_sdk and zftl_sdk.override_current_map_ltx then
+            local _, msg = zftl_sdk.override_current_map_ltx()
+            status_msg = tostring(msg or "Override complete")
+        end
+    end))
+    local map_help = add_w(map_widgets, xml:InitTextWnd("sdk_right:map_help", right_dock))
+
     xml:InitTextWnd("sdk_right:stat_hdr", right_dock)
     local stat_info = xml:InitTextWnd("sdk_right:stat_info", right_dock)
     local function tweak_stat(field, delta, min_v)
@@ -1272,29 +1587,34 @@ function init(parent_wnd)
         toolbar = toolbar,
         left_dock = left_dock,
         right_dock = right_dock,
-        btn_step = btn_step,
-        btn_rot = btn_rot,
-        btn_fow = btn_fow,
-        btn_phys = btn_phys,
-        list_hdr = list_hdr,
-        left_rows = left_rows,
-        lbl_lpage = lbl_lpage,
-        part_hdr = part_hdr,
-        part_rows = part_rows,
-        status_txt = status_txt,
-        sel_name = sel_name,
-        val_x = val_x,
-        val_y = val_y,
-        val_z = val_z,
-        val_rot = val_rot,
-        val_sc = val_sc,
-        btn_catmode = btn_catmode,
-        cat_rows = cat_rows,
-        lbl_cpage = lbl_cpage,
-        stat_info = stat_info,
-        tfm_widgets = tfm_widgets,
-        prefab_only = prefab_only,
-        cat_widgets = cat_widgets,
+        btn_step     = btn_step,
+        btn_rot      = btn_rot,
+        btn_fow      = btn_fow,
+        btn_freeze   = btn_freeze,
+        btn_phys     = btn_phys,
+        list_hdr     = list_hdr,
+        left_rows    = left_rows,
+        lbl_lpage    = lbl_lpage,
+        part_hdr     = part_hdr,
+        part_rows    = part_rows,
+        status_txt   = status_txt,
+        sel_name     = sel_name,
+        val_x        = val_x,
+        val_y        = val_y,
+        val_z        = val_z,
+        val_rot      = val_rot,
+        val_sc       = val_sc,
+        btn_catmode  = btn_catmode,
+        cat_rows     = cat_rows,
+        lbl_cpage    = lbl_cpage,
+        stat_info    = stat_info,
+        tfm_widgets  = tfm_widgets,
+        prefab_only  = prefab_only,
+        cat_widgets  = cat_widgets,
+        map_widgets  = map_widgets,
+        lbl_mghost   = lbl_mghost,
+        btn_add_sock = btn_add_sock,
+        map_help     = map_help,
     }
     is_shown = false
 end
@@ -1341,6 +1661,9 @@ function on_fast_tick()
     flush_pending_releases(false)
     if is_shown then
         sync_stage_shaders()
+        if active_mode == 2 and add_socket_mode then
+            sync_add_socket_cursor_ghost()
+        end
     end
 end
 

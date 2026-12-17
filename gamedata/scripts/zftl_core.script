@@ -23,6 +23,7 @@ local shutting_down     = false
 local pending_restore   = nil
 local debug_mode_active = false
 local ai_frozen         = false
+local sandbox_freeze    = false
 local last_frame_tg     = 0
 local next_fast_tg      = 0
 local next_medium_tg    = 0
@@ -135,12 +136,111 @@ function toggle_debug_mode()
 end
 
 function is_ai_frozen()
-    return ai_frozen == true
+    return (ai_frozen == true) or (sandbox_freeze == true)
 end
 
 function set_ai_frozen(frozen)
     ai_frozen = (frozen == true)
     zftl_events.log("core", "Rival AI Commanders %s.", ai_frozen and "FROZEN" or "ACTIVE")
+end
+
+function is_sandbox_frozen()
+    return sandbox_freeze == true
+end
+
+function set_sandbox_frozen(enabled)
+    sandbox_freeze = (enabled == true)
+    zftl_events.log("core", "Sandbox Freeze (AI & World) %s.", sandbox_freeze and "ENABLED" or "DISABLED")
+    return sandbox_freeze
+end
+
+function clear_hostiles_and_mutants()
+    if shutting_down then return 0 end
+    local removed = 0
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or match_state.player_faction or "stalker"
+
+    -- 1. Remove active mutant squads/monsters
+    if zftl_mutants and zftl_mutants.get_mutant_squads then
+        local msq = zftl_mutants.get_mutant_squads()
+        if type(msq) == "table" then
+            local sq_ids = {}
+            for sid, _ in pairs(msq) do
+                sq_ids[#sq_ids + 1] = sid
+            end
+            for i = 1, #sq_ids do
+                local rec = msq[sq_ids[i]]
+                local se_sq = alife_object and alife_object(sq_ids[i]) or nil
+                if se_sq then
+                    if SIMBOARD and SIMBOARD.remove_squad then
+                        pcall(function() SIMBOARD:remove_squad(se_sq) end)
+                    else
+                        safe_release(se_sq)
+                    end
+                    removed = removed + 1
+                elseif rec and type(rec.member_ids) == "table" then
+                    for mi = 1, #rec.member_ids do
+                        if safe_release_id(rec.member_ids[mi]) then
+                            removed = removed + 1
+                        end
+                    end
+                end
+            end
+        end
+        if zftl_mutants.clear_all then
+            zftl_mutants.clear_all()
+        end
+    end
+
+    -- 2. Remove active hostile faction combat/worker squads (leaves HQs intact)
+    if zftl_units and zftl_units.get_all_handles then
+        local handles = zftl_units.get_all_handles()
+        local drop_uids = {}
+        for uid, h in pairs(handles) do
+            if h and h.faction_id and h.faction_id ~= p_fac then
+                drop_uids[#drop_uids + 1] = uid
+            end
+        end
+        for i = 1, #drop_uids do
+            local uid = drop_uids[i]
+            local h = handles[uid]
+            if h then
+                if type(h.member_ids) == "table" and zftl_ai_scheme and zftl_ai_scheme.clear_order then
+                    for mi = 1, #h.member_ids do
+                        zftl_ai_scheme.clear_order(h.member_ids[mi])
+                    end
+                end
+                local se_sq = h.squad_id and alife_object and alife_object(h.squad_id) or nil
+                if se_sq then
+                    if SIMBOARD and SIMBOARD.remove_squad then
+                        pcall(function() SIMBOARD:remove_squad(se_sq) end)
+                    else
+                        safe_release(se_sq)
+                    end
+                    removed = removed + 1
+                elseif type(h.member_ids) == "table" then
+                    for mi = 1, #h.member_ids do
+                        if safe_release_id(h.member_ids[mi]) then
+                            removed = removed + 1
+                        end
+                    end
+                end
+                if zftl_units.remove_handle then
+                    zftl_units.remove_handle(uid)
+                else
+                    handles[uid] = nil
+                end
+            end
+        end
+    end
+
+    if zftl_units and zftl_units.refresh_tracked_units then
+        zftl_units.refresh_tracked_units()
+    end
+    if zftl_selection and zftl_selection.prune_dead then
+        zftl_selection.prune_dead()
+    end
+    zftl_events.log("core", "Sandbox: cleared %d hostile squad(s) / mutant pack(s).", removed)
+    return removed
 end
 
 -- ---------------------------------------------------------------------------
@@ -568,6 +668,7 @@ function start_skirmish(cfg)
 end
 
 local function evaluate_match_victory(dt)
+    if sandbox_freeze then return end
     if not (match_state.active and not match_state.ended) then return end
     match_state.elapsed_sec = (match_state.elapsed_sec or 0) + dt
 
@@ -698,7 +799,7 @@ function update_frame(dt_override)
         local s_dt = slow_ms * 0.001
         if zftl_anchor   and zftl_anchor.on_slow_tick   then zftl_anchor.on_slow_tick()         end
         if zftl_economy  and zftl_economy.on_slow_tick  then zftl_economy.on_slow_tick(s_dt)    end
-        if zftl_factions and zftl_factions.on_slow_tick and (not ai_frozen) then zftl_factions.on_slow_tick(s_dt)   end
+        if zftl_factions and zftl_factions.on_slow_tick and (not ai_frozen) and (not sandbox_freeze) then zftl_factions.on_slow_tick(s_dt)   end
         if zftl_mutants  and zftl_mutants.on_slow_tick  then zftl_mutants.on_slow_tick(s_dt)    end
         if zftl_campaign and zftl_campaign.on_slow_tick then zftl_campaign.on_slow_tick(s_dt)   end
         evaluate_match_victory(s_dt)

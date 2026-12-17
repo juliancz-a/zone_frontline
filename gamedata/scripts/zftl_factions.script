@@ -1365,6 +1365,9 @@ end
 -- Slow Tick Driver (Evaluates 1 AI Faction per Slow Tick)
 -- ---------------------------------------------------------------------------
 function on_slow_tick(dt)
+    if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen() then
+        return
+    end
     if not initialized or #ai_factions == 0 then
         return
     end

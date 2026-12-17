@@ -863,6 +863,7 @@ function spawn_mutant_wave(target_zone_id, is_surge_wave)
 end
 
 function on_slow_tick(dt)
+    if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen() then return end
     dt = tonumber(dt) or 0
     if dt <= 0 then return end
     if not (level and level.present and level.present()) then return end

@@ -235,6 +235,14 @@ function on_key_event(dik, is_pressed, is_over_hud)
     -- Right Mouse Button: cancel placement/armed mode, quick context order, OR CoH RMB-drag facing line
     if dik == DIK_keys.MOUSE_2 then
         local cx, cy = get_cursor_xy()
+        if zftl_sdk_studio and zftl_sdk_studio.is_open and zftl_sdk_studio.is_open() then
+            if is_pressed and (not is_over_hud) and zftl_sdk_studio.on_viewport_rmb then
+                if zftl_sdk_studio.on_viewport_rmb(cx, cy) then
+                    return
+                end
+            end
+            return
+        end
         if is_pressed then
             if not is_over_hud then
                 local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()

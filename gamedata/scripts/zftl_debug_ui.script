@@ -229,11 +229,23 @@ local function render_panel_body()
         local ch_o, v_o = ImGui.Checkbox("Selected Only", debug_flags.selected_only)
         if ch_o then debug_flags.selected_only = (v_o == true) end
 
+        if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.set_sandbox_frozen then
+            local ch_sf, v_sf = ImGui.Checkbox("Freeze AI & World (Sandbox)", zftl_core.is_sandbox_frozen())
+            if ch_sf then zftl_core.set_sandbox_frozen(v_sf == true) end
+        end
         if zftl_core and zftl_core.is_ai_frozen and zftl_core.set_ai_frozen then
             local ch_f, v_f = ImGui.Checkbox("Freeze Rival AI Commanders", zftl_core.is_ai_frozen())
             if ch_f then zftl_core.set_ai_frozen(v_f == true) end
         end
     end
+
+    if ImGui.Button("Clear Hostiles / Mutants") then
+        if zftl_core and zftl_core.clear_hostiles_and_mutants then
+            local cnt = zftl_core.clear_hostiles_and_mutants()
+            zftl_events.log("debug_ui", "Cleared %d hostile/mutant squad(s).", tonumber(cnt) or 0)
+        end
+    end
+    if ImGui.SameLine then ImGui.SameLine() end
 
     if ImGui.Button("Force Unstick Selected") then
         if zftl_selection and zftl_selection.get_selected_ids then
@@ -289,7 +301,11 @@ local function render_panel_body()
 
     if ImGui.Separator then ImGui.Separator() end
 
-    -- Fog of War Toggle
+    -- Fog of War & Sandbox Freeze Toggles
+    if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.set_sandbox_frozen and ImGui.Checkbox then
+        local ch_sf, v_sf = ImGui.Checkbox("Freeze AI & World (Sandbox)##fow_row", zftl_core.is_sandbox_frozen())
+        if ch_sf then zftl_core.set_sandbox_frozen(v_sf == true) end
+    end
     if zftl_fog and zftl_fog.is_enabled then
         local cur_fog = zftl_fog.is_enabled() == true
         if ImGui.Checkbox then

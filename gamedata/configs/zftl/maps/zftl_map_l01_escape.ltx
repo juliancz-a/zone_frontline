@@ -25,7 +25,7 @@ capture_radius      = 35
 income_rubles       = 160
 income_supplies     = 15
 income_food         = 4
-sockets             = sock_rv_hq, sock_rv_barracks, sock_rv_workshop, sock_rv_trader, sock_rv_watchtower, sock_rv_house_6, sock_rv_house_7
+sockets             = sock_rv_hq, sock_rv_01, sock_rv_02, sock_rv_03, sock_rv_04, sock_rv_05, sock_rv_06
 
 [zone_car_park]
 display_name        = st_zftl_zone_car_park
@@ -35,7 +35,7 @@ capture_radius      = 32
 income_rubles       = 140
 income_supplies     = 20
 income_food         = 2
-sockets             = sock_cp_barracks, sock_cp_workshop, sock_cp_watchtower
+sockets             = sock_cp_01, sock_cp_02, sock_cp_03
 
 [zone_grain_mill]
 display_name        = st_zftl_zone_grain_mill
@@ -45,7 +45,7 @@ capture_radius      = 28
 income_rubles       = 120
 income_supplies     = 12
 income_food         = 5
-sockets             = sock_gm_workshop, sock_gm_watchtower
+sockets             = sock_gm_01, sock_gm_02
 
 [zone_rail_bridge]
 display_name        = st_zftl_zone_rail_bridge
@@ -55,7 +55,7 @@ capture_radius      = 30
 income_rubles       = 150
 income_supplies     = 18
 income_food         = 2
-sockets             = sock_rb_barracks, sock_rb_watchtower
+sockets             = sock_rb_01, sock_rb_02
 
 [zone_farmstead]
 display_name        = st_zftl_zone_farmstead
@@ -65,7 +65,7 @@ capture_radius      = 32
 income_rubles       = 140
 income_supplies     = 15
 income_food         = 4
-sockets             = sock_fm_barracks, sock_fm_trader, sock_fm_watchtower
+sockets             = sock_fm_01, sock_fm_02, sock_fm_03
 
 [zone_north_outpost]
 display_name        = st_zftl_zone_north_outpost
@@ -75,7 +75,7 @@ capture_radius      = 35
 income_rubles       = 160
 income_supplies     = 15
 income_food         = 4
-sockets             = sock_no_hq, sock_no_barracks, sock_no_workshop, sock_no_trader, sock_no_watchtower
+sockets             = sock_no_hq, sock_no_01, sock_no_02, sock_no_03, sock_no_04
 
 [zone_south_checkpoint]
 display_name        = st_zftl_zone_south_checkpoint
@@ -85,152 +85,152 @@ capture_radius      = 35
 income_rubles       = 160
 income_supplies     = 18
 income_food         = 3
-sockets             = sock_sc_hq, sock_sc_barracks, sock_sc_workshop, sock_sc_trader, sock_sc_watchtower
+sockets             = sock_sc_hq, sock_sc_01, sock_sc_02, sock_sc_03, sock_sc_04
 
 ; -----------------------------------------------------------------------------
 ; Building Sockets (offsets relative to parent zone center)
 ; -----------------------------------------------------------------------------
 [sock_rv_hq]
-; House 1 — Central-North HQ plot (village core)
+; Rookie Village HQ plot (village core)
 offset              = 0.0, 0.0, 0.0
 dir                 = 0.0, 0.0, 1.0
 allowed_types       = hq
 
-[sock_rv_barracks]
-; House 2 — West-North yard
+[sock_rv_01]
+; Rookie Village — West-North yard
 offset              = -12.0, 0.0, 13.0
 dir                 = 1.0, 0.0, 0.0
 allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rv_workshop]
-; House 3 — East-North yard
+[sock_rv_02]
+; Rookie Village — East-North yard
 offset              = 11.5, 0.0, 14.0
 dir                 = -1.0, 0.0, 0.0
-allowed_types       = workshop, barracks, trader_post, watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rv_trader]
-; House 4 — West-Mid open yard (clear of baked house interior portal sector)
+[sock_rv_03]
+; Rookie Village — West-Mid open yard
 offset              = -6.0, 0.0, -7.5
 dir                 = 1.0, 0.0, 0.0
-allowed_types       = trader_post, barracks, workshop, watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rv_watchtower]
-; House 5 — East-Mid yard
+[sock_rv_04]
+; Rookie Village — East-Mid yard
 offset              = 11.5, 0.0, -2.5
 dir                 = -1.0, 0.0, 0.0
-allowed_types       = watchtower, barracks, workshop, trader_post
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rv_house_6]
-; House 6 — West-South yard
+[sock_rv_05]
+; Rookie Village — West-South yard
 offset              = -12.0, 0.0, -17.5
 dir                 = 1.0, 0.0, 0.0
 allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rv_house_7]
-; House 7 — East-South yard
+[sock_rv_06]
+; Rookie Village — East-South yard
 offset              = 11.5, 0.0, -17.5
 dir                 = -1.0, 0.0, 0.0
 allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_cp_barracks]
+[sock_cp_01]
 offset              = -6.0, 0.0, 4.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_cp_workshop]
+[sock_cp_02]
 offset              = 6.0, 0.0, 4.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = workshop, trader_post
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_cp_watchtower]
+[sock_cp_03]
 offset              = 0.0, 0.0, -7.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_gm_workshop]
+[sock_gm_01]
 offset              = -5.0, 0.0, 4.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = workshop, trader_post
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_gm_watchtower]
+[sock_gm_02]
 offset              = 5.0, 0.0, -4.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rb_barracks]
+[sock_rb_01]
 offset              = -6.0, 0.0, 0.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_rb_watchtower]
+[sock_rb_02]
 offset              = 6.0, 0.0, 0.0
 dir                 = 0.0, 0.0, -1.0
-allowed_types       = watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_fm_barracks]
+[sock_fm_01]
 offset              = -6.0, 0.0, 5.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_fm_trader]
+[sock_fm_02]
 offset              = 6.0, 0.0, 5.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = trader_post, workshop
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_fm_watchtower]
+[sock_fm_03]
 offset              = 0.0, 0.0, -6.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
 [sock_no_hq]
 offset              = 0.0, 0.0, 0.0
 dir                 = 0.0, 0.0, -1.0
 allowed_types       = hq
 
-[sock_no_barracks]
+[sock_no_01]
 offset              = -8.0, 0.0, -6.0
 dir                 = 0.0, 0.0, -1.0
-allowed_types       = barracks, workshop
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_no_workshop]
+[sock_no_02]
 offset              = 8.0, 0.0, -6.0
 dir                 = 0.0, 0.0, -1.0
-allowed_types       = workshop, barracks
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_no_trader]
+[sock_no_03]
 offset              = -6.0, 0.0, 7.0
 dir                 = 0.0, 0.0, -1.0
-allowed_types       = trader_post
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_no_watchtower]
+[sock_no_04]
 offset              = 7.0, 0.0, 7.0
 dir                 = 0.0, 0.0, -1.0
-allowed_types       = watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
 [sock_sc_hq]
 offset              = 0.0, 0.0, 0.0
 dir                 = 0.0, 0.0, 1.0
 allowed_types       = hq
 
-[sock_sc_barracks]
+[sock_sc_01]
 offset              = -8.0, 0.0, 6.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_sc_workshop]
+[sock_sc_02]
 offset              = 8.0, 0.0, 6.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = workshop, barracks
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_sc_trader]
+[sock_sc_03]
 offset              = -6.0, 0.0, -7.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = trader_post
+allowed_types       = barracks, workshop, trader_post, watchtower
 
-[sock_sc_watchtower]
+[sock_sc_04]
 offset              = 7.0, 0.0, -7.0
 dir                 = 0.0, 0.0, 1.0
-allowed_types       = watchtower
+allowed_types       = barracks, workshop, trader_post, watchtower
 
 ; -----------------------------------------------------------------------------
 ; Resource Nodes

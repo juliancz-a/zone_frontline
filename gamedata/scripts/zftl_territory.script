@@ -316,6 +316,9 @@ end
 -- Medium Tick Capture Logic (500 ms / 2 Hz)
 -- ---------------------------------------------------------------------------
 function on_medium_tick(dt)
+    if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen() then
+        return
+    end
     dt = tonumber(dt) or 0
     if dt <= 0 or next(zones_by_id) == nil then
         return

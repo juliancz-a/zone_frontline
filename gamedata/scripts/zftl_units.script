@@ -221,6 +221,20 @@ function clear_all_handles()
     npc_to_uid     = {}
 end
 
+function remove_handle(uid)
+    local h = uid and handles_by_uid[uid] or nil
+    if not h then return false end
+    if type(h.member_ids) == "table" then
+        for i = 1, #h.member_ids do
+            if npc_to_uid[h.member_ids[i]] == uid then
+                npc_to_uid[h.member_ids[i]] = nil
+            end
+        end
+    end
+    handles_by_uid[uid] = nil
+    return true
+end
+
 function clear_production_queues()
     production_queues = {}
 end
@@ -950,8 +964,11 @@ function tick_production(dt)
     if not dt or dt <= 0 then return end
     if not db.actor then return end
 
+    local frozen = (zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen()) == true
+    local p_fac = get_player_faction()
+
     for faction_id, q in pairs(production_queues) do
-        if type(q) == "table" and #q > 0 then
+        if ((not frozen) or faction_id == p_fac) and type(q) == "table" and #q > 0 then
             local head = q[1]
             head.remaining_sec = head.remaining_sec - dt
             if head.remaining_sec <= 0 then
