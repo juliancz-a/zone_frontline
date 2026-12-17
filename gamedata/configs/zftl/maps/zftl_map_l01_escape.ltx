@@ -24,7 +24,7 @@ capture_radius      = 32
 income_rubles       = 140
 income_supplies     = 20
 income_food         = 2
-sockets             = sock_cp_01, sock_cp_02, sock_cp_03
+sockets             = sock_cp_01, sock_cp_02, sock_cp_03, sock_cp_hq
 
 [zone_farmstead]
 display_name        = st_zftl_zone_farmstead
@@ -34,7 +34,7 @@ capture_radius      = 32
 income_rubles       = 140
 income_supplies     = 15
 income_food         = 4
-sockets             = sock_fm_01, sock_fm_02, sock_fm_03
+sockets             = sock_fm_01, sock_fm_02, sock_fm_03, sock_fm_hq
 
 [zone_grain_mill]
 display_name        = st_zftl_zone_grain_mill
@@ -89,6 +89,11 @@ sockets             = sock_sc_01, sock_sc_02, sock_sc_03, sock_sc_04, sock_sc_hq
 ; -----------------------------------------------------------------------------
 ; Building Sockets (offsets relative to parent zone center)
 ; -----------------------------------------------------------------------------
+[sock_cp_hq]
+offset              = -1.00, 0.00, -1.00
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = hq
+
 [sock_cp_01]
 offset              = -6.00, -0.04, 4.00
 dir                 = 0.0000, 0.0000, 1.0000
@@ -103,6 +108,11 @@ allowed_types       = barracks, trader_post, watchtower, workshop
 offset              = 2.31, 0.02, -6.52
 dir                 = 0.0000, 0.0000, 1.0000
 allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_fm_hq]
+offset              = -9.50, 0.00, -3.50
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = hq
 
 [sock_fm_01]
 offset              = -2.97, 0.08, 1.76

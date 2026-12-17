@@ -918,27 +918,51 @@ local function ai_step_building_and_tech(fac, timer, preset)
                 local built_handle = nil
                 local next_goal = "none"
                 local build_status = "done"
-                -- Pass 1: build 1 of each priority structure in order
-                for i = 1, #BUILD_PRIORITY do
-                    local btype = BUILD_PRIORITY[i]
-                    if (existing_counts[btype] or 0) < 1 then
-                        next_goal = btype
-                        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
-                            nil
-                        local sock = find_socket_for_type(avail_sockets, btype)
-                        if not sock then
-                            build_status = "no_socket"
-                        elseif tpl and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
-                            local handle = zftl_building.place_socket_building(fac, sock.id, btype)
+
+                -- Priority 0 (AoM Style): Rebuild HQ on an owned unoccupied HQ socket if primary HQ is lost
+                local has_hq = (zftl_building.get_hq and zftl_building.get_hq(fac) ~= nil)
+                if not has_hq then
+                    local hq_sock = find_socket_for_type(avail_sockets, "hq")
+                    local hq_tpl  = zftl_registry and zftl_registry.get_building and zftl_registry.get_building("hq") or nil
+                    if hq_sock and hq_tpl then
+                        next_goal = "hq"
+                        if (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, hq_tpl)) then
+                            local handle = zftl_building.place_socket_building(fac, hq_sock.id, "hq")
                             if handle then
                                 built_handle = handle
                                 build_status = "built"
-                                break
                             else
                                 build_status = "place_failed"
                             end
                         else
                             build_status = "saving_res"
+                        end
+                    end
+                end
+
+                -- Pass 1: build 1 of each priority structure in order
+                if not built_handle then
+                    for i = 1, #BUILD_PRIORITY do
+                        local btype = BUILD_PRIORITY[i]
+                        if (existing_counts[btype] or 0) < 1 then
+                            next_goal = btype
+                            local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
+                                nil
+                            local sock = find_socket_for_type(avail_sockets, btype)
+                            if not sock then
+                                build_status = "no_socket"
+                            elseif tpl and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
+                                local handle = zftl_building.place_socket_building(fac, sock.id, btype)
+                                if handle then
+                                    built_handle = handle
+                                    build_status = "built"
+                                    break
+                                else
+                                    build_status = "place_failed"
+                                end
+                            else
+                                build_status = "saving_res"
+                            end
                         end
                     end
                 end

@@ -1086,8 +1086,9 @@ local function resolve_rally_for_production(faction_id, building_uid, tpl)
         if b then
             local blvid = tonumber(b.lvid)
             local bpos = to_vector(b.pos)
-            local spawn_pos, spawn_lvid = nil, nil
-            if bpos and zftl_building.resolve_clear_rally_point then
+            local spawn_pos = to_vector(b.spawn_pos)
+            local spawn_lvid = tonumber(b.spawn_lvid)
+            if (not spawn_pos or not spawn_lvid or spawn_lvid >= INVALID_LVID) and bpos and zftl_building.resolve_clear_rally_point then
                 local sl, sp = zftl_building.resolve_clear_rally_point(bpos, blvid)
                 if sp then
                     spawn_pos = to_vector(sp)
@@ -1163,7 +1164,7 @@ function tick_production(dt)
                 elseif rally_pos and handle.member_ids and #handle.member_ids > 0 and zftl_orders and zftl_orders.issue_order then
                     local s_vec = to_vector(spawn_pos)
                     local r_vec = to_vector(rally_pos)
-                    if s_vec and r_vec and s_vec:distance_to_sqr(r_vec) >= (2.5 * 2.5) then
+                    if s_vec and r_vec and s_vec:distance_to_sqr(r_vec) >= (3.0 * 3.0) then
                         local r_lvid = tonumber(rally_lvid)
                         if (not r_lvid or r_lvid >= INVALID_LVID) and zftl_raycast and zftl_raycast.find_nearest_lvid then
                             r_lvid = zftl_raycast.find_nearest_lvid(r_vec, 12.0)

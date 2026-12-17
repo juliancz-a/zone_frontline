@@ -291,7 +291,7 @@ local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq, zone_
 end
 
 -- Pick an unobstructed rally/spawn vertex 5.5m outside a building's props so units never wedge!
-local function resolve_clear_rally_point(bldg_pos, fallback_lvid)
+function resolve_clear_rally_point(bldg_pos, fallback_lvid)
     if not (bldg_pos and level and level.get_nearby_vertices) then
         return fallback_lvid, bldg_pos
     end
@@ -710,9 +710,13 @@ function refresh_socket_pad(socket_id)
         sock.rally_lvid = rlvid
         sock.rally_pos  = rpos or sock.pos
     end
-    -- If a completed building is already sitting on this socket, re-orient/reposition it live!
+    -- If a building is sitting on this socket, re-orient/reposition it live and sync spawn_pos!
     if sock.occupied_uid then
         local b = buildings_by_uid[sock.occupied_uid]
+        if b then
+            b.spawn_pos  = to_plain_pos(sock.rally_pos) or b.spawn_pos
+            b.spawn_lvid = sock.rally_lvid or b.spawn_lvid
+        end
         if b and b.completed and (b.hp or 0) > 0 then
             local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
             if tpl then
@@ -1233,6 +1237,8 @@ local function create_building_handle(params)
         zone_id          = params.zone_id,
         socket_id        = params.socket_id,
         pos              = to_plain_pos(params.pos),
+        spawn_pos        = to_plain_pos(params.spawn_pos or params.rally_pos or params.pos),
+        spawn_lvid       = tonumber(params.spawn_lvid or params.rally_lvid),
         rally_pos        = to_plain_pos(params.rally_pos or params.pos),
         rally_lvid       = tonumber(params.rally_lvid),
         prop_id          = tonumber(params.prop_id),
@@ -1317,6 +1323,8 @@ function place_starting_hq(faction_id, zone_id)
         zone_id    = chosen_sock.zone_id,
         socket_id  = chosen_sock.id,
         pos        = chosen_sock.pos,
+        spawn_pos  = chosen_sock.rally_pos,
+        spawn_lvid = chosen_sock.rally_lvid,
         rally_pos  = chosen_sock.rally_pos,
         rally_lvid = chosen_sock.rally_lvid,
         prop_id    = prop_id,
@@ -1393,6 +1401,8 @@ function place_socket_building(faction_id, socket_id, bldg_type)
         zone_id    = sock.zone_id,
         socket_id  = sock.id,
         pos        = sock.pos,
+        spawn_pos  = sock.rally_pos,
+        spawn_lvid = sock.rally_lvid,
         rally_pos  = sock.rally_pos,
         rally_lvid = sock.rally_lvid,
         prop_id    = prop_id,
@@ -1782,6 +1792,8 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type, yaw_deg)
         zone_id    = nil,
         socket_id  = nil,
         pos        = valid_pos,
+        spawn_pos  = valid_pos,
+        spawn_lvid = valid_lvid,
         rally_pos  = valid_pos,
         rally_lvid = valid_lvid,
         prop_id    = prop_id,
@@ -2075,11 +2087,11 @@ function on_medium_tick(dt)
         local uid = uids[i]
         local b = buildings_by_uid[uid]
         if b then
-            -- Keep all permanent building props frozen so physics collisions never knock them flying (#3)
+            -- Keep all permanent building props frozen & collision-disabled so static AI-mesh paths never wedge NPCs
             if not b.phys_frozen and type(b.prop_ids) == "table" and #b.prop_ids > 0 then
                 local all_ok = true
                 for pi = 1, #b.prop_ids do
-                    if not freeze_prop_id(b.prop_ids[pi], false) then
+                    if not freeze_prop_id(b.prop_ids[pi], true) then
                         all_ok = false
                     end
                 end
@@ -2185,6 +2197,8 @@ function save_state(st)
             zone_id          = b.zone_id and tostring(b.zone_id) or nil,
             socket_id        = b.socket_id and tostring(b.socket_id) or nil,
             pos              = to_plain_pos(b.pos),
+            spawn_pos        = to_plain_pos(b.spawn_pos or b.pos),
+            spawn_lvid       = tonumber(b.spawn_lvid),
             rally_pos        = to_plain_pos(b.rally_pos),
             rally_lvid       = tonumber(b.rally_lvid),
             prop_id          = tonumber(b.prop_id),
@@ -2241,6 +2255,8 @@ function load_state(st)
                     zone_id          = b.zone_id and tostring(b.zone_id) or nil,
                     socket_id        = b.socket_id and tostring(b.socket_id) or nil,
                     pos              = to_plain_pos(b.pos),
+                    spawn_pos        = to_plain_pos(b.spawn_pos or b.rally_pos or b.pos),
+                    spawn_lvid       = tonumber(b.spawn_lvid or b.rally_lvid),
                     rally_pos        = to_plain_pos(b.rally_pos or b.pos),
                     rally_lvid       = tonumber(b.rally_lvid),
                     prop_id          = tonumber(b.prop_id),

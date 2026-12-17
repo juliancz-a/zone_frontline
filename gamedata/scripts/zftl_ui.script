@@ -37,7 +37,7 @@ local MAX_DMG_POPUPS     = 16
 local DMG_DURATION       = 0.85
 local MAX_RECRUIT_BTNS   = 8
 local MAX_MARKET_BTNS    = 5
-local MAX_BUILD_BTNS     = 9
+local MAX_BUILD_BTNS     = 10
 local MAX_TECH_BTNS      = 6
 local MAX_DIPLO_ROWS     = 6
 local MAX_SCORE_ROWS     = 4
@@ -1971,7 +1971,8 @@ function ZFTL_HudWnd:UpdateSocketMarkers()
         if slot >= MAX_SOCKET_MARKERS then break end
         local ui = projected[i]
         local s  = socks[i]
-        if ui and ui.z > 0.5 and ui.z <= 240.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 48 and ui.y <= 640 then
+        local show_sock = (btype ~= "hq") or (s.occupied_uid == nil and s.allowed_map and s.allowed_map["hq"])
+        if show_sock and ui and ui.z > 0.5 and ui.z <= 240.0 and ui.x >= 20 and ui.x <= 1004 and ui.y >= 48 and ui.y <= 640 then
             slot = slot + 1
             local sm = self.socket_markers[slot]
             local open = (s.occupied_uid == nil) and (s.allowed_map and s.allowed_map[btype])
@@ -2600,7 +2601,7 @@ function ZFTL_HudWnd:RefreshBuildPanel()
 
     -- Tier A: Socket Buildings (clicking starts Interactive Socket Selection!)
     local sockets = zftl_building.get_available_sockets and zftl_building.get_available_sockets(p_fac) or {}
-    local socket_order = { "barracks", "trader_post", "workshop", "watchtower" }
+    local socket_order = { "hq", "barracks", "trader_post", "workshop", "watchtower" }
     for i = 1, #socket_order do
         local bt = socket_order[i]
         local cfg = zftl_registry.get_building(bt)

@@ -307,15 +307,17 @@ local function ensure_node_slots(node)
     return node.gather_slots
 end
 
-local function get_dropoff_slots(dpos)
+local function get_dropoff_slots(dpos, avoid_r)
     local p = to_plain_pos(dpos)
     if not p then return {} end
-    local key = string.format("%d_%d", math_floor(p.x / 4), math_floor(p.z / 4))
+    local min_r = (tonumber(avoid_r) or 2.8) + 1.4
+    local max_r = min_r + 2.6
+    local key = string.format("%d_%d_%d", math_floor(p.x / 4), math_floor(p.z / 4), math_floor(min_r))
     local cached = dropoff_slots_cache[key]
     if cached and #cached > 0 then
         return cached
     end
-    local slots = compute_perimeter_slots(p, 4.2, 7.5, 6)
+    local slots = compute_perimeter_slots(p, min_r, max_r, 6)
     dropoff_slots_cache[key] = slots
     return slots
 end
@@ -962,15 +964,30 @@ local function find_nearest_work_building(faction_id, from_pos)
     return best_uid
 end
 
-local function resolve_building_target(building_uid)
+local function resolve_building_target(building_uid, npc_id)
     if not (building_uid and zftl_building and zftl_building.get_building) then
         return nil, nil, nil
     end
     local b = zftl_building.get_building(building_uid)
     if not b then return nil, nil, nil end
 
-    local bp = to_plain_pos(b.rally_pos or b.pos)
-    local lvid = tonumber(b.rally_lvid or b.lvid)
+    -- Always target exterior perimeter slots around building center (radius = avoidance_radius + 1.5m)
+    local center_p = to_plain_pos(b.pos)
+    if center_p then
+        local avoid_r = tonumber(b.avoidance_radius) or 2.5
+        local slots = get_dropoff_slots(center_p, avoid_r)
+        if #slots > 0 then
+            local npc = npc_id and level and level.object_by_id and level.object_by_id(npc_id) or nil
+            local ref = (npc and npc:position()) or to_plain_pos(b.spawn_pos or b.rally_pos or center_p)
+            local chosen = claim_perimeter_slot(slots, npc_id or 0, ref) or slots[1]
+            if chosen and chosen.pos and chosen.lvid and chosen.lvid < INVALID_LVID then
+                return b, chosen.pos, chosen.lvid
+            end
+        end
+    end
+
+    local bp = to_plain_pos(b.spawn_pos or b.rally_pos or b.pos)
+    local lvid = tonumber(b.spawn_lvid or b.rally_lvid or b.lvid)
     if bp and not (lvid and lvid < INVALID_LVID) then
         lvid, bp = resolve_walkable_lvid(bp, 14.0)
     end
@@ -1514,7 +1531,7 @@ local function tick_build_task(npc, npc_id, task, dt)
     local faction_id = task.faction_id
     local handle = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(npc_id) or nil
 
-    local b, bp, blvid = resolve_building_target(task.building_uid)
+    local b, bp, blvid = resolve_building_target(task.building_uid, npc_id)
     if not b then
         clear_task(npc_id)
         return
@@ -1823,7 +1840,7 @@ function assign_build(npc_id, building_uid)
     local buid = building_uid or find_nearest_work_building(faction_id, npc:position())
     if not buid then return false end
 
-    local b, bp, blvid = resolve_building_target(buid)
+    local b, bp, blvid = resolve_building_target(buid, npc_id)
     if not (b and bp and blvid) then return false end
 
     local unfinished, damaged = is_building_unfinished_or_damaged(b)
