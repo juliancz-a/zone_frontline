@@ -194,3 +194,66 @@ zftl_tag            = true
 [zftl_struct_hatch]:physic_object
 visual              = dynamics\workshop_room\hatch_01.ogf
 zftl_tag            = true
+
+; --- Zero-Overwrite RTS-Tuned Mutant Variants (No Panic Flee, 70-75% Speed) ---
+[zftl_dog_weak]:dog_weak_red
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 5.0, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 4.0, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.0, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.2, 2.0, 2.0, 1.0, 1.0
+
+[zftl_dog_strong]:dog_strong_red
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 5.2, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 4.2, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.0, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.2, 2.0, 2.0, 1.0, 1.0
+
+[zftl_boar_weak]:boar_01a_weak
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 4.2, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 3.4, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.0, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.2, 2.0, 2.0, 1.0, 1.0
+
+[zftl_boar_normal]:boar_normal
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 4.4, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 3.5, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.0, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.2, 2.0, 2.0, 1.0, 1.0
+
+[zftl_flesh_normal]:flesh_01a_normal
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 4.0, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 3.2, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.0, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.1, 2.0, 2.0, 1.0, 1.0
+
+[zftl_flesh_strong]:flesh_01a_strong
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 4.2, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 3.4, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.0, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.1, 2.0, 2.0, 1.0, 1.0
+
+[zftl_bloodsucker_weak]:bloodsucker_red_weak
+panic_threshold          = 0.0
+Velocity_RunFwdNormal    = 5.2, 2.0, 2.0, 0.25, 2.0
+Velocity_RunFwdDamaged   = 4.2, 2.0, 2.0, 0.25, 2.0
+Velocity_Drag            = 1.1, 2.0, 2.0, 1.0, 1.0
+Velocity_Steal           = 1.4, 2.0, 2.0, 1.0, 1.0
+
+; RTS Mutant Squad Wrappers (inheriting from vanilla Anomaly squads)
+[zftl_sim_squad_dog]:simulation_dog
+npc                 = zftl_dog_weak, zftl_dog_strong, zftl_dog_weak
+
+[zftl_sim_squad_boar]:simulation_boar
+npc                 = zftl_boar_weak, zftl_boar_normal
+
+[zftl_sim_squad_flesh]:simulation_flesh
+npc                 = zftl_flesh_normal, zftl_flesh_strong
+
+[zftl_sim_squad_bloodsucker]:simulation_bloodsucker
+npc                 = zftl_bloodsucker_weak

@@ -42,15 +42,20 @@ local INVALID_LVID             = 4294967295
 local ARRIVAL_DIST_SQR         = 2.25 * 2.25
 local COMBAT_RANGE_SQR         = 34.0 * 34.0   -- Max range to stop advancing and shoot stalkers
 local MUTANT_COMBAT_RANGE_SQR  = 32.0 * 32.0   -- Engage charging dogs/boars decisively at medium range
-local CLOSE_ENGAGE_SQR         = 12.0 * 12.0   -- Close range: always yield to combat even if sight flickers
-local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for aggressive stance
-local DEFENSIVE_SCAN_SQR   = 38.0 * 38.0   -- Auto-acquire radius for defensive stance
-local DEFENSIVE_LEASH_SQR  = 20.0 * 20.0   -- Max drift from anchor in defensive stance
-local EVAL_FORCE_RANGE_SQR = 75.0 * 75.0   -- Distance within which RTS units bypass vanilla safe-zone ignore
-local SHORT_MICRO_DIST_SQR = 18.0 * 18.0   -- Short micro-repositions keep weapon raised (`assault`) for zero draw lag
-local DIRECT_FIRE_WINDOW_MS = 4500         -- Lock direct-fire on arrival / attack-target so vanilla AI cannot cancel shots
-local COVER_SNAP_CD_MS     = 9000          -- CoH-style cover-snap cooldown to prevent cover ping-ponging
-local REPATH_INTERVAL_MS   = 350
+local CLOSE_ENGAGE_SQR       = 10.0 * 10.0   -- Close range: acquire immediately if LOS or point-blank
+local SCAN_RADIUS_SQR        = 45.0 * 45.0   -- Auto-acquire radius for aggressive stance
+local MUTANT_SCAN_SQR        = 28.0 * 28.0   -- Max mutant auto-acquire range
+local MUTANT_DISTRACT_SQR    = 20.0 * 20.0   -- Ignore distant mutants during stalker combat / attack_move
+local DEFENSIVE_SCAN_SQR     = 34.0 * 34.0   -- Auto-acquire radius for defensive stance
+local DEFENSIVE_LEASH_SQR    = 20.0 * 20.0   -- Max drift from anchor in defensive stance
+local EVAL_FORCE_RANGE_SQR   = 45.0 * 45.0   -- Distance within which RTS units bypass vanilla safe-zone ignore (stalkers)
+local EVAL_MUTANT_RANGE_SQR  = 28.0 * 28.0   -- Distance within which RTS units engage mutants without vanilla ignore
+local LOS_CACHE_TTL_MS       = 120           -- 10Hz ray_pick LOS pair cache TTL
+local LOS_STOP_FIRE_MS       = 1500          -- Stop firing if LOS lost for > 1.5s
+local SHORT_MICRO_DIST_SQR   = 18.0 * 18.0   -- Short micro-repositions keep weapon raised (`assault`) for zero draw lag
+local DIRECT_FIRE_WINDOW_MS  = 4500          -- Lock direct-fire on arrival / attack-target so vanilla AI cannot cancel shots
+local COVER_SNAP_CD_MS       = 9000          -- CoH-style cover-snap cooldown to prevent cover ping-ponging
+local REPATH_INTERVAL_MS     = 350
 
 local FAST_SET_EXTRA = { fast_set = true }
 
@@ -77,8 +82,87 @@ local function ensure_idle_anchor(npc, id)
 end
 
 -- ---------------------------------------------------------------------------
--- Combat & Target Awareness Helpers
+-- Combat & Target Awareness Helpers (LOS Gated + Anti-Distraction)
 -- ---------------------------------------------------------------------------
+local los_cache = {} -- { ["id1:id2"] = { ok = bool, tg = time_global } }
+
+local function has_los(npc, target)
+    if not (npc and target) then return false end
+    local np = npc:position()
+    local tp = target:position()
+    if not (np and tp) then return false end
+
+    local dx = tp.x - np.x
+    local dy = tp.y - np.y
+    local dz = tp.z - np.z
+    local d2 = dx * dx + dy * dy + dz * dz
+    if d2 <= (3.0 * 3.0) then
+        return true
+    end
+
+    local nid = npc:id()
+    local tid = target:id()
+    local key = tostring(nid) .. ":" .. tostring(tid)
+    local tg = time_global()
+    local cached = los_cache[key]
+    if cached and (tg - cached.tg) <= LOS_CACHE_TTL_MS then
+        return cached.ok
+    end
+
+    local ok_los = true
+    if ray_pick and rq_target then
+        local dist = math.sqrt(d2)
+        local orig = vector():set(np.x, np.y + 1.4, np.z)
+        local t_aim = vector():set(tp.x, tp.y + 1.0, tp.z)
+        local vdx = t_aim.x - orig.x
+        local vdy = t_aim.y - orig.y
+        local vdz = t_aim.z - orig.z
+        local vdist = math.sqrt(vdx * vdx + vdy * vdy + vdz * vdz)
+        if vdist > 0.5 then
+            local dir = vector():set(vdx / vdist, vdy / vdist, vdz / vdist)
+            local rq_mask = rq_target.rqtStatic or 2
+            local ok_r, rp = pcall(ray_pick, orig, dir, vdist, rq_mask, npc)
+            if ok_r and rp then
+                local hit_d = nil
+                pcall(function()
+                    if rp:query() then
+                        hit_d = rp:get_distance()
+                    end
+                end)
+                if hit_d and hit_d < (vdist - 0.85) then
+                    ok_los = false
+                end
+            end
+        end
+    end
+
+    los_cache[key] = { ok = ok_los, tg = tg }
+    return ok_los
+end
+
+local function is_mutant_distraction(npc, target, d2)
+    if not (target and IsMonster and IsMonster(target)) then
+        return false
+    end
+    if d2 > MUTANT_SCAN_SQR then
+        return true
+    end
+    local id = npc:id()
+    local ord = npc_orders[id]
+    local be = npc.best_enemy and npc:best_enemy() or nil
+    local busy_stalker_fight = (ord and ord.mode == "attack_move")
+        or (be and IsStalker(be) and type(be.alive) == "function" and be:alive())
+    if busy_stalker_fight and d2 > MUTANT_DISTRACT_SQR then
+        -- Allow defense if the mutant is actively aggroed onto this NPC
+        local m_be = target.best_enemy and target:best_enemy() or nil
+        if m_be and m_be:id() == id then
+            return false
+        end
+        return true
+    end
+    return false
+end
+
 local function find_nearest_hostile(npc, max_dist_sqr)
     if not (npc and zftl_units and zftl_units.get_tracked_units) then return nil, nil end
     local units = zftl_units.get_tracked_units()
@@ -90,9 +174,10 @@ local function find_nearest_hostile(npc, max_dist_sqr)
         local u = units[i]
         if u.is_hostile then
             local obj = level.object_by_id(u.id)
-            if obj and obj:alive() then
+            if obj and ((IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj)))
+                and type(obj.alive) == "function" and obj:alive() then
                 local d2 = npos:distance_to_sqr(obj:position())
-                if d2 < best_d2 then
+                if d2 < best_d2 and (not is_mutant_distraction(npc, obj, d2)) and has_los(npc, obj) then
                     best_d2 = d2
                     best_obj = obj
                 end
@@ -103,8 +188,14 @@ local function find_nearest_hostile(npc, max_dist_sqr)
 end
 
 local function is_ready_to_shoot_target(npc, target)
-    if not (npc and target and target:alive()) then return false end
+    if not (npc and target and ((IsStalker and IsStalker(target)) or (IsMonster and IsMonster(target)))
+        and type(target.alive) == "function" and target:alive()) then
+        return false
+    end
     local d2 = npc:position():distance_to_sqr(target:position())
+    if not has_los(npc, target) then
+        return false
+    end
     if d2 <= CLOSE_ENGAGE_SQR then
         return true
     end
@@ -116,7 +207,14 @@ local function is_ready_to_shoot_target(npc, target)
 end
 
 local function spot_enemy(npc, target)
-    if not (npc and target and target:alive()) then return end
+    if not (npc and target and ((IsStalker and IsStalker(target)) or (IsMonster and IsMonster(target)))
+        and type(target.alive) == "function" and target:alive()) then
+        return
+    end
+    local d2 = npc:position():distance_to_sqr(target:position())
+    if d2 > CLOSE_ENGAGE_SQR and not has_los(npc, target) then
+        return
+    end
     pcall(function()
         npc:make_object_visible_somewhen(target)
     end)
@@ -287,6 +385,10 @@ local function kick_npc_immediately(npc, ord)
     end
 
     local dest_lvid = ord.target_lvid
+    -- Strict Move / Retreat (Player Micro #13): always force movement immediately without combat freeze
+    if ord.mode == "move" or ord.mode == "retreat" then
+        ord.los_lost_since_tg = nil
+    end
     if dest_lvid and dest_lvid < INVALID_LVID then
         npc:set_desired_position()
         npc:set_desired_direction()
@@ -821,15 +923,27 @@ function act_zftl_order:execute()
     end
 
     -- Direct-Fire Focus Attack: if in range & LOS, plant feet and fire IMMEDIATELY
-    -- inside zftl_ai_scheme (no vanilla cover-sprint interruption!).
+    -- inside zftl_ai_scheme (never fire through solid walls if LOS is lost!).
     local look_target = nil
     if ord.mode == "attack_target" and ord.target_id then
         local target = level.object_by_id(ord.target_id)
-        if target and target:alive() then
+        if target and ((IsStalker and IsStalker(target)) or (IsMonster and IsMonster(target)))
+            and type(target.alive) == "function" and target:alive() then
             look_target = target
             if is_ready_to_shoot_target(npc, target) then
+                ord.los_lost_since_tg = nil
+                ord.direct_fire_active = true
                 execute_direct_fire(npc, target, stance == "stand_ground")
                 return
+            end
+            ord.direct_fire_active = false
+            if not has_los(npc, target) then
+                ord.los_lost_since_tg = ord.los_lost_since_tg or tg
+                if (tg - ord.los_lost_since_tg) > LOS_STOP_FIRE_MS then
+                    stop_firing_immediately(npc)
+                end
+            else
+                ord.los_lost_since_tg = nil
             end
             ord.target_lvid = target:level_vertex_id()
             ord.target_pos  = target:position()
@@ -839,20 +953,37 @@ function act_zftl_order:execute()
         end
     end
 
-    -- Hold / Stand Ground / Fresh Micro Arrival: shoot any visible enemy IMMEDIATELY
+    -- Hold / Stand Ground / Fresh Micro Arrival: shoot any visible enemy with LOS IMMEDIATELY
     if ord.mode == "hold" and stance ~= "passive" then
         local be = npc:best_enemy()
-        if not (be and be:alive()) then
+        if not (be and ((IsStalker and IsStalker(be)) or (IsMonster and IsMonster(be)))
+            and type(be.alive) == "function" and be:alive() and has_los(npc, be)) then
             local scan_r2 = (stance == "defensive") and DEFENSIVE_SCAN_SQR or COMBAT_RANGE_SQR
             be = find_nearest_hostile(npc, math.min(scan_r2, COMBAT_RANGE_SQR))
         end
-        if be and be:alive() and is_ready_to_shoot_target(npc, be) then
+        if be and is_ready_to_shoot_target(npc, be) then
+            ord.los_lost_since_tg = nil
+            ord.direct_fire_active = true
             execute_direct_fire(npc, be, stance == "stand_ground")
             return
+        else
+            ord.direct_fire_active = false
+            if be and not has_los(npc, be) then
+                ord.los_lost_since_tg = ord.los_lost_since_tg or tg
+                if (tg - ord.los_lost_since_tg) > LOS_STOP_FIRE_MS then
+                    stop_firing_immediately(npc)
+                end
+            end
         end
+    else
+        ord.direct_fire_active = false
     end
 
     local dest_lvid = ord.target_lvid
+    -- Strict Move / Retreat (Player Micro #13): always force movement immediately without combat freeze
+    if ord.mode == "move" or ord.mode == "retreat" then
+        ord.los_lost_since_tg = nil
+    end
     local dest_pos  = ord.target_pos
     if not (dest_lvid and dest_lvid < INVALID_LVID) then
         clear_npc_order(id)
@@ -1126,15 +1257,28 @@ local function on_enemy_eval(obj, enemy, flags)
     end
 
     -- Friendly RTS unit vs nearby hostile (or hostile vs nearby friendly in RTS):
-    -- bypass vanilla base safe-zone ignore so RTS skirmishes fight immediately!
-    if zftl_units and obj:position():distance_to_sqr(enemy:position()) <= EVAL_FORCE_RANGE_SQR then
-        if is_cmd and zftl_units.is_hostile_entity(enemy) then
+    -- bypass vanilla base safe-zone ignore ONLY within range + LOS (and no distant mutant distraction!)
+    if zftl_units then
+        local d2 = obj:position():distance_to_sqr(enemy:position())
+        local max_r2 = (IsMonster and IsMonster(enemy)) and EVAL_MUTANT_RANGE_SQR or EVAL_FORCE_RANGE_SQR
+        if d2 <= max_r2 and (d2 <= CLOSE_ENGAGE_SQR or has_los(obj, enemy)) then
+            if is_cmd and zftl_units.is_hostile_entity(enemy) then
+                if is_mutant_distraction(obj, enemy, d2) then
+                    flags.override = true
+                    flags.result   = false
+                    return
+                end
+                flags.override = true
+                flags.result   = true
+                return
+            elseif IsStalker(obj) and zftl_units.is_hostile_entity(obj) and zftl_units.is_commandable_npc(enemy) then
+                flags.override = true
+                flags.result   = true
+                return
+            end
+        elseif d2 > max_r2 then
             flags.override = true
-            flags.result   = true
-            return
-        elseif IsStalker(obj) and zftl_units.is_hostile_entity(obj) and zftl_units.is_commandable_npc(enemy) then
-            flags.override = true
-            flags.result   = true
+            flags.result   = false
             return
         end
     end
@@ -1146,11 +1290,11 @@ local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
     end
     if not (disp_tbl and disp_tbl.dispersion) then return end
 
-    local mult = zftl_config.get_number("zftl_combat", "npc_dispersion_mult", 0.32)
+    local mult = zftl_config.get_number("zftl_combat", "npc_dispersion_mult", 0.28)
     if npc then
         local be = npc:best_enemy()
         if be and IsMonster(be) then
-            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.22)
+            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.20)
             mult = mult * mmult
         end
     end

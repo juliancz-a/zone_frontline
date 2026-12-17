@@ -2182,19 +2182,39 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
                 end
             end
 
-            -- Per-unit floating GOAP / Worker telemetry (NEVER call motivation_action_manager on monsters — causes 250MB log spam!)
+            -- Per-unit floating GOAP / Combat / Worker telemetry (NEVER call motivation_action_manager on monsters)
             if flags.show_telemetry and #lbl_positions < MAX_DBG_LABELS then
-                local goap_tag = u.is_mutant and "MON" or "STK"
-                if (not u.is_mutant) and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
-                    goap_tag = ord and "ZFTL" or "IDLE"
+                local text_lbl = nil
+                local clr_lbl  = CLR_DBG_MOVE
+                if u.is_mutant then
+                    text_lbl = string_format("#%d MON", u.id)
+                elseif wtask ~= nil then
+                    local stag = (stg > 0) and string_format(" [STUCK:S%d]", stg) or ""
+                    text_lbl = string_format("#%d WRK:%s%s", u.id, tostring(wtask.state or ""), stag)
+                    clr_lbl  = (stg > 0) and CLR_DBG_STUCK or CLR_DBG_GATHER
+                else
+                    local obj = level and level.object_by_id and level.object_by_id(u.id) or nil
+                    local be = (obj and obj.best_enemy) and obj:best_enemy() or nil
+                    local be_id = be and be:id() or nil
+                    if ord and ord.direct_fire_active and (ord.target_id or be_id) then
+                        text_lbl = string_format("#%d [FIRE -> #%s]", u.id, tostring(ord.target_id or be_id))
+                        clr_lbl  = CLR_DBG_ATTACK
+                    elseif be_id then
+                        text_lbl = string_format("#%d [NATIVE_COMBAT -> #%d]", u.id, be_id)
+                        clr_lbl  = CLR_DBG_ATTACK
+                    elseif stg > 0 then
+                        text_lbl = string_format("#%d [STUCK:S%d]", u.id, stg)
+                        clr_lbl  = CLR_DBG_STUCK
+                    elseif ord and not ord.arrived then
+                        text_lbl = string_format("#%d [MOVE -> %s]", u.id, tostring(ord.target_lvid or "?"))
+                    else
+                        local omode = (ord and ord.mode) or "idle"
+                        text_lbl = string_format("#%d [%s]", u.id, string.upper(omode))
+                    end
                 end
-                local omode = (ord and ord.mode) or "idle"
-                local wtag  = wtask and ("|" .. tostring(wtask.state or "")) or ""
-                local stag  = (stg > 0) and string_format("|ST%d!", stg) or ""
                 lbl_positions[#lbl_positions + 1] = vector():set(u.ground_pos.x, u.ground_pos.y + 2.65, u.ground_pos.z)
-                lbl_texts[#lbl_texts + 1]         = string_format("#%d %s:%s%s%s", u.id, goap_tag, omode, wtag, stag)
-                lbl_colors[#lbl_colors + 1]       = (stg > 0) and CLR_DBG_STUCK
-                    or ((wtask ~= nil) and CLR_DBG_GATHER or CLR_DBG_MOVE)
+                lbl_texts[#lbl_texts + 1]         = text_lbl
+                lbl_colors[#lbl_colors + 1]       = clr_lbl
             end
         end
     end

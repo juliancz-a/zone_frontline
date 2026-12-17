@@ -48,29 +48,30 @@ local SURGE_WAVE_RATE_MULT    = 2.5
 local GUARDIAN_CHECK_INTERVAL = 16.0
 local GUARDIAN_NODE_COOLDOWN  = 45.0
 local GUARDIAN_NEAR_DIST_SQR  = 45.0 * 45.0
+local GUARDIAN_LEASH_SQR      = 35.0 * 35.0
 local RAID_MIN_SPAWN_DIST_SQR = 70.0 * 70.0
 local RAID_NUDGE_DIST_SQR     = 28.0 * 28.0
 local OFFLINE_GRACE_SEC       = 5.0
 
--- Verified vanilla Anomaly mutant squad pools
+-- RTS-tuned no-panic mutant variants (mod_system_zftl.ltx) + verified vanilla fallbacks
 local TIER_POOLS = {
-    [1] = { "simulation_dog", "simulation_boar", "simulation_flesh" },
-    [2] = { "simulation_pseudodog", "simulation_snork", "simulation_cat" },
-    [3] = { "simulation_bloodsucker", "simulation_bloodsucker_1_2" },
+    [1] = { "zftl_sim_squad_dog", "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "simulation_dog", "simulation_boar", "simulation_flesh" },
+    [2] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "simulation_pseudodog", "simulation_snork", "simulation_cat" },
+    [3] = { "zftl_sim_squad_bloodsucker", "simulation_bloodsucker", "simulation_bloodsucker_1_2" },
 }
 
-local FALLBACK_POOL = { "simulation_dog", "simulation_boar" }
+local FALLBACK_POOL = { "zftl_sim_squad_dog", "zftl_sim_squad_boar", "simulation_dog", "simulation_boar" }
 
 local GUARDIAN_PREFS = {
     hunting_ground = {
-        [1] = { "simulation_boar", "simulation_flesh", "simulation_dog" },
-        [2] = { "simulation_cat", "simulation_pseudodog", "simulation_boar" },
-        [3] = { "simulation_pseudodog", "simulation_snork", "simulation_cat" },
+        [1] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "zftl_sim_squad_dog", "simulation_boar", "simulation_flesh", "simulation_dog" },
+        [2] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "simulation_cat", "simulation_pseudodog" },
+        [3] = { "zftl_sim_squad_bloodsucker", "simulation_pseudodog", "simulation_snork", "simulation_cat" },
     },
     anomaly_field = {
-        [1] = { "simulation_dog", "simulation_flesh", "simulation_boar" },
-        [2] = { "simulation_snork", "simulation_cat", "simulation_pseudodog" },
-        [3] = { "simulation_bloodsucker", "simulation_snork", "simulation_pseudodog" },
+        [1] = { "zftl_sim_squad_dog", "zftl_sim_squad_flesh", "zftl_sim_squad_boar", "simulation_dog", "simulation_flesh", "simulation_boar" },
+        [2] = { "zftl_sim_squad_flesh", "zftl_sim_squad_boar", "simulation_snork", "simulation_cat", "simulation_pseudodog" },
+        [3] = { "zftl_sim_squad_bloodsucker", "simulation_bloodsucker", "simulation_snork", "simulation_pseudodog" },
     },
 }
 
@@ -726,7 +727,7 @@ local function nudge_raid_squads()
         if sq.role == "raid" then
             local se_sq = alife_object and alife_object(sq_id) or nil
             if se_sq and sq.target_smart and SIMBOARD and SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[sq.target_smart] then
-                if se_sq.scripted_target ~= sq.target_smart then
+                if se_sq.scripted_target ~= sq.target_smart or not se_sq.rush_to_target then
                     pcall(function()
                         se_sq.scripted_target = sq.target_smart
                         se_sq.rush_to_target = true
@@ -751,37 +752,42 @@ local function nudge_raid_squads()
                             has_enemy = true
                         end
                         -- Only nudge stalkers via send_to_nearest_accessible_vertex;
-                        -- monsters navigate via se_sq.assigned_target_id natively
-                        -- (calling set_dest_level_vertex_id directly on monsters triggers C++ exceptions).
-                        if not has_enemy and IsMonster(obj) and db and db.storage then
-                            -- Wake idle raid mutants (e.g. timid fleshes) by alerting them to nearest stalker within 35m (#8)
-                            local opos = obj:position()
-                            if opos then
-                                local best_s, best_d2 = nil, 35.0 * 35.0
-                                for sid, st in pairs(db.storage) do
-                                    local so = st and st.object or nil
-                                    if so and IsStalker(so) and so:alive() and so:id() ~= 0 then
-                                        local sp = so:position()
-                                        if sp then
-                                            local d2 = dist_sqr_pos(opos, sp)
-                                            if d2 < best_d2 then
-                                                best_d2 = d2
-                                                best_s  = so
-                                            end
-                                        end
-                                    end
-                                end
-                                if best_s and obj.make_object_visible_somewhen then
-                                    pcall(function() obj:make_object_visible_somewhen(best_s) end)
-                                end
-                            end
-                        elseif not has_enemy and IsStalker(obj) and utils_obj and utils_obj.send_to_nearest_accessible_vertex then
+                        -- monsters navigate via se_sq.scripted_target + rush_to_target natively
+                        -- (CBaseMonster does not expose make_object_visible_somewhen or set_dest_level_vertex_id).
+                        if not has_enemy and IsStalker(obj) and utils_obj and utils_obj.send_to_nearest_accessible_vertex then
                             local opos = obj:position()
                             if opos and dist_sqr_pos(opos, tpos) > RAID_NUDGE_DIST_SQR then
                                 pcall(utils_obj.send_to_nearest_accessible_vertex, obj, tlvid, "zftl_mutant_raid")
                             end
                         end
                     end
+                end
+            end
+        elseif sq.role == "guardian" and sq.target_pos and sq.target_smart then
+            -- Keep guardian packs leashed within ~35m of their guarded node so they don't kite across the map
+            local se_sq = alife_object and alife_object(sq_id) or nil
+            if se_sq and SIMBOARD and SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[sq.target_smart] then
+                local drifted = false
+                if type(sq.member_ids) == "table" and level and level.object_by_id then
+                    for i = 1, #sq.member_ids do
+                        local obj = level.object_by_id(sq.member_ids[i])
+                        if obj and (IsStalker(obj) or IsMonster(obj)) and obj:alive() then
+                            local opos = obj:position()
+                            if opos and dist_sqr_pos(opos, sq.target_pos) > GUARDIAN_LEASH_SQR then
+                                drifted = true
+                                break
+                            end
+                        end
+                    end
+                elseif se_sq.position and dist_sqr_pos(se_sq.position, sq.target_pos) > GUARDIAN_LEASH_SQR then
+                    drifted = true
+                end
+
+                if drifted and (se_sq.scripted_target ~= sq.target_smart or not se_sq.rush_to_target) then
+                    pcall(function()
+                        se_sq.scripted_target = sq.target_smart
+                        se_sq.rush_to_target = true
+                    end)
                 end
             end
         end
