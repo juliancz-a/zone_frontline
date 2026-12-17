@@ -358,45 +358,18 @@ local function spawn_single_prop(sec, spawn_vec, lvid, gvid, yaw_rad)
     if not (sec and ini_sys and ini_sys:section_exist(sec)) then
         return nil
     end
-    local sim = alife and alife() or nil
     local yrad = tonumber(yaw_rad) or 0
-    local se_obj = nil
-
-    -- Spawn unregistered first so angle / yaw are baked into CSE_Abstract before net_Spawn!
-    if sim and sim.register and yrad ~= 0 then
-        local ok_u, u_se = pcall(alife_create, sec, spawn_vec, lvid, gvid, 65535, false)
-        if ok_u and u_se then
-            pcall(function() u_se.angle = vector():set(0, yrad, 0) end)
-            if u_se.set_yaw then
-                pcall(function() u_se:set_yaw(yrad) end)
-            end
-            u_se.repack = { direction = vector():set(0, yrad, 0) }
-            local ok_r = pcall(function() sim:register(u_se) end)
-            if ok_r then
-                se_obj = u_se
-            else
-                pcall(function()
-                    if zftl_core and zftl_core.safe_release then zftl_core.safe_release(u_se) end
-                end)
-            end
+    local ok, se_obj = pcall(alife_create, sec, spawn_vec, lvid, gvid)
+    if not ok or not se_obj then
+        zftl_events.debug_log("building", "alife_create failed for prop '%s': %s", tostring(sec), tostring(se_obj))
+        return nil
+    end
+    if yrad ~= 0 then
+        pcall(function() se_obj.angle = vector():set(0, yrad, 0) end)
+        if se_obj.set_yaw then
+            pcall(function() se_obj:set_yaw(yrad) end)
         end
     end
-
-    if not se_obj then
-        local ok, reg_se = pcall(alife_create, sec, spawn_vec, lvid, gvid)
-        if not ok or not reg_se then
-            zftl_events.debug_log("building", "alife_create failed for prop '%s': %s", tostring(sec), tostring(reg_se))
-            return nil
-        end
-        se_obj = reg_se
-        if yrad ~= 0 then
-            pcall(function() se_obj.angle = vector():set(0, yrad, 0) end)
-            if se_obj.set_yaw then
-                pcall(function() se_obj:set_yaw(yrad) end)
-            end
-        end
-    end
-
     return se_obj.id
 end
 
@@ -512,7 +485,6 @@ local function clear_placement_ghost()
     ghost_state.pos          = nil
     ghost_state.yaw_deg      = 0
     ghost_state.shader_valid = nil
-    flush_pending_ghost_releases(false)
 end
 
 local function apply_ghost_shader_to_ids(ids, is_valid)
@@ -747,12 +719,23 @@ function refresh_socket_pad(socket_id)
                 b.pos = { x = sock.pos.x, y = sock.pos.y, z = sock.pos.z }
                 b.rally_lvid = sock.rally_lvid or b.rally_lvid
                 b.rally_pos  = to_plain_pos(sock.rally_pos) or b.rally_pos
-                release_building_props(b)
+                local tg_now = time_global and time_global() or 0
+                if type(b.prop_ids) == "table" and #b.prop_ids > 0 and (b.prop_spawn_tg or 0) > 0 and tg_now < (b.prop_spawn_tg + 400) then
+                    for pi = 1, #b.prop_ids do
+                        prop_to_uid[b.prop_ids[pi]] = nil
+                    end
+                    release_sdk_ghost_ids(b.prop_ids, b.prop_spawn_tg)
+                    b.prop_ids = {}
+                    b.prop_id  = nil
+                else
+                    release_building_props(b)
+                end
                 local yaw = (get_socket_yaw_deg(sock) + (tonumber(tpl.root_yaw) or 0)) % 360
                 local main_id, pids = spawn_prop_object(tpl, b.pos, b.rally_lvid or b.lvid, yaw)
-                b.prop_id     = main_id
-                b.prop_ids    = pids or {}
-                b.phys_frozen = false
+                b.prop_id       = main_id
+                b.prop_ids      = pids or {}
+                b.prop_spawn_tg = tg_now
+                b.phys_frozen   = false
                 for i = 1, #b.prop_ids do prop_to_uid[b.prop_ids[i]] = b.uid end
             end
         end
@@ -927,13 +910,17 @@ function update_sdk_ghost_visuals(ids, is_valid)
     return applied
 end
 
+function tick_pending_ghost_releases()
+    flush_pending_ghost_releases(false)
+end
+
 function release_sdk_ghost_ids(ids, spawn_tg)
     if type(ids) ~= "table" then return end
     if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
         return
     end
     local tg = time_global and time_global() or 0
-    local safe_tg = math_max(tg, (tonumber(spawn_tg) or 0) + 350)
+    local safe_tg = math_max(tg + 80, (tonumber(spawn_tg) or 0) + 400)
     for i = 1, #ids do
         local gid = ids[i]
         if gid then
@@ -943,7 +930,6 @@ function release_sdk_ghost_ids(ids, spawn_tg)
             }
         end
     end
-    flush_pending_ghost_releases(false)
 end
 
 function set_socket_yaw_deg(socket_id, yaw_deg)

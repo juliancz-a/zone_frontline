@@ -200,6 +200,7 @@ local map_ghost_idx         = 1 -- 1 = "OFF", 2..N = socket building types from 
 local map_ghost_ids         = {}
 local map_ghost_key         = nil -- "<socket_id>:<btype>:<x>:<y>:<z>:<yaw>"
 local map_ghost_spawn_tg    = 0
+local map_ghost_sh_pending  = false
 
 local add_socket_mode       = false
 local add_sock_ghost_ids    = {}
@@ -281,7 +282,9 @@ local function flush_pending_releases(force_now)
     for i = 1, #pending_release do
         local rec = pending_release[i]
         if rec and (force_now or tg >= (rec.release_tg or 0)) then
-            if alife_object and alife_release then
+            if zftl_core and zftl_core.safe_release_id then
+                zftl_core.safe_release_id(rec.id)
+            elseif alife_object and alife_release then
                 local se = alife_object(rec.id)
                 if se then pcall(alife_release, se) end
             end
@@ -350,7 +353,8 @@ local function clear_map_ghost()
         end
         map_ghost_ids = {}
     end
-    map_ghost_key = nil
+    map_ghost_key        = nil
+    map_ghost_sh_pending = false
 end
 
 local function sync_map_ghost()
@@ -378,9 +382,10 @@ local function sync_map_ghost()
     end
     clear_map_ghost()
     if zftl_building and zftl_building.spawn_sdk_ghost then
-        map_ghost_ids = zftl_building.spawn_sdk_ghost(btype, sock.pos, yaw, true) or {}
-        map_ghost_key = key
-        map_ghost_spawn_tg = time_global and time_global() or 0
+        map_ghost_ids        = zftl_building.spawn_sdk_ghost(btype, sock.pos, yaw, true) or {}
+        map_ghost_key        = key
+        map_ghost_spawn_tg   = time_global and time_global() or 0
+        map_ghost_sh_pending = (#map_ghost_ids > 0)
     end
 end
 
@@ -492,31 +497,13 @@ local function spawn_one_stage_part(idx, sec, dx, dy, dz, yaw_deg)
         if lv and lv < 4294967295 then lvid = lv end
     end
     local gvid = db.actor:game_vertex_id()
-    local sim = alife and alife() or nil
     local yrad = (yaw_deg and yaw_deg ~= 0) and math_rad(yaw_deg) or 0
-    local se = nil
-    if sim and sim.register and yrad ~= 0 then
-        local ok_u, u_se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid, 65535, false)
-        if ok_u and u_se then
-            pcall(function() u_se.angle = vector():set(0, yrad, 0) end)
-            if u_se.set_yaw then pcall(function() u_se:set_yaw(yrad) end) end
-            u_se.repack = { direction = vector():set(0, yrad, 0) }
-            if pcall(function() sim:register(u_se) end) then
-                se = u_se
-            end
+    local ok, se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid)
+    if ok and se then
+        if yrad ~= 0 then
+            pcall(function() se.angle = vector():set(0, yrad, 0) end)
+            if se.set_yaw then pcall(function() se:set_yaw(yrad) end) end
         end
-    end
-    if not se then
-        local ok, reg_se = pcall(alife_create, sec, vector():set(sx, sy, sz), lvid, gvid)
-        if ok and reg_se then
-            se = reg_se
-            if yrad ~= 0 then
-                pcall(function() se.angle = vector():set(0, yrad, 0) end)
-                if se.set_yaw then pcall(function() se:set_yaw(yrad) end) end
-            end
-        end
-    end
-    if se then
         stage_prop_ids[idx] = se.id
     end
 end
@@ -1659,8 +1646,16 @@ end
 
 function on_fast_tick()
     flush_pending_releases(false)
+    if zftl_building and zftl_building.tick_pending_ghost_releases then
+        zftl_building.tick_pending_ghost_releases()
+    end
     if is_shown then
         sync_stage_shaders()
+        if map_ghost_sh_pending and #map_ghost_ids > 0 and zftl_building and zftl_building.update_sdk_ghost_visuals then
+            if zftl_building.update_sdk_ghost_visuals(map_ghost_ids, true) then
+                map_ghost_sh_pending = false
+            end
+        end
         if active_mode == 2 and add_socket_mode then
             sync_add_socket_cursor_ghost()
         end

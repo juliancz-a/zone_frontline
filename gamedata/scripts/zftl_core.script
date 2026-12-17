@@ -74,6 +74,10 @@ end
 function safe_release(se_obj)
     if shutting_down then return false end
     if not se_obj then return false end
+    local id = se_obj.id
+    if id and alife_object and not alife_object(id) then
+        return false
+    end
     if alife_release then
         return pcall(alife_release, se_obj)
     end
@@ -83,14 +87,13 @@ end
 function safe_release_id(obj_id)
     if shutting_down then return false end
     local id = tonumber(obj_id)
-    if not id then return false end
-    if alife_release_id then
+    if not id or id >= 65535 then return false end
+    local se = alife_object and alife_object(id) or nil
+    if not se then return false end
+    if alife_release then
+        return pcall(alife_release, se)
+    elseif alife_release_id then
         return pcall(alife_release_id, id)
-    elseif alife_object and alife_release then
-        local se = alife_object(id)
-        if se then
-            return pcall(alife_release, se)
-        end
     end
     return false
 end

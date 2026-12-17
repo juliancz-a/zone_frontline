@@ -150,7 +150,7 @@ Each task below is designed to be **atomic and verifiable in-game** via MO2 with
 - [x] **10.2 — Sandbox Debug Freeze & Full Socket SDK Overhaul:**
   - Added `sandbox_freeze` (`is_sandbox_frozen()` / `set_sandbox_frozen()`, `clear_hostiles_and_mutants()`) in `F8` Debug UI and SDK Studio toolbar.
   - Standardized Cordon map sockets to `sock_<zone>_hq` (`hq`) and generic `sock_<zone>_NN` (`allowed_types = barracks, workshop, trader_post, watchtower`).
-  - Fixed live `physic_object` yaw rotation (unregistered spawn + `.angle`/`set_yaw`/`repack` before `alife():register` + `m_W` transform in `zftl_socket_pad.vs`), added SDK Map building ghost previews, real-time `+ Add Socket` green/red AI-mesh/sky/clearance validation, `- Delete Socket`, and **Override Map LTX** (with timestamped `.bak` backups).
+  - Fixed live `physic_object` yaw rotation (`se_obj.angle` / `set_yaw` + `m_W` transform in `zftl_socket_pad.vs` with deferred `>=400ms` ghost release), added SDK Map building ghost previews, real-time `+ Add Socket` green/red AI-mesh/sky/clearance validation, `- Delete Socket`, and **Override Map LTX** (with timestamped `.bak` backups).
 - [x] **10.3 — AI Economy Deadlock, Mutant Tracking & Phased Skirmish Aggression:**
   - Decoupled AI worker production/recovery from building/combat ticks (`zftl_factions.script`) and fixed unreachable nodes (`node_no_depot_salvage`, `node_sc_*`).
   - Eliminated intra-faction/allied friendly fire (`on_enemy_eval` + `npc_on_before_hit`), capped consecutive Stage-3 unwedges (reroute after 2), implemented Early/Mid/Late AI aggression phasing + hybrid Tier B field fortifications (`sandbag_wall`, `barbed_wire`, `turret_post`).
