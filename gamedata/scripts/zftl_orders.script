@@ -40,7 +40,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Squad Formation Vertex Spread via verified `level.get_nearby_vertices(pos, r)`
 -- ---------------------------------------------------------------------------
-local function compute_formation_vertices(center_lvid, center_pos, count)
+local function compute_formation_vertices(center_lvid, center_pos, count, tight_move)
     local result = {}
     if count <= 1 or not (level.get_nearby_vertices and center_pos) then
         for i = 1, count do
@@ -49,7 +49,9 @@ local function compute_formation_vertices(center_lvid, center_pos, count)
         return result
     end
 
-    local radius = math_max(4.5, math.min(5.5, count * 1.4))
+    local radius = tight_move
+        and math_max(1.8, math.min(3.8, 1.4 + count * 0.4))
+        or  math_max(3.5, math.min(5.2, count * 1.15))
     local raw_verts = level.get_nearby_vertices(center_pos, radius)
     local candidates = {}
 
@@ -70,8 +72,9 @@ local function compute_formation_vertices(center_lvid, center_pos, count)
 
     table.sort(candidates, function(a, b) return a.d2 < b.d2 end)
 
-    -- Pick well-spaced vertices (~2.0m minimum spacing between squadmates)
-    local min_sep_sqr = 2.0 * 2.0
+    -- Pick compact well-spaced vertices so all units march down the same lane together
+    local min_sep = tight_move and 1.4 or 1.85
+    local min_sep_sqr = min_sep * min_sep
     result[1] = { lvid = center_lvid, pos = center_pos }
 
     for i = 1, #candidates do
@@ -179,9 +182,10 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
     end
 
     local anchor_pos = ctx.dest_pos or level.vertex_position(ctx.dest_lvid)
+    local tight_move = (ctx.mode == "move" or ctx.mode == "retreat")
     local slots = facing_dir
         and compute_line_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, facing_dir)
-        or compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids)
+        or compute_formation_vertices(ctx.dest_lvid, anchor_pos, #ctx.unit_ids, tight_move)
 
     -- Compute squad centroid + optional macro corridor waypoints for long (> 55m) Move/Attack-Move orders
     local macro_wps = nil
@@ -359,14 +363,16 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y, facing_dir)
                 end
             end
 
-            -- 2. Check direct click on a DISCOVERED resource node (2D icon click OR tight 5.5m radius)
+            -- 2. Strict Gather match: ONLY if cursor is directly on the icon/label (14px box)
+            --    OR terrain raycast hit point is within 2.2m of a discovered node/carcass center.
             local node = nil
             if not target_bldg and not dropoff_bldg then
                 if ui_x and ui_y and zftl_workers.find_node_near_cursor then
                     node = zftl_workers.find_node_near_cursor(ui_x, ui_y, p_fac, true)
                 end
                 if not node and zftl_workers.find_node_near then
-                    local cand = zftl_workers.find_node_near(click_pos, 5.5)
+                    local raw_pos = hit.pos or click_pos
+                    local cand = zftl_workers.find_node_near(raw_pos, 2.2)
                     if cand and (not zftl_workers.is_node_discovered or zftl_workers.is_node_discovered(p_fac, cand.id)) then
                         node = cand
                     end
