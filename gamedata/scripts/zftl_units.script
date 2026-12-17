@@ -48,6 +48,7 @@ local tracked_by_id       = {} -- fast lookup by numeric id
 local next_uid_seq        = 1
 local handles_by_uid      = {} -- { [uid] = UnitHandle }
 local npc_to_uid          = {} -- { [npc_id] = uid }
+local squad_to_uid        = {} -- { [squad_id] = uid }
 local production_queues   = {} -- { [faction_id] = { { template_id, building_uid, remaining_sec, total_sec }, ... } }
 
 -- Map Anomaly rank names into 4 visual RTS tiers
@@ -187,6 +188,9 @@ local function register_handle(params)
     }
 
     handles_by_uid[uid] = handle
+    if handle.squad_id then
+        squad_to_uid[handle.squad_id] = uid
+    end
     for i = 1, #mids do
         npc_to_uid[mids[i]] = uid
     end
@@ -451,6 +455,7 @@ end
 function clear_all_handles()
     handles_by_uid       = {}
     npc_to_uid           = {}
+    squad_to_uid         = {}
     medkit_state         = {}
     pending_rally_orders = {}
 end
@@ -458,6 +463,9 @@ end
 function remove_handle(uid)
     local h = uid and handles_by_uid[uid] or nil
     if not h then return false end
+    if h.squad_id and squad_to_uid[h.squad_id] == uid then
+        squad_to_uid[h.squad_id] = nil
+    end
     if type(h.member_ids) == "table" then
         for i = 1, #h.member_ids do
             if npc_to_uid[h.member_ids[i]] == uid then
@@ -702,6 +710,7 @@ local function configure_zftl_squad_flags(se_squad)
     pcall(function()
         se_squad.scripted_target = "actor"
         se_squad.always_arrived  = true
+        se_squad.zftl_managed    = true
     end)
 end
 
@@ -780,6 +789,7 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
 
     local kind = tpl.kind or "squad"
     if kind == "individual" and #raw_ids > 1 then
+        if zftl_core and zftl_core.begin_internal_release then zftl_core.begin_internal_release() end
         for i = 2, #raw_ids do
             local extra_se = sim:object(raw_ids[i])
             if extra_se then
@@ -790,6 +800,7 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
                 end
             end
         end
+        if zftl_core and zftl_core.end_internal_release then zftl_core.end_internal_release() end
         raw_ids = { raw_ids[1] }
     end
 
@@ -797,6 +808,7 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
     for i = 1, #raw_ids do
         local se_npc = sim:object(raw_ids[i])
         if se_npc then
+            pcall(function() se_npc.zftl_managed = true end)
             SIMBOARD:setup_squad_and_group(se_npc)
             SendScriptCallback("squad_on_npc_creation", se_squad, se_npc, nil)
             member_ids[#member_ids + 1] = se_npc.id
@@ -1354,6 +1366,9 @@ local function remove_member_from_handle(victim_id, killer_id)
     end
 
     if #mids == 0 then
+        if handle.squad_id and squad_to_uid[handle.squad_id] == handle.uid then
+            squad_to_uid[handle.squad_id] = nil
+        end
         handles_by_uid[handle.uid] = nil
         zftl_events.emit("zftl_on_unit_destroyed", handle, killer_id)
         zftl_events.debug_log("units", "UnitHandle '%s' (%s) destroyed (killer=%s).",
@@ -1457,11 +1472,13 @@ function save_state(st)
 end
 
 function load_state(st)
-    handles_by_uid    = {}
-    npc_to_uid        = {}
-    production_queues = {}
-    medkit_state      = {}
-    next_uid_seq      = 1
+    handles_by_uid       = {}
+    npc_to_uid           = {}
+    squad_to_uid         = {}
+    production_queues    = {}
+    medkit_state         = {}
+    pending_rally_orders = {}
+    next_uid_seq         = 1
 
     if type(st) ~= "table" then return end
     local data = st.units or st
@@ -1482,10 +1499,14 @@ function load_state(st)
                         end
                     end
                 end
+                local sqid = tonumber(h.squad_id)
+                if sqid then
+                    squad_to_uid[sqid] = tostring(h.uid)
+                end
                 handles_by_uid[tostring(uid)] = {
                     uid          = tostring(h.uid),
                     kind         = tostring(h.kind or "squad"),
-                    squad_id     = tonumber(h.squad_id),
+                    squad_id     = sqid,
                     member_ids   = mids,
                     template_id  = tostring(h.template_id or ""),
                     faction_id   = tostring(h.faction_id or "stalker"),
@@ -1542,9 +1563,167 @@ function load_state(st)
 end
 
 -- ---------------------------------------------------------------------------
+-- Non-Destructive External Release Guard & Stack Logger
+-- Blocks vanilla Anomaly scripts from deleting living zftl_managed squads/NPCs
+-- ---------------------------------------------------------------------------
+local guards_installed      = false
+local logged_release_traces = {}
+
+function is_managed_entity_id(id)
+    local nid = tonumber(id)
+    if not nid then return false end
+    if npc_to_uid[nid] or squad_to_uid[nid] then
+        return true
+    end
+    local se = alife_object and alife_object(nid) or nil
+    return se ~= nil and se.zftl_managed == true
+end
+
+local function is_protected_managed_target(id, se_obj)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then
+        return false, nil
+    end
+    if zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        return false, nil
+    end
+    if zftl_core.is_internal_release and zftl_core.is_internal_release() then
+        return false, nil
+    end
+
+    local nid = tonumber(id) or (se_obj and tonumber(se_obj.id))
+    if not nid then return false, nil end
+
+    local h = get_handle_by_npc(nid) or (squad_to_uid[nid] and handles_by_uid[squad_to_uid[nid]] or nil)
+    local se = se_obj or (alife_object and alife_object(nid) or nil)
+    if (not h) and not (se and se.zftl_managed == true) then
+        return false, nil
+    end
+
+    -- Allow dead corpse cleanup by vanilla release_body_manager
+    local is_squad_target = (squad_to_uid[nid] ~= nil) or (se and se.squad_members ~= nil)
+    if is_squad_target then
+        local any_alive = false
+        local sim = alife and alife() or nil
+        if h and type(h.member_ids) == "table" and #h.member_ids > 0 then
+            for i = 1, #h.member_ids do
+                local mid = h.member_ids[i]
+                local mse = sim and sim:object(mid) or nil
+                if mse and (not mse.alive or mse:alive()) then
+                    any_alive = true
+                    break
+                end
+            end
+        elseif se and se.squad_members then
+            for k in se:squad_members() do
+                local mse = k.object or (k.id and sim and sim:object(k.id))
+                if mse and (not mse.alive or mse:alive()) then
+                    any_alive = true
+                    break
+                end
+            end
+        else
+            any_alive = true
+        end
+        return any_alive, h
+    else
+        if se and se.alive and not se:alive() then
+            return false, nil
+        end
+        local obj = level and level.object_by_id and level.object_by_id(nid) or nil
+        if obj and (IsStalker(obj) or IsMonster(obj)) and type(obj.alive) == "function" and not obj:alive() then
+            return false, nil
+        end
+        return true, h
+    end
+end
+
+local function log_blocked_release(via, id, h)
+    local tb = (debug and debug.traceback and debug.traceback("", 3)) or "no_traceback"
+    local caller_sig = tostring(via) .. "|" .. tostring(tb:match("\n%s*([^\n]+)") or "?")
+    local fac = h and h.faction_id or "?"
+    local dedup_key = caller_sig .. "|" .. tostring(fac)
+    if not logged_release_traces[dedup_key] then
+        logged_release_traces[dedup_key] = true
+        zftl_events.log("units", "BLOCKED external release of zftl_managed id=%s fac=%s via=%s\n%s",
+            tostring(id), tostring(fac), tostring(via), tostring(tb))
+    end
+end
+
+local function install_release_guards()
+    if guards_installed then return end
+    guards_installed = true
+
+    if type(_G.alife_release) == "function" then
+        local orig_rel = _G.alife_release
+        _G.alife_release = function(se_obj, ...)
+            local id = se_obj and se_obj.id or nil
+            local prot, h = is_protected_managed_target(id, se_obj)
+            if prot then
+                log_blocked_release("alife_release", id, h)
+                return false
+            end
+            return orig_rel(se_obj, ...)
+        end
+    end
+
+    if type(_G.alife_release_id) == "function" then
+        local orig_rel_id = _G.alife_release_id
+        _G.alife_release_id = function(obj_id, ...)
+            local prot, h = is_protected_managed_target(obj_id, nil)
+            if prot then
+                log_blocked_release("alife_release_id", obj_id, h)
+                return false
+            end
+            return orig_rel_id(obj_id, ...)
+        end
+    end
+
+    if SIMBOARD and type(SIMBOARD.remove_squad) == "function" then
+        local orig_sb_rem = SIMBOARD.remove_squad
+        SIMBOARD.remove_squad = function(self, se_sq, ...)
+            local id = se_sq and se_sq.id or nil
+            local prot, h = is_protected_managed_target(id, se_sq)
+            if prot then
+                log_blocked_release("SIMBOARD:remove_squad", id, h)
+                return false
+            end
+            return orig_sb_rem(self, se_sq, ...)
+        end
+    end
+
+    if sim_squad_scripted and sim_squad_scripted.sim_squad_scripted
+        and type(sim_squad_scripted.sim_squad_scripted.remove_squad) == "function" then
+        local cls = sim_squad_scripted.sim_squad_scripted
+        local orig_sq_rem = cls.remove_squad
+        cls.remove_squad = function(self, ...)
+            local id = self and self.id or nil
+            local prot, h = is_protected_managed_target(id, self)
+            if prot then
+                log_blocked_release("sim_squad_scripted:remove_squad", id, h)
+                return false
+            end
+            return orig_sq_rem(self, ...)
+        end
+    end
+
+    if sim_offline_combat and type(sim_offline_combat.can_fight) == "function" then
+        local orig_cf = sim_offline_combat.can_fight
+        sim_offline_combat.can_fight = function(sq1, sq2, ...)
+            local id1 = (type(sq1) == "table" or type(sq1) == "userdata") and sq1.id or tonumber(sq1)
+            local id2 = (type(sq2) == "table" or type(sq2) == "userdata") and sq2.id or tonumber(sq2)
+            if (id1 and is_managed_entity_id(id1)) or (id2 and is_managed_entity_id(id2)) then
+                return false
+            end
+            return orig_cf(sq1, sq2, ...)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
 -- Engine Callbacks
 -- ---------------------------------------------------------------------------
 function on_game_start()
+    install_release_guards()
     RegisterScriptCallback("npc_on_death_callback", on_npc_death)
     RegisterScriptCallback("monster_on_death_callback", on_monster_death)
 end

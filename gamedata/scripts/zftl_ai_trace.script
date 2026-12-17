@@ -38,6 +38,13 @@ local function resolve_trace_path()
     if getFS then
         local fs = getFS()
         if fs and fs.update_path then
+            local ok_l, pl = pcall(function()
+                return fs:update_path("$logs$", "zftl_ai_trace.log")
+            end)
+            if ok_l and type(pl) == "string" and pl ~= "" then
+                trace_path_cache = pl
+                return trace_path_cache
+            end
             local ok, p = pcall(function()
                 return fs:update_path("$game_config$", "zftl\\_sdk_exports\\zftl_ai_trace.log")
             end)
@@ -47,7 +54,7 @@ local function resolve_trace_path()
             end
         end
     end
-    trace_path_cache = "gamedata\\configs\\zftl\\_sdk_exports\\zftl_ai_trace.log"
+    trace_path_cache = "appdata\\logs\\zftl_ai_trace.log"
     return trace_path_cache
 end
 

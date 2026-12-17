@@ -18,9 +18,24 @@ local STATE_ACTIVE   = "ACTIVE_RTS"
 local state = STATE_INACTIVE
 local mode_name = "skirmish"
 
-local initialized       = false
-local shutting_down     = false
-local pending_restore   = nil
+local initialized            = false
+local shutting_down          = false
+local internal_release_depth = 0
+local pending_restore        = nil
+
+function begin_internal_release()
+    internal_release_depth = internal_release_depth + 1
+end
+
+function end_internal_release()
+    if internal_release_depth > 0 then
+        internal_release_depth = internal_release_depth - 1
+    end
+end
+
+function is_internal_release()
+    return internal_release_depth > 0
+end
 local debug_mode_active = false
 local ai_frozen         = false
 local sandbox_freeze    = false
@@ -79,7 +94,10 @@ function safe_release(se_obj)
         return false
     end
     if alife_release then
-        return pcall(alife_release, se_obj)
+        begin_internal_release()
+        local ok, r1 = pcall(alife_release, se_obj)
+        end_internal_release()
+        return ok, r1
     end
     return false
 end
@@ -91,9 +109,15 @@ function safe_release_id(obj_id)
     local se = alife_object and alife_object(id) or nil
     if not se then return false end
     if alife_release then
-        return pcall(alife_release, se)
+        begin_internal_release()
+        local ok, r1 = pcall(alife_release, se)
+        end_internal_release()
+        return ok, r1
     elseif alife_release_id then
-        return pcall(alife_release_id, id)
+        begin_internal_release()
+        local ok, r1 = pcall(alife_release_id, id)
+        end_internal_release()
+        return ok, r1
     end
     return false
 end
@@ -196,7 +220,9 @@ function clear_hostiles_and_mutants()
                 local se_sq = alife_object and alife_object(sq_ids[i]) or nil
                 if se_sq then
                     if SIMBOARD and SIMBOARD.remove_squad then
+                        begin_internal_release()
                         pcall(function() SIMBOARD:remove_squad(se_sq) end)
+                        end_internal_release()
                     else
                         safe_release(se_sq)
                     end
@@ -236,7 +262,9 @@ function clear_hostiles_and_mutants()
                 local se_sq = h.squad_id and alife_object and alife_object(h.squad_id) or nil
                 if se_sq then
                     if SIMBOARD and SIMBOARD.remove_squad then
+                        begin_internal_release()
                         pcall(function() SIMBOARD:remove_squad(se_sq) end)
+                        end_internal_release()
                     else
                         safe_release(se_sq)
                     end
@@ -318,7 +346,9 @@ function purge_vanilla_alife(target_level)
             local se_sq = to_remove[i]
             pcall(function()
                 if SIMBOARD.remove_squad then
+                    begin_internal_release()
                     SIMBOARD:remove_squad(se_sq)
+                    end_internal_release()
                 else
                     safe_release(se_sq)
                 end
