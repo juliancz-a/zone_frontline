@@ -55,7 +55,7 @@ local LOS_STOP_FIRE_MS       = 1500          -- Stop firing if LOS lost for > 1.
 local SHORT_MICRO_DIST_SQR   = 18.0 * 18.0   -- Short micro-repositions keep weapon raised (`assault`) for zero draw lag
 local DIRECT_FIRE_WINDOW_MS  = 4500          -- Lock direct-fire on arrival / attack-target so vanilla AI cannot cancel shots
 local COVER_SNAP_CD_MS       = 9000          -- CoH-style cover-snap cooldown to prevent cover ping-ponging
-local REPATH_INTERVAL_MS     = 350
+local REPATH_INTERVAL_MS     = 1800
 
 local FAST_SET_EXTRA = { fast_set = true }
 
@@ -997,6 +997,28 @@ function act_zftl_order:execute()
 
     local cur_pos = npc:position()
     local dist_sqr = dest_pos and cur_pos:distance_to_sqr(dest_pos) or 9999
+
+    -- Advance smoothly through macro corridor waypoints before treating final arrival
+    if ord.waypoints and (ord.wp_index or 1) < #ord.waypoints then
+        if dist_sqr <= (8.0 * 8.0) or npc:level_vertex_id() == dest_lvid then
+            local next_idx = (ord.wp_index or 1) + 1
+            local next_wp  = ord.waypoints[next_idx]
+            if next_wp and next_wp.lvid and next_wp.lvid < INVALID_LVID and next_wp.pos then
+                ord.wp_index    = next_idx
+                ord.target_lvid = next_wp.lvid
+                ord.target_pos  = vector():set(next_wp.pos.x, next_wp.pos.y, next_wp.pos.z)
+                ord.detour_lvid = nil
+                ord.detour_pos  = nil
+                ord.stuck_stage = 0
+                ord.needs_kick  = true
+                dest_lvid       = ord.target_lvid
+                dest_pos        = ord.target_pos
+                dist_sqr        = cur_pos:distance_to_sqr(dest_pos)
+                self.next_repath_tg = 0
+            end
+        end
+    end
+
     local at_dest = (npc:level_vertex_id() == dest_lvid) or (dist_sqr <= ARRIVAL_DIST_SQR)
 
     if at_dest then
@@ -1048,6 +1070,7 @@ function act_zftl_order:execute()
         if cur_pos:distance_to_sqr(ord.detour_pos) <= (2.6 * 2.6) then
             ord.detour_lvid = nil
             ord.detour_pos  = nil
+            self.next_repath_tg = 0
         else
             nav_lvid = ord.detour_lvid
             nav_pos  = ord.detour_pos

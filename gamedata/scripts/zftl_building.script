@@ -354,9 +354,10 @@ local function freeze_prop_id(pid, disable_coll)
             if disable_coll then
                 pcall(function() ps:disable_collision() end)
             end
+            return true
         end
     end
-    return true
+    return false
 end
 
 function get_socket_yaw_deg(sock)
@@ -2200,13 +2201,16 @@ function on_medium_tick(dt)
         if b then
             -- Keep all permanent building props frozen & collision-disabled so static AI-mesh paths never wedge NPCs
             if not b.phys_frozen and type(b.prop_ids) == "table" and #b.prop_ids > 0 then
+                b.phys_attempts = (b.phys_attempts or 0) + 1
                 local all_ok = true
                 for pi = 1, #b.prop_ids do
                     if not freeze_prop_id(b.prop_ids[pi], true) then
                         all_ok = false
                     end
                 end
-                if all_ok then b.phys_frozen = true end
+                if all_ok or b.phys_attempts >= 20 then
+                    b.phys_frozen = true
+                end
             end
             -- Construction ONLY advances when an assigned Worker arrives and hammers (#2)
             local destroyed = false

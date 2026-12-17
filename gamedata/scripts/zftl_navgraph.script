@@ -1,0 +1,222 @@
+--[[
+    Zone Frontline — Macro Waypoint Corridor Graph (zftl_navgraph.script)
+
+    Optional per-level road/clearing hub graph (currently `l01_escape` Cordon)
+    that decomposes long-distance RTS `move` and `attack_move` orders (> 55m)
+    into clean road/gate intermediate waypoints so squads avoid cutting through
+    village fences, houses, or terrain dead-ends.
+    Falls back seamlessly to direct X-Ray pathfinding on any unmapped level.
+--]]
+
+local level       = level
+local pairs       = pairs
+local ipairs      = ipairs
+local type        = type
+local tonumber    = tonumber
+local math_sqrt   = math.sqrt
+local math_huge   = math.huge
+local table_sort  = table.sort
+
+local MACRO_MIN_DIST_SQR  = 55.0 * 55.0
+local HUB_MATCH_MAX_SQR   = 150.0 * 150.0
+local FINAL_SNAP_SKIP_SQR = 14.0 * 14.0
+
+-- Verified Cordon road & clearing corridor hubs + bidirectional edges
+local LEVEL_GRAPHS = {
+    l01_escape = {
+        hubs = {
+            sc_gate        = { x = -135.8, y = -30.3, z = -320.0, edges = { "road_south" } },
+            rv_east        = { x = -154.7, y = -15.1, z = -110.0, edges = { "road_south", "road_mid_south" } },
+            road_south     = { x = -98.0,  y = -19.5, z = -220.0, edges = { "sc_gate", "rv_east", "road_mid_south" } },
+            road_mid_south = { x = -62.0,  y = -13.0, z = -90.0,  edges = { "rv_east", "road_south", "cp_west", "gm_road", "underpass" } },
+            cp_west        = { x = 45.0,   y = -9.5,  z = -45.0,  edges = { "road_mid_south", "rb_south" } },
+            underpass      = { x = -81.2,  y = -1.5,  z = 113.4,  edges = { "road_mid_south", "gm_road", "fm_gate" } },
+            gm_road        = { x = 14.0,   y = 2.6,   z = 86.0,   edges = { "road_mid_south", "underpass", "rb_south", "fm_gate" } },
+            rb_south       = { x = 48.0,   y = 1.3,   z = 130.0,  edges = { "cp_west", "gm_road", "rb_north" } },
+            rb_north       = { x = 55.0,   y = 1.3,   z = 185.0,  edges = { "rb_south", "fm_gate", "road_north" } },
+            fm_gate        = { x = -14.5,  y = 0.7,   z = 245.0,  edges = { "gm_road", "underpass", "rb_north", "road_north" } },
+            road_north     = { x = 12.0,   y = 10.0,  z = 410.0,  edges = { "fm_gate", "rb_north", "no_approach" } },
+            no_approach    = { x = 18.0,   y = 6.0,   z = 555.0,  edges = { "road_north", "no_gate" } },
+            no_gate        = { x = 10.0,   y = 16.1,  z = 635.0,  edges = { "no_approach" } },
+        },
+    },
+}
+
+local resolved_cache = {} -- { [level_name] = { [hub_id] = { id, lvid, pos = {x,y,z}, edges = {} } } }
+
+local function dist_2d_sqr(a, b)
+    local dx = (a.x or 0) - (b.x or 0)
+    local dz = (a.z or 0) - (b.z or 0)
+    return dx * dx + dz * dz
+end
+
+local function dist_2d(a, b)
+    return math_sqrt(dist_2d_sqr(a, b))
+end
+
+local function ensure_level_resolved(lvl)
+    local def = LEVEL_GRAPHS[lvl]
+    if not def then return nil end
+    if resolved_cache[lvl] then
+        return resolved_cache[lvl]
+    end
+    if not (zftl_raycast and zftl_raycast.find_nearest_lvid and vector) then
+        return nil
+    end
+
+    local hubs = {}
+    for hid, h in pairs(def.hubs) do
+        local probe = vector():set(h.x, h.y, h.z)
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(probe, 24.0)
+        if lvid and zftl_raycast.is_valid_lvid and zftl_raycast.is_valid_lvid(lvid) and vpos then
+            hubs[hid] = {
+                id    = hid,
+                lvid  = lvid,
+                pos   = { x = vpos.x, y = vpos.y, z = vpos.z },
+                edges = h.edges or {},
+            }
+        end
+    end
+
+    resolved_cache[lvl] = hubs
+    return hubs
+end
+
+function clear_cache()
+    resolved_cache = {}
+end
+
+local function find_nearest_hub(hubs, pos, max_d2)
+    local best_id, best_d2 = nil, max_d2 or HUB_MATCH_MAX_SQR
+    for hid, h in pairs(hubs) do
+        local d2 = dist_2d_sqr(pos, h.pos)
+        if d2 < best_d2 then
+            best_d2 = d2
+            best_id = hid
+        end
+    end
+    return best_id
+end
+
+-- Fast Lua A* over the per-level corridor hubs
+local function astar_hubs(hubs, start_id, goal_id)
+    if not (start_id and goal_id and hubs[start_id] and hubs[goal_id]) then
+        return nil
+    end
+    if start_id == goal_id then
+        return { hubs[start_id] }
+    end
+
+    local open_set  = { [start_id] = true }
+    local came_from = {}
+    local g_score   = { [start_id] = 0 }
+    local f_score   = { [start_id] = dist_2d(hubs[start_id].pos, hubs[goal_id].pos) }
+    local closed    = {}
+
+    while true do
+        local current = nil
+        local best_f  = math_huge
+        for hid, _ in pairs(open_set) do
+            local f = f_score[hid] or math_huge
+            if f < best_f then
+                best_f  = f
+                current = hid
+            end
+        end
+        if not current then
+            return nil
+        end
+        if current == goal_id then
+            local rev = {}
+            local cur = current
+            while cur do
+                rev[#rev + 1] = hubs[cur]
+                cur = came_from[cur]
+            end
+            local path = {}
+            for i = #rev, 1, -1 do
+                path[#path + 1] = rev[i]
+            end
+            return path
+        end
+
+        open_set[current] = nil
+        closed[current]   = true
+
+        local ch = hubs[current]
+        local edges = ch.edges or {}
+        for i = 1, #edges do
+            local nb_id = edges[i]
+            local nb = hubs[nb_id]
+            if nb and not closed[nb_id] then
+                local tent_g = (g_score[current] or math_huge) + dist_2d(ch.pos, nb.pos)
+                if tent_g < (g_score[nb_id] or math_huge) then
+                    came_from[nb_id] = current
+                    g_score[nb_id]   = tent_g
+                    f_score[nb_id]   = tent_g + dist_2d(nb.pos, hubs[goal_id].pos)
+                    open_set[nb_id]  = true
+                end
+            end
+        end
+    end
+end
+
+-- Returns an array of intermediate { lvid, pos = {x,y,z} } hubs (excluding final destination)
+-- when start->dest spans > 55m and road waypoints shorten/clean the route.
+function get_corridor_waypoints(start_pos, dest_pos)
+    if not (start_pos and dest_pos and level and level.name) then
+        return nil
+    end
+    local total_d2 = dist_2d_sqr(start_pos, dest_pos)
+    if total_d2 <= MACRO_MIN_DIST_SQR then
+        return nil
+    end
+
+    local lvl = tostring(level.name() or "")
+    local hubs = ensure_level_resolved(lvl)
+    if not hubs or not next(hubs) then
+        return nil
+    end
+
+    local start_hid = find_nearest_hub(hubs, start_pos, HUB_MATCH_MAX_SQR)
+    local goal_hid  = find_nearest_hub(hubs, dest_pos, HUB_MATCH_MAX_SQR)
+    if not (start_hid and goal_hid) then
+        return nil
+    end
+
+    local raw_path = astar_hubs(hubs, start_hid, goal_hid)
+    if not raw_path or #raw_path == 0 then
+        return nil
+    end
+
+    -- Trim leading backtrack hubs (if a unit is already closer to the destination than the first hub)
+    -- and trailing hub if already right next to destination.
+    local out = {}
+    for i = 1, #raw_path do
+        local wp = raw_path[i]
+        local d_start_wp = dist_2d_sqr(start_pos, wp.pos)
+        local d_wp_dest  = dist_2d_sqr(wp.pos, dest_pos)
+        if d_start_wp > (10.0 * 10.0) and d_wp_dest > FINAL_SNAP_SKIP_SQR then
+            if #out > 0 or (d_wp_dest < total_d2 and d_start_wp < total_d2) then
+                out[#out + 1] = {
+                    lvid = wp.lvid,
+                    pos  = { x = wp.pos.x, y = wp.pos.y, z = wp.pos.z },
+                }
+            end
+        end
+    end
+
+    if #out == 0 then
+        return nil
+    end
+    return out
+end
+
+function on_game_start()
+    if zftl_events and zftl_events.register then
+        zftl_events.register("zftl_on_match_start", clear_cache)
+    end
+    if RegisterScriptCallback then
+        RegisterScriptCallback("on_before_level_changing", clear_cache)
+    end
+end
