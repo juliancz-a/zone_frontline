@@ -139,5 +139,31 @@ Each task below is designed to be **atomic and verifiable in-game** via MO2 with
 - [x] **9.E — Live 2D RTS Command PDA (`zftl_pda.script`):** Zero-overwrite 2D PDA (`P` / `Tab`) running live over the battlefield with 6 tabs: Tactical Map (LMB jump / RMB move / Omniscient layer), Forces OOB, Economy, Diplomacy, clickable Comms Log, and `F8` Debug A-Life tracker enumerating all online + offline entities.
 - [x] **9.F — Manual UI Art & Icon Pipeline (`zftl_ui_assets.ltx` / `.script`):** Config-driven asset registry + `ui_zftl_atlas.xml` sprite-sheet descriptor for zero-AI manual icon/background swapping.
 
+---
+
+## Phase 10: Cordon Skirmish MVP & Stability Suite
+
+- [x] **10.1 — Critical Stability, Teardown Crash & Visual Culling Fixes:**
+  - Added early `zftl_core.begin_teardown()` (`shutting_down` flag on `actor_on_net_destroy`, `on_before_level_changing`, console `disconnect`/`quit`, and `ui_main_menu` hooks) plus `safe_release` / `safe_release_id` guards across all `zftl_*.script` modules and deferred queues, eliminating `CObjectList::~CObjectList destroy_queue.empty()` exit crashes.
+  - Guarded `(IsStalker(obj) or IsMonster(obj))` and `type(obj.alive) == "function"` in `zftl_units.script`, and removed invalid `CActor:set_invisible`/`invulnerable` calls in `zftl_anchor.script` (relying on `on_enemy_eval`, `actor_on_before_hit`, `actor_on_feeling_anomaly`, and symmetric `bind_stalker_ext.invulnerable_time`).
+  - Padded `.ogf` root bounding boxes/spheres (`tools/blender_zftl_prep_ogf.py` + `market.ogf`, `hq.ogf`, `barracks.ogf`), added raycast `portal_warning` flagging, and raised `zftl_socket_pad_proxy` spawns by `+0.12m` to prevent HOM/frustum pop-out.
+- [x] **10.2 — Sandbox Debug Freeze & Full Socket SDK Overhaul:**
+  - Added `sandbox_freeze` (`is_sandbox_frozen()` / `set_sandbox_frozen()`, `clear_hostiles_and_mutants()`) in `F8` Debug UI and SDK Studio toolbar.
+  - Standardized Cordon map sockets to `sock_<zone>_hq` (`hq`) and generic `sock_<zone>_NN` (`allowed_types = barracks, workshop, trader_post, watchtower`).
+  - Fixed live `physic_object` yaw rotation (unregistered spawn + `.angle`/`set_yaw`/`repack` before `alife():register` + `m_W` transform in `zftl_socket_pad.vs`), added SDK Map building ghost previews, real-time `+ Add Socket` green/red AI-mesh/sky/clearance validation, `- Delete Socket`, and **Override Map LTX** (with timestamped `.bak` backups).
+- [x] **10.3 — AI Economy Deadlock, Mutant Tracking & Phased Skirmish Aggression:**
+  - Decoupled AI worker production/recovery from building/combat ticks (`zftl_factions.script`) and fixed unreachable nodes (`node_no_depot_salvage`, `node_sc_*`).
+  - Eliminated intra-faction/allied friendly fire (`on_enemy_eval` + `npc_on_before_hit`), capped consecutive Stage-3 unwedges (reroute after 2), implemented Early/Mid/Late AI aggression phasing + hybrid Tier B field fortifications (`sandbag_wall`, `barbed_wire`, `turret_post`).
+  - Tightened vs-mutant combat (`vs_mutant_dispersion_mult = 0.22`, `MUTANT_COMBAT_RANGE_SQR = 32^2`, ranged hit floor, symmetric `ai_aim_inertia_time`/`ai_aim_queue_inertia_time`/`ai_aim_predict_time` restoration).
+- [x] **10.4 — Food & Economy Rework (Fixed Ration Caches + Bonus Carcasses):**
+  - Added `[zftl_node_ration_cache]` (`food`, `regen_per_min = 10`) and placed fixed ration caches across Rookie Village, South Outpost, North Outpost, Grain Mill, and Farmstead (`zftl_map_l01_escape.ltx`), keeping `[MEAT]` mutant carcasses as a high-yield bonus (`16..32` food + Rubles deposit bonus).
+- [x] **10.5 — Complete Cordon Skirmish Loop & Tactical QoL:**
+  - Implemented Annihilation elimination rules (0 production buildings/HQs + 0 units or insufficient rebuild resources) and 100% Zone Domination `45s` visible HUD countdown, plus enriched `match_panel` stats (`units_trained`, `units_lost`, `enemies_eliminated`, `zones_controlled`, New Skirmish & Main Menu buttons).
+  - Added top-center timed `alert_banner` (`zftl_on_building_attacked`, `zftl_on_building_completed`, `zftl_on_unit_spawned`, `zftl_on_territory_captured`) with 12s under-attack throttle, 2D audio cues (`zftl_audio`), and `Space` Jump-to-Last-Alert (`last_alert_pos`).
+  - Added MCM-rebindable RTS hotkeys (`key_jump_hq`, `key_idle_worker`, `key_last_alert`, `key_heal_units`) in `zftl_mcm.script` / `zftl_settings.ltx`.
+  - Wired building-origin spawning + automatic `move`/`attack_move` rally orders and a projected `[RALLY]` flag marker when production buildings are selected.
+  - Added persistent per-stalker medical charges (`medkits = 2/2`, `6s` cooldown, slow-tick `14m` resupply near HQ/Barracks/Supply Crate, `"Heal [T]"` command card button, single `<95%` & multi `<75%` heal, green `+HP%` popups).
+
+
 
 
