@@ -53,25 +53,26 @@ local RAID_MIN_SPAWN_DIST_SQR = 70.0 * 70.0
 local RAID_NUDGE_DIST_SQR     = 28.0 * 28.0
 local OFFLINE_GRACE_SEC       = 5.0
 
--- RTS-tuned no-panic mutant variants (mod_system_zftl.ltx) + verified vanilla fallbacks
+-- 100% RTS-tuned no-panic mutant variants (mod_system_zftl.ltx); vanilla sections used only if section_exist fails
 local TIER_POOLS = {
-    [1] = { "zftl_sim_squad_dog", "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "simulation_dog", "simulation_boar", "simulation_flesh" },
-    [2] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "simulation_pseudodog", "simulation_snork", "simulation_cat" },
-    [3] = { "zftl_sim_squad_bloodsucker", "simulation_bloodsucker", "simulation_bloodsucker_1_2" },
+    [1] = { "zftl_sim_squad_dog", "zftl_sim_squad_boar", "zftl_sim_squad_flesh" },
+    [2] = { "zftl_sim_squad_pseudodog", "zftl_sim_squad_snork", "zftl_sim_squad_cat", "zftl_sim_squad_boar" },
+    [3] = { "zftl_sim_squad_bloodsucker", "zftl_sim_squad_snork", "zftl_sim_squad_pseudodog" },
 }
 
-local FALLBACK_POOL = { "zftl_sim_squad_dog", "zftl_sim_squad_boar", "simulation_dog", "simulation_boar" }
+local FALLBACK_POOL         = { "zftl_sim_squad_dog", "zftl_sim_squad_boar", "zftl_sim_squad_flesh" }
+local VANILLA_FALLBACK_POOL = { "simulation_dog", "simulation_boar", "simulation_flesh" }
 
 local GUARDIAN_PREFS = {
     hunting_ground = {
-        [1] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "zftl_sim_squad_dog", "simulation_boar", "simulation_flesh", "simulation_dog" },
-        [2] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "simulation_cat", "simulation_pseudodog" },
-        [3] = { "zftl_sim_squad_bloodsucker", "simulation_pseudodog", "simulation_snork", "simulation_cat" },
+        [1] = { "zftl_sim_squad_boar", "zftl_sim_squad_flesh", "zftl_sim_squad_dog" },
+        [2] = { "zftl_sim_squad_cat", "zftl_sim_squad_pseudodog", "zftl_sim_squad_boar" },
+        [3] = { "zftl_sim_squad_bloodsucker", "zftl_sim_squad_pseudodog", "zftl_sim_squad_snork" },
     },
     anomaly_field = {
-        [1] = { "zftl_sim_squad_dog", "zftl_sim_squad_flesh", "zftl_sim_squad_boar", "simulation_dog", "simulation_flesh", "simulation_boar" },
-        [2] = { "zftl_sim_squad_flesh", "zftl_sim_squad_boar", "simulation_snork", "simulation_cat", "simulation_pseudodog" },
-        [3] = { "zftl_sim_squad_bloodsucker", "simulation_bloodsucker", "simulation_snork", "simulation_pseudodog" },
+        [1] = { "zftl_sim_squad_dog", "zftl_sim_squad_flesh", "zftl_sim_squad_boar" },
+        [2] = { "zftl_sim_squad_snork", "zftl_sim_squad_cat", "zftl_sim_squad_pseudodog" },
+        [3] = { "zftl_sim_squad_bloodsucker", "zftl_sim_squad_snork", "zftl_sim_squad_pseudodog" },
     },
 }
 
@@ -202,6 +203,13 @@ local function resolve_valid_squad_section(candidates)
 
     for i = 1, #FALLBACK_POOL do
         local sec = FALLBACK_POOL[i]
+        if ini_sys:section_exist(sec) then
+            return sec
+        end
+    end
+
+    for i = 1, #VANILLA_FALLBACK_POOL do
+        local sec = VANILLA_FALLBACK_POOL[i]
         if ini_sys:section_exist(sec) then
             return sec
         end

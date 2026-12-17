@@ -227,7 +227,7 @@ local function pick_move_state(mode, dist_sqr, stance)
         -- AoE2 micro feel: keep weapon raised (`assault`) for short repositions (<18m)
         -- so units open fire the instant they stop; sprint only for long cross-map moves.
         return (dist_sqr > SHORT_MICRO_DIST_SQR) and "sprint" or "assault"
-    elseif mode == "attack_move" or mode == "attack_target" or mode == "patrol" then
+    elseif mode == "attack_move" or mode == "attack_target" or mode == "attack_building" or mode == "patrol" then
         return (dist_sqr > 49.0) and "rush" or "assault"
     elseif mode == "hold" then
         if stance == "defensive" and dist_sqr > DEFENSIVE_LEASH_SQR then
@@ -236,6 +236,67 @@ local function pick_move_state(mode, dist_sqr, stance)
         return "patrol"
     end
     return "rush"
+end
+
+local function is_stalker_hostile_to_npc(npc, other)
+    if not (npc and other and other:id() ~= npc:id() and other:id() ~= 0) then return false end
+    if not (IsStalker and IsStalker(other) and type(other.alive) == "function" and other:alive()) then
+        return false
+    end
+    local h1 = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(npc:id()) or nil
+    local h2 = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(other:id()) or nil
+    local f1 = (h1 and h1.faction_id) or (character_community and character_community(npc)) or nil
+    local f2 = (h2 and h2.faction_id) or (character_community and character_community(other)) or nil
+    if f1 and f2 and zftl_factions and zftl_factions.get_relation then
+        return zftl_factions.get_relation(f1, f2) == "hostile"
+    end
+    return npc.relation and npc:relation(other) == game_object.enemy
+end
+
+local function has_hostile_stalker_defender_near(npc, range_sqr)
+    if not (npc and db and db.storage and level and level.object_by_id) then return false end
+    local npos = npc:position()
+    local r2 = range_sqr or (22.0 * 22.0)
+    for oid, st in pairs(db.storage) do
+        local o = (st and st.object) and level.object_by_id(oid) or nil
+        if o and is_stalker_hostile_to_npc(npc, o) then
+            local op = o:position()
+            if op and npos:distance_to_sqr(op) <= r2 and has_los(npc, o) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function find_next_hostile_building_near(npc, ref_pos, max_r2)
+    if not (npc and ref_pos and zftl_building and zftl_building.get_buildings) then return nil end
+    local h1 = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(npc:id()) or nil
+    local my_fac = (h1 and h1.faction_id) or (IsStalker and IsStalker(npc) and character_community and character_community(npc)) or nil
+    if not my_fac then return nil end
+
+    local best_b, best_score = nil, -1
+    local lim2 = max_r2 or (48.0 * 48.0)
+    for _, b in pairs(zftl_building.get_buildings()) do
+        if b and (b.hp or 0) > 0 and b.pos and b.faction_id and b.faction_id ~= my_fac then
+            local is_hos = (not zftl_factions or not zftl_factions.get_relation)
+                or (zftl_factions.get_relation(my_fac, b.faction_id) == "hostile")
+            if is_hos then
+                local dx = (b.pos.x or 0) - ref_pos.x
+                local dz = (b.pos.z or 0) - ref_pos.z
+                local d2 = dx * dx + dz * dz
+                if d2 <= lim2 then
+                    local prio = (zftl_building.get_target_priority and zftl_building.get_target_priority(b.bldg_type)) or 30
+                    local sc = prio / math.max(10.0, math.sqrt(d2))
+                    if sc > best_score then
+                        best_score = sc
+                        best_b = b
+                    end
+                end
+            end
+        end
+    end
+    return best_b
 end
 
 -- Immediately unlatch C++ firing / aiming state so an NPC mid-firefight
@@ -267,14 +328,29 @@ local function execute_direct_fire(npc, target, prefer_crouch)
     local is_mon = IsMonster and IsMonster(target)
     local fire_state = prefer_crouch and "hide_fire" or "threat_fire"
     state_mgr.set_state(npc, fire_state, nil, nil, { look_object = target }, FAST_SET_EXTRA)
+    local id = npc:id()
+    local ord = npc_orders[id]
+    local tg = time_global()
+    local tid = target:id()
+    local settling = false
+    if ord then
+        if ord.aim_target_id ~= tid then
+            ord.aim_target_id = tid
+            ord.aim_ready_tg  = tg + 120
+        end
+        settling = tg < (ord.aim_ready_tg or 0)
+    end
     pcall(function()
-        if is_mon and target.center then
+        if target.center then
             npc:set_sight(look.fire_point, target:center())
+        elseif target.position then
+            local tp = target:position()
+            npc:set_sight(look.fire_point, vector():set(tp.x, tp.y + (is_mon and 0.55 or 1.15), tp.z))
         end
         local wpn = npc:best_weapon()
         if wpn then
             local mag = wpn.get_ammo_in_magazine and wpn:get_ammo_in_magazine() or 1
-            if mag and mag <= 0 then
+            if (mag and mag <= 0) or settling then
                 npc:set_item(object.aim1, wpn)
             elseif is_mon then
                 -- Crisp 5-round burst against fast-moving mutants (dogs/boars)
@@ -382,6 +458,63 @@ local function kick_npc_immediately(npc, ord)
         ord.direct_fire_until_tg = nil
         ord.target_id = nil
         stop_firing_immediately(npc)
+    end
+
+    -- Persistent Building Siege Focus: within 18m of live hostile building (no defenders in 22m LOS),
+    -- plant feet, face building, fire, and apply active demolition damage until destroyed!
+    if (ord.mode == "attack_building" or ord.mode == "attack_move") and ord.target_bldg_uid
+        and zftl_building and zftl_building.get_building then
+        local b = zftl_building.get_building(ord.target_bldg_uid)
+        if not b or (b.hp or 0) <= 0 then
+            ord.siege_active = false
+            local next_b = find_next_hostile_building_near(npc, npc:position(), 48.0 * 48.0)
+            if next_b and next_b.pos then
+                ord.target_bldg_uid = next_b.uid
+                local rp = next_b.rally_pos or next_b.pos
+                local nlvid = (next_b.rally_lvid and next_b.rally_lvid < INVALID_LVID) and next_b.rally_lvid
+                    or (zftl_raycast and zftl_raycast.find_nearest_lvid and zftl_raycast.find_nearest_lvid(vector():set(rp.x, rp.y, rp.z), 12.0))
+                if nlvid and nlvid < INVALID_LVID then
+                    ord.target_lvid = nlvid
+                    ord.target_pos  = vector():set(rp.x, rp.y, rp.z)
+                    ord.needs_kick  = true
+                end
+            else
+                ord.target_bldg_uid = nil
+                if ord.mode == "attack_building" then
+                    ord.mode = "attack_move"
+                end
+            end
+        elseif b.pos then
+            local np = npc:position()
+            local dx = (b.pos.x or 0) - np.x
+            local dz = (b.pos.z or 0) - np.z
+            local bd2 = dx * dx + dz * dz
+            if bd2 <= (18.0 * 18.0) and not has_hostile_stalker_defender_near(npc, 22.0 * 22.0) then
+                ord.siege_active = true
+                ord.stuck_stage  = 0
+                local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.2, b.pos.z)
+                npc:set_desired_position()
+                state_mgr.set_state(npc, "threat_fire", nil, nil, { look_position = b_aim }, FAST_SET_EXTRA)
+                pcall(function()
+                    npc:set_sight(look.fire_point, b_aim)
+                    local wpn = npc:best_weapon()
+                    if wpn then npc:set_item(object.fire1, wpn) end
+                end)
+                local siege_dt = 0.12
+                if ord.last_siege_tg then
+                    siege_dt = math.max(0.05, math.min(0.5, (tg - ord.last_siege_tg) * 0.001))
+                end
+                ord.last_siege_tg = tg
+                if zftl_building.apply_active_siege_damage then
+                    zftl_building.apply_active_siege_damage(b.uid, id, siege_dt)
+                end
+                return
+            else
+                ord.siege_active = false
+            end
+        end
+    else
+        ord.siege_active = false
     end
 
     local dest_lvid = ord.target_lvid
@@ -604,6 +737,9 @@ function save_state(st)
             if ord.patrol_leg then
                 rec.patrol_leg = tostring(ord.patrol_leg)
             end
+            if ord.target_bldg_uid then
+                rec.target_bldg_uid = tostring(ord.target_bldg_uid)
+            end
             saved[tostring(nid)] = rec
         end
     end
@@ -621,8 +757,9 @@ function load_state(st)
             local restored = {
                 mode        = ord.mode,
                 target_lvid = tonumber(ord.target_lvid),
-                target_id   = tonumber(ord.target_id),
-                target_pos  = tpos,
+                target_id       = tonumber(ord.target_id),
+                target_bldg_uid = ord.target_bldg_uid and tostring(ord.target_bldg_uid) or nil,
+                target_pos      = tpos,
                 patrol_leg  = ord.patrol_leg and tostring(ord.patrol_leg) or nil,
                 needs_kick  = true,
             }
@@ -776,10 +913,24 @@ function eva_zftl_order:evaluate()
         return true
     end
 
-    -- Attack-Move / Patrol: yield to combat according to unit stance
-    if mode == "attack_move" or mode == "patrol" then
+    -- Attack-Move / Attack-Building / Patrol: yield to combat according to unit stance
+    -- Keep siege demolition focus in zftl_ai_scheme once within 18m of live target building with no nearby defenders
+    if mode == "attack_move" or mode == "attack_building" or mode == "patrol" then
         if stance == "passive" then
             return true
+        end
+        if ord.target_bldg_uid and zftl_building and zftl_building.get_building then
+            local b = zftl_building.get_building(ord.target_bldg_uid)
+            if b and (b.hp or 0) > 0 and b.pos then
+                local np = npc:position()
+                local dx = (b.pos.x or 0) - np.x
+                local dz = (b.pos.z or 0) - np.z
+                if (dx * dx + dz * dz) <= (18.0 * 18.0) then
+                    if not has_hostile_stalker_defender_near(npc, 22.0 * 22.0) then
+                        return true
+                    end
+                end
+            end
         end
         local be = npc:best_enemy()
         if be and be:alive() then
@@ -979,6 +1130,63 @@ function act_zftl_order:execute()
         ord.direct_fire_active = false
     end
 
+    -- Persistent Building Siege Focus: within 18m of live hostile building (no defenders in 22m LOS),
+    -- plant feet, face building, fire, and apply active demolition damage until destroyed!
+    if (ord.mode == "attack_building" or ord.mode == "attack_move") and ord.target_bldg_uid
+        and zftl_building and zftl_building.get_building then
+        local b = zftl_building.get_building(ord.target_bldg_uid)
+        if not b or (b.hp or 0) <= 0 then
+            ord.siege_active = false
+            local next_b = find_next_hostile_building_near(npc, npc:position(), 48.0 * 48.0)
+            if next_b and next_b.pos then
+                ord.target_bldg_uid = next_b.uid
+                local rp = next_b.rally_pos or next_b.pos
+                local nlvid = (next_b.rally_lvid and next_b.rally_lvid < INVALID_LVID) and next_b.rally_lvid
+                    or (zftl_raycast and zftl_raycast.find_nearest_lvid and zftl_raycast.find_nearest_lvid(vector():set(rp.x, rp.y, rp.z), 12.0))
+                if nlvid and nlvid < INVALID_LVID then
+                    ord.target_lvid = nlvid
+                    ord.target_pos  = vector():set(rp.x, rp.y, rp.z)
+                    ord.needs_kick  = true
+                end
+            else
+                ord.target_bldg_uid = nil
+                if ord.mode == "attack_building" then
+                    ord.mode = "attack_move"
+                end
+            end
+        elseif b.pos then
+            local np = npc:position()
+            local dx = (b.pos.x or 0) - np.x
+            local dz = (b.pos.z or 0) - np.z
+            local bd2 = dx * dx + dz * dz
+            if bd2 <= (18.0 * 18.0) and not has_hostile_stalker_defender_near(npc, 22.0 * 22.0) then
+                ord.siege_active = true
+                ord.stuck_stage  = 0
+                local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.2, b.pos.z)
+                npc:set_desired_position()
+                state_mgr.set_state(npc, "threat_fire", nil, nil, { look_position = b_aim }, FAST_SET_EXTRA)
+                pcall(function()
+                    npc:set_sight(look.fire_point, b_aim)
+                    local wpn = npc:best_weapon()
+                    if wpn then npc:set_item(object.fire1, wpn) end
+                end)
+                local siege_dt = 0.12
+                if ord.last_siege_tg then
+                    siege_dt = math.max(0.05, math.min(0.5, (tg - ord.last_siege_tg) * 0.001))
+                end
+                ord.last_siege_tg = tg
+                if zftl_building.apply_active_siege_damage then
+                    zftl_building.apply_active_siege_damage(b.uid, id, siege_dt)
+                end
+                return
+            else
+                ord.siege_active = false
+            end
+        end
+    else
+        ord.siege_active = false
+    end
+
     local dest_lvid = ord.target_lvid
     -- Strict Move / Retreat (Player Micro #13): always force movement immediately without combat freeze
     if ord.mode == "move" or ord.mode == "retreat" then
@@ -1037,7 +1245,15 @@ function act_zftl_order:execute()
                 self.next_repath_tg = tg + REPATH_INTERVAL_MS
             end
             return
-        elseif ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "retreat" then
+        elseif ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "attack_building" or ord.mode == "retreat" then
+            if ord.target_bldg_uid and zftl_building and zftl_building.get_building then
+                local b = zftl_building.get_building(ord.target_bldg_uid)
+                if b and (b.hp or 0) > 0 then
+                    ord.mode = "attack_building"
+                    state_mgr.set_state(npc, "guard")
+                    return
+                end
+            end
             ord.mode = "hold"
             ord.arrived = true
             -- AoE2 instant-shoot window upon arriving from a micro reposition!
@@ -1279,6 +1495,15 @@ local function on_enemy_eval(obj, enemy, flags)
         return
     end
 
+    if ord and ord.siege_active and IsStalker(obj) then
+        local d2 = obj:position():distance_to_sqr(enemy:position())
+        if not (IsStalker(enemy) and d2 <= (22.0 * 22.0) and has_los(obj, enemy)) then
+            flags.override = true
+            flags.result   = false
+            return
+        end
+    end
+
     -- Friendly RTS unit vs nearby hostile (or hostile vs nearby friendly in RTS):
     -- bypass vanilla base safe-zone ignore ONLY within range + LOS (and no distant mutant distraction!)
     if zftl_units then
@@ -1313,13 +1538,29 @@ local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
     end
     if not (disp_tbl and disp_tbl.dispersion) then return end
 
-    local mult = zftl_config.get_number("zftl_combat", "npc_dispersion_mult", 0.28)
-    if npc then
-        local be = npc:best_enemy()
-        if be and IsMonster(be) then
-            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.20)
-            mult = mult * mmult
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local is_player_unit = false
+    if npc and zftl_units then
+        local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(npc:id()) or nil
+        if h and h.faction_id then
+            is_player_unit = (h.faction_id == p_fac)
+        elseif zftl_units.is_commandable_npc then
+            is_player_unit = zftl_units.is_commandable_npc(npc)
         end
+    end
+
+    local mult
+    if is_player_unit then
+        mult = zftl_config.get_number("zftl_combat", "player_dispersion_mult", 0.22)
+        if npc then
+            local be = npc:best_enemy()
+            if be and IsMonster(be) then
+                local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.18)
+                mult = mult * mmult
+            end
+        end
+    else
+        mult = zftl_config.get_number("zftl_combat", "ai_dispersion_mult", 0.58)
     end
 
     disp_tbl.dispersion = disp_tbl.dispersion * mult

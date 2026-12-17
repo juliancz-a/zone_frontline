@@ -747,7 +747,7 @@ local function get_squad_order_state(member_ids)
         local ord = (zftl_ai_scheme and zftl_ai_scheme.get_npc_order)
             and zftl_ai_scheme.get_npc_order(nid)
             or nil
-        if ord and (ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "attack_target") and not ord.arrived then
+        if ord and (ord.mode == "move" or ord.mode == "attack_move" or ord.mode == "attack_target" or ord.mode == "attack_building") and not ord.arrived then
             has_active_move = true
             if ord.target_pos and not target_pos then
                 target_pos = to_plain_pos(ord.target_pos)
@@ -1862,8 +1862,9 @@ local function ai_step_tactical(fac, timer, preset, phase)
     if timer.wave_timer >= wave_cd and #ready_squads >= wave_req then
         local hostile_tgt = find_nearest_hostile_target(fac, anchor_pos, phase)
         if hostile_tgt then
+            local wmode = hostile_tgt.bldg_uid and "attack_building" or "attack_move"
             for i = 1, #ready_squads do
-                zftl_orders.issue_order(ready_squads[i].member_ids, "attack_move", hostile_tgt.lvid, hostile_tgt.vec)
+                zftl_orders.issue_order(ready_squads[i].member_ids, wmode, hostile_tgt.lvid, hostile_tgt.vec)
                 if hostile_tgt.bldg_uid and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
                     for _, mid in ipairs(ready_squads[i].member_ids) do
                         local o = zftl_ai_scheme.get_npc_order(mid)
@@ -1881,7 +1882,14 @@ local function ai_step_tactical(fac, timer, preset, phase)
         local probe_tgt = (not has_spotted_rival and find_unexplored_scout_zone(fac, anchor_pos, phase))
             or find_nearest_hostile_target(fac, anchor_pos, phase)
         if probe_tgt then
-            zftl_orders.issue_order(ready_squads[1].member_ids, "attack_move", probe_tgt.lvid, probe_tgt.vec)
+            local pmode = probe_tgt.bldg_uid and "attack_building" or "attack_move"
+            zftl_orders.issue_order(ready_squads[1].member_ids, pmode, probe_tgt.lvid, probe_tgt.vec)
+            if probe_tgt.bldg_uid and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
+                for _, mid in ipairs(ready_squads[1].member_ids) do
+                    local o = zftl_ai_scheme.get_npc_order(mid)
+                    if o then o.target_bldg_uid = probe_tgt.bldg_uid end
+                end
+            end
             zftl_events.debug_log("factions", "AI '%s' (%s) sent recon/skirmish probe -> %s.",
                 fac, tostring(phase), tostring(probe_tgt.label))
         end

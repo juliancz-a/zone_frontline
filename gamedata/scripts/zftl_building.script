@@ -2112,8 +2112,39 @@ local function tick_minefield(b, tpl, entities)
     return true
 end
 
+function apply_active_siege_damage(uid, attacker_id, dt)
+    local b = uid and buildings_by_uid[uid] or nil
+    if not b or (b.hp or 0) <= 0 then return false end
+
+    local tg = time_global and time_global() or 0
+    b.last_active_siege_tg = tg
+
+    local step = math_max(0.05, math_min(0.6, tonumber(dt) or 0.12))
+    local dps = 18.0
+    damage_building(uid, dps * step, attacker_id)
+
+    -- Subtle structural impact particle (~every 350ms per besieged building)
+    if (tg - (b.last_siege_fx_tg or 0)) >= 350 and b.pos then
+        b.last_siege_fx_tg = tg
+        if particles_object then
+            local jx = (math.random() - 0.5) * 1.4
+            local jz = (math.random() - 0.5) * 1.4
+            local p_pos = vector():set(b.pos.x + jx, (b.pos.y or 0) + 1.15, b.pos.z + jz)
+            pcall(function()
+                local po = particles_object("hit_fx\\hit_metal_01")
+                if po then po:play_at_pos(p_pos) end
+            end)
+        end
+    end
+    return true
+end
+
 local function tick_proximity_siege(b, entities, dt)
     if not b or not b.pos then return end
+    local tg = time_global and time_global() or 0
+    if b.last_active_siege_tg and (tg - b.last_active_siege_tg) <= 750 then
+        return
+    end
     -- Tier B field defenses (sandbags, barbed wire, turrets, crates) never drain passively from passersby
     local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
     if b.tier == "defense" or (tpl and tpl.tier == "defense") then
