@@ -2124,103 +2124,45 @@ local function tick_minefield(b, tpl, entities)
     return true
 end
 
-function apply_active_siege_damage(uid, attacker_id, dt)
+function apply_active_siege_damage(uid, attacker_id, dt, custom_dps)
     local b = uid and buildings_by_uid[uid] or nil
     if not b or (b.hp or 0) <= 0 then return false end
 
     local tg = time_global and time_global() or 0
     b.last_active_siege_tg = tg
 
-    local step = math_max(0.05, math_min(0.6, tonumber(dt) or 0.12))
-    local dps = 18.0
+    local step = math_max(0.05, math_min(0.6, tonumber(dt) or 0.5))
+    local dps = tonumber(custom_dps) or 22.0
     damage_building(uid, dps * step, attacker_id)
 
-    -- Subtle structural impact particle (~every 350ms per besieged building)
+    -- Visual weapon impact sparks & structural damage smoke (~every 350ms per besieged building)
     if (tg - (b.last_siege_fx_tg or 0)) >= 350 and b.pos then
         b.last_siege_fx_tg = tg
         if particles_object then
-            local jx = (math.random() - 0.5) * 1.4
-            local jz = (math.random() - 0.5) * 1.4
-            local p_pos = vector():set(b.pos.x + jx, (b.pos.y or 0) + 1.15, b.pos.z + jz)
+            local jx = (math.random() - 0.5) * 1.6
+            local jz = (math.random() - 0.5) * 1.6
+            local p_pos = vector():set(b.pos.x + jx, (b.pos.y or 0) + 1.3, b.pos.z + jz)
             pcall(function()
                 local po = particles_object("hit_fx\\hit_metal_01")
                 if po then po:play_at_pos(p_pos) end
             end)
+            if (b.hp or 0) > 0 and (b.hp / math_max(1, b.max_hp or 1)) < 0.65 then
+                pcall(function()
+                    local smk = particles_object("smoke_fx\\smoke_01")
+                    if smk then
+                        smk:play_at_pos(vector():set(b.pos.x + jx * 0.5, (b.pos.y or 0) + 2.0, b.pos.z + jz * 0.5))
+                    end
+                end)
+            end
         end
     end
     return true
 end
 
 local function tick_proximity_siege(b, entities, dt)
-    if not b or not b.pos then return end
-    local tg = time_global and time_global() or 0
-    if b.last_active_siege_tg and (tg - b.last_active_siege_tg) <= 750 then
-        return
-    end
-    -- Tier B field defenses (sandbags, barbed wire, turrets, crates) never drain passively from passersby
-    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(b.bldg_type) or nil
-    if b.tier == "defense" or (tpl and tpl.tier == "defense") then
-        -- Still allow active explicit siege attacks (hostiles within 14m with LOS whose order targets this building/zone)
-        local active_attackers = 0
-        local first_attacker = nil
-        local atk_sqr = 14.0 * 14.0
-        local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.1, b.pos.z)
-        for i = 1, #entities do
-            local ent = entities[i]
-            if ent.obj and ((IsStalker and IsStalker(ent.obj)) or (IsMonster and IsMonster(ent.obj)))
-                and type(ent.obj.alive) == "function" and ent.obj:alive()
-                and is_hostile_to_faction(ent.obj, b.faction_id) then
-                if dist_3d_sqr(b.pos, ent.pos) <= atk_sqr then
-                    local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(ent.id) or nil
-                    if ord and (ord.target_bldg_uid == b.uid or ord.mode == "attack_target") then
-                        local u_eye = vector():set(ent.pos.x, (ent.pos.y or 0) + 1.3, ent.pos.z)
-                        if has_turret_los(u_eye, b_aim, ent.obj) then
-                            active_attackers = active_attackers + 1
-                            first_attacker = first_attacker or ent.id
-                        end
-                    end
-                end
-            end
-        end
-        if active_attackers > 0 then
-            local dps = math_min(55.0, 14.0 * active_attackers)
-            damage_building(b.uid, dps * dt, first_attacker)
-        end
-        return
-    end
-
-    local siege_sqr = SIEGE_RANGE_M * SIEGE_RANGE_M
-    local guard_sqr = DEFENDER_GUARD_RANGE_M * DEFENDER_GUARD_RANGE_M
-    local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.2, b.pos.z)
-
-    local hostile_count = 0
-    local first_hostile_id = nil
-    for i = 1, #entities do
-        local ent = entities[i]
-        if ent.obj and ((IsStalker and IsStalker(ent.obj)) or (IsMonster and IsMonster(ent.obj)))
-            and type(ent.obj.alive) == "function" and ent.obj:alive() then
-            if is_friendly_combat_defender(ent.obj, b.faction_id) then
-                if dist_3d_sqr(b.pos, ent.pos) <= guard_sqr then
-                    return
-                end
-            elseif is_hostile_to_faction(ent.obj, b.faction_id) then
-                if dist_3d_sqr(b.pos, ent.pos) <= siege_sqr then
-                    local u_eye = vector():set(ent.pos.x, (ent.pos.y or 0) + 1.3, ent.pos.z)
-                    if has_turret_los(u_eye, b_aim, ent.obj) then
-                        hostile_count = hostile_count + 1
-                        if not first_hostile_id then
-                            first_hostile_id = ent.id
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if hostile_count > 0 then
-        local dps = math_min(60.0, 15.0 * hostile_count)
-        damage_building(b.uid, dps * dt, first_hostile_id)
-    end
+    -- Passive proximity drain is disabled: buildings are destroyed strictly by
+    -- active combat units shooting/attacking them via apply_active_siege_damage.
+    return
 end
 
 function on_medium_tick(dt)
@@ -2337,6 +2279,113 @@ end
 
 function get_faction_hq(fac)
     return get_hq(fac)
+end
+
+local MAJOR_ZONE_BLDG_TYPES = {
+    hq          = true,
+    barracks    = true,
+    trader_post = true,
+    workshop    = true,
+    watchtower  = true,
+}
+
+-- Returns true if any active major hostile structure (HQ/Barracks/Market/Workshop/Watchtower) stands in this zone
+function has_active_hostile_structures_in_zone(zone_id, zone_pos, capture_radius, capturer_fac)
+    if not capturer_fac then return false end
+    local r = (tonumber(capture_radius) or 30) + 16.0
+    local r2 = r * r
+    for _, b in pairs(buildings_by_uid) do
+        if b and (b.hp or 0) > 0 and b.faction_id and b.faction_id ~= capturer_fac
+            and MAJOR_ZONE_BLDG_TYPES[b.bldg_type] then
+            local hostile = zftl_factions and zftl_factions.get_relation
+                and (zftl_factions.get_relation(capturer_fac, b.faction_id) == "hostile")
+            if hostile then
+                if zone_id and b.zone_id and b.zone_id == zone_id then
+                    return true
+                elseif zone_pos and b.pos then
+                    local dx = (b.pos.x or 0) - (zone_pos.x or 0)
+                    local dz = (b.pos.z or 0) - (zone_pos.z or 0)
+                    if (dx * dx + dz * dz) <= r2 then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Find a hostile building matched by RMB prop hit, 3D proximity (<= 6.0m), or screen label (<= 42px)
+function find_hostile_building_for_click(hit_pos, hit_obj_id, ui_x, ui_y, faction_id)
+    if not faction_id then return nil end
+    local best_b = nil
+    local best_score = math_huge
+    local world_to_ui = zftl_raycast and zftl_raycast.world_to_ui
+
+    for _, b in pairs(buildings_by_uid) do
+        if b and (b.hp or 0) > 0 and b.pos and b.faction_id and b.faction_id ~= faction_id then
+            local is_hostile = zftl_factions and zftl_factions.get_relation
+                and (zftl_factions.get_relation(faction_id, b.faction_id) == "hostile")
+            if is_hostile then
+                local matched = false
+                local score = math_huge
+
+                -- 1. Direct prop ID hit
+                if hit_obj_id then
+                    if b.prop_id == hit_obj_id then
+                        matched = true
+                        score = 0
+                    elseif type(b.prop_ids) == "table" then
+                        for i = 1, #b.prop_ids do
+                            if b.prop_ids[i] == hit_obj_id then
+                                matched = true
+                                score = 0
+                                break
+                            end
+                        end
+                    end
+                end
+
+                -- 2. 3D hit distance <= 6.0m to building position
+                if hit_pos and b.pos then
+                    local dx = (hit_pos.x or 0) - (b.pos.x or 0)
+                    local dy = (hit_pos.y or 0) - (b.pos.y or 0)
+                    local dz = (hit_pos.z or 0) - (b.pos.z or 0)
+                    local d2 = dx * dx + dz * dz
+                    if d2 <= (6.0 * 6.0) and math_abs(dy) <= 7.0 then
+                        matched = true
+                        if d2 < score then score = d2 end
+                    end
+                end
+
+                -- 3. Screen-space projection <= 42px of building center or HP label
+                if (not matched) and ui_x and ui_y and world_to_ui then
+                    local pts = {
+                        vector():set(b.pos.x, (b.pos.y or 0) + 1.0, b.pos.z),
+                        vector():set(b.pos.x, (b.pos.y or 0) + 2.6, b.pos.z),
+                    }
+                    for pi = 1, #pts do
+                        local sp = world_to_ui(pts[pi], false)
+                        if sp then
+                            local sdx = (sp.x or 0) - ui_x
+                            local sdy = (sp.y or 0) - ui_y
+                            local sd2 = sdx * sdx + sdy * sdy
+                            if sd2 <= (42.0 * 42.0) then
+                                matched = true
+                                if sd2 < score then score = sd2 * 0.01 end
+                            end
+                        end
+                    end
+                end
+
+                if matched and score < best_score then
+                    best_score = score
+                    best_b = b
+                end
+            end
+        end
+    end
+    return best_b
 end
 
 -- ---------------------------------------------------------------------------

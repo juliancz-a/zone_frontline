@@ -51,6 +51,8 @@ local saved = {
 
 local RTS_AIM_CVARS = {
     ai_aim_inertia_time              = "120",
+    ai_aim_min_speed                 = "0.85",
+    ai_aim_use_smooth_aim            = "1",
     ai_aim_queue_inertia_time        = "100",
     ai_aim_predict_time              = "0.18",
     ai_search_inertia_time           = "1500",

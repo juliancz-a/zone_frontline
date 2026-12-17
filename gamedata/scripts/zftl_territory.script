@@ -380,12 +380,16 @@ function on_medium_tick(dt)
                     if dominant_fac then
                         local weight_mult = math_min(MAX_WEIGHT_MULT, math_max(UNIT_WEIGHT, dominant_weight))
 
+                        local blocked_by_bldg = zftl_building and zftl_building.has_active_hostile_structures_in_zone
+                            and zftl_building.has_active_hostile_structures_in_zone(zone.id, zone.pos, r, dominant_fac)
+
                         if dominant_fac ~= zone.owner then
                             if zone.owner ~= nil then
-                                -- Owned by another faction: decap toward 0 first
+                                -- Owned by another faction: decap toward 0 first (cannot flip while owner buildings stand)
                                 zone.capturing_faction = nil
-                                zone.progress = math_max(0, (zone.progress or 100) - DECAP_RATE * weight_mult * dt)
-                                if zone.progress <= 0 then
+                                local min_prog = blocked_by_bldg and 5 or 0
+                                zone.progress = math_max(min_prog, (zone.progress or 100) - DECAP_RATE * weight_mult * dt)
+                                if (not blocked_by_bldg) and zone.progress <= 0 then
                                     local old_owner = zone.owner
                                     zone.progress = 0
                                     zone.owner    = nil
@@ -393,7 +397,7 @@ function on_medium_tick(dt)
                                         zone.id, tostring(old_owner), dominant_fac)
                                 end
                             else
-                                -- Neutral: capture toward 100
+                                -- Neutral: capture toward 100 (hold at 95% if hostile major buildings still stand)
                                 if zone.capturing_faction ~= dominant_fac then
                                     zone.capturing_faction = dominant_fac
                                     zone.progress = 0
@@ -402,8 +406,9 @@ function on_medium_tick(dt)
                                     end
                                 end
 
-                                zone.progress = math_min(100, (zone.progress or 0) + CAP_RATE * weight_mult * dt)
-                                if zone.progress >= 100 then
+                                local max_prog = blocked_by_bldg and 95 or 100
+                                zone.progress = math_min(max_prog, (zone.progress or 0) + CAP_RATE * weight_mult * dt)
+                                if (not blocked_by_bldg) and zone.progress >= 100 then
                                     local old_owner = zone.owner
                                     zone.owner             = dominant_fac
                                     zone.capturing_faction = nil

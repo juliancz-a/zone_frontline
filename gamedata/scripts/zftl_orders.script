@@ -234,16 +234,17 @@ end
 -- ---------------------------------------------------------------------------
 -- Core Order Dispatch
 -- ---------------------------------------------------------------------------
-function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
+function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir, target_bldg_uid)
     if not unit_ids or #unit_ids == 0 then return false end
 
     local ctx = {
-        unit_ids  = unit_ids,
-        mode      = mode,
-        dest_lvid = dest_lvid,
-        dest_pos  = dest_pos,
-        target_id = target_id,
-        cancel    = false,
+        unit_ids        = unit_ids,
+        mode            = mode,
+        dest_lvid       = dest_lvid,
+        dest_pos        = dest_pos,
+        target_id       = target_id,
+        target_bldg_uid = target_bldg_uid,
+        cancel          = false,
     }
     zftl_events.emit("zftl_on_before_order_issued", ctx)
     if ctx.cancel then return false end
@@ -412,9 +413,26 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir)
             patrol_b        = patrol_b,
             patrol_leg      = patrol_leg,
             target_id       = ctx.target_id,
+            target_bldg_uid = ctx.target_bldg_uid,
             facing_pos      = fpos,
             issued_tg       = tg,
         })
+
+        if #ctx.unit_ids > 1 and (ctx.mode == "move" or ctx.mode == "attack_move" or ctx.mode == "retreat")
+            and zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode() then
+            local npc_d = level.object_by_id and level.object_by_id(id) or nil
+            if npc_d and npc_d.alive and npc_d:alive() then
+                local cur_lvid = npc_d.level_vertex_id and npc_d:level_vertex_id() or -1
+                local acc = (npc_d.accessible and init_lvid and init_lvid < 4294967295)
+                    and tostring(npc_d:accessible(init_lvid)) or "?"
+                local out_r = npc_d.out_restrictions and tostring(npc_d:out_restrictions() or "") or ""
+                local in_r  = npc_d.in_restrictions and tostring(npc_d:in_restrictions() or "") or ""
+                local wp_n  = order_wps and #order_wps or 0
+                zftl_events.log("orders",
+                    "[PATH_DIAG] id=%d cur_lvid=%d dest=%d acc=%s out_r='%s' in_r='%s' wp=%d",
+                    id, tonumber(cur_lvid) or -1, tonumber(init_lvid) or -1, acc, out_r, in_r, wp_n)
+            end
+        end
     end
 
     zftl_events.emit("zftl_on_order_issued", ctx)
@@ -484,6 +502,42 @@ function issue_context_order(hit, explicit_mode, mods, ui_x, ui_y, facing_dir)
                 return issue_order(combat_ids, "attack_target", elvid, epos, enemy_id)
             end
             return assigned_bounty
+        end
+    end
+
+    -- Check if player right-clicked a hostile enemy building (prop_id / <= 6.0m 3D / <= 42px screen label)
+    if not explicit_mode and zftl_building and zftl_building.find_hostile_building_for_click then
+        local p_fac = zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+        local combat_ids = {}
+        for i = 1, #selected do
+            local uid = selected[i]
+            local h = zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(uid) or nil
+            if not (h and zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role)) then
+                combat_ids[#combat_ids + 1] = uid
+            end
+        end
+        if #combat_ids > 0 then
+            local raw_hit_pos = hit and (hit.pos or hit.snapped_pos) or nil
+            local hit_oid = hit and hit.obj_id or nil
+            local b = zftl_building.find_hostile_building_for_click(raw_hit_pos, hit_oid, ui_x, ui_y, p_fac)
+            if b and b.pos then
+                local rp = b.rally_pos or b.pos
+                local rvec = vector():set(rp.x, rp.y or 0, rp.z)
+                local blvid = (b.rally_lvid and zftl_raycast.is_valid_lvid(b.rally_lvid)) and b.rally_lvid
+                    or (zftl_raycast.find_nearest_lvid and zftl_raycast.find_nearest_lvid(rvec, 12.0))
+                if zftl_raycast.is_valid_lvid(blvid) then
+                    if zftl_input and zftl_input.trigger_ping then
+                        zftl_input.trigger_ping(vector():set(b.pos.x, b.pos.y or 0, b.pos.z), "attack")
+                    end
+                    if zftl_audio and zftl_audio.play_attack then
+                        zftl_audio.play_attack(combat_ids[1])
+                    end
+                    local ok_atk = issue_order(combat_ids, "attack_building", blvid, rvec, nil, nil, b.uid)
+                    zftl_events.log("orders", "Issued ATTACK_BUILDING to %d units -> bldg=%s",
+                        #combat_ids, tostring(b.uid))
+                    return ok_atk
+                end
+            end
         end
     end
 

@@ -106,6 +106,7 @@ local ai_next_goal           = {} -- { [fac] = bldg_type }
 local ai_saving_goal         = {} -- { [fac] = { btype = ..., rubles = ..., supplies = ... } }
 local ai_market_cd           = {} -- { [fac] = tg_ms }
 local squad_retreat_until    = {} -- { [uid] = tg_ms }
+local last_attacked_pos      = {} -- { [fac] = { pos = {x,y,z}, tg = ms, alert_cd = ms } }
 
 -- ---------------------------------------------------------------------------
 -- Normalization & Registry Helpers
@@ -244,6 +245,7 @@ local function reset_state()
     ai_saving_goal      = {}
     ai_market_cd        = {}
     squad_retreat_until = {}
+    last_attacked_pos   = {}
 end
 
 function get_ai_factions()
@@ -811,7 +813,6 @@ local function try_ai_market_trades(fac)
 
     local tg = time_global and time_global() or 0
     if tg < (ai_market_cd[fac] or 0) then return end
-    ai_market_cd[fac] = tg + 12000
 
     local led = zftl_economy.get_ledger(fac)
     if type(led) ~= "table" then return end
@@ -820,13 +821,19 @@ local function try_ai_market_trades(fac)
     local f = tonumber(led.food) or 0
     local a = tonumber(led.artifacts) or 0
 
-    if a >= 1 and r < 800 then
+    local sg = ai_saving_goal[fac]
+    local sg_rubles = sg and (tonumber(sg.rubles) or 0) or 0
+    local need_rubles = (sg_rubles > 0) and math_max(600, sg_rubles) or 1500
+    ai_market_cd[fac] = tg + ((sg_rubles > 0 and s > 350 and r < need_rubles) and 6000 or 12000)
+
+    if a >= 1 and r < need_rubles then
         if zftl_economy.execute_trade(fac, "sell_artifacts") then
             zftl_events.debug_log("factions", "AI '%s' traded artifact for rubles.", fac)
         end
-    elseif (s > 400 and r < 1800) or (s > 260 and r < 600) then
+    elseif (s > 350 and r < need_rubles) or (s > 260 and r < 600) then
         if zftl_economy.execute_trade(fac, "sell_supplies") then
-            zftl_events.debug_log("factions", "AI '%s' sold excess supplies (%d) for rubles.", fac, s)
+            zftl_events.debug_log("factions", "AI '%s' sold excess supplies (%d) for rubles (goal=%d).",
+                fac, s, need_rubles)
         end
     elseif f < 12 and r > 900 then
         if zftl_economy.execute_trade(fac, "buy_food") then
@@ -1115,12 +1122,12 @@ local function ai_step_building_and_tech(fac, timer, preset)
                     end
                 end
 
-                -- Pass 1: strict priority build order (barracks -> trader_post -> workshop -> watchtower)
-                -- Save resources for the next missing core structure rather than falling through to watchtowers.
+                -- Pass 1a: essential base foundation (barracks -> trader_post)
                 local all_core_built = true
                 if not built_handle and not saving_goal then
-                    for i = 1, #BUILD_PRIORITY do
-                        local btype = BUILD_PRIORITY[i]
+                    local early_core = { "barracks", "trader_post" }
+                    for i = 1, #early_core do
+                        local btype = early_core[i]
                         if (existing_counts[btype] or 0) < 1 then
                             all_core_built = false
                             next_goal = btype
@@ -1153,7 +1160,8 @@ local function ai_step_building_and_tech(fac, timer, preset)
                     end
                 end
 
-                -- Pass 1.5 (Expansion): Once core barracks + trader_post exist, construct Forward HQ on conquered settlement zones!
+                -- Pass 1b (Expansion Priority): Once barracks + trader_post exist and we own a second settlement
+                -- zone with a free HQ socket (Farmstead / Car Park), prioritize Forward HQ BEFORE workshop!
                 if not built_handle and not saving_goal
                     and (existing_counts["barracks"] or 0) >= 1
                     and (existing_counts["trader_post"] or 0) >= 1
@@ -1167,6 +1175,8 @@ local function ai_step_building_and_tech(fac, timer, preset)
                             if handle then
                                 built_handle = handle
                                 build_status = "built"
+                            else
+                                build_status = "place_failed"
                             end
                         else
                             build_status = "saving_for:hq_forward"
@@ -1175,6 +1185,43 @@ local function ai_step_building_and_tech(fac, timer, preset)
                                 rubles   = tonumber(fhq_tpl.cost_rubles) or 0,
                                 supplies = tonumber(fhq_tpl.cost_supplies) or 0,
                             }
+                        end
+                    end
+                end
+
+                -- Pass 1c: remaining core structures (workshop -> watchtower)
+                if not built_handle and not saving_goal then
+                    local late_core = { "workshop", "watchtower" }
+                    for i = 1, #late_core do
+                        local btype = late_core[i]
+                        if (existing_counts[btype] or 0) < 1 then
+                            all_core_built = false
+                            next_goal = btype
+                            local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
+                                nil
+                            local sock = find_socket_for_type(avail_sockets, btype)
+                            if not sock then
+                                build_status = "no_socket"
+                            elseif tpl and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
+                                local handle = zftl_building.place_socket_building(fac, sock.id, btype)
+                                if handle then
+                                    built_handle = handle
+                                    build_status = "built"
+                                    break
+                                else
+                                    build_status = "place_failed"
+                                end
+                            else
+                                build_status = "saving_for:" .. tostring(btype)
+                                if tpl then
+                                    saving_goal = {
+                                        btype    = btype,
+                                        rubles   = tonumber(tpl.cost_rubles) or 0,
+                                        supplies = tonumber(tpl.cost_supplies) or 0,
+                                    }
+                                end
+                                break
+                            end
                         end
                     end
                 end
@@ -1229,7 +1276,13 @@ local function ai_step_building_and_tech(fac, timer, preset)
         end
     else
         if zftl_ai_trace and zftl_ai_trace.set_build_telemetry then
-            zftl_ai_trace.set_build_telemetry(fac, "none", "cooldown")
+            local sg = ai_saving_goal[fac]
+            local ng = ai_next_goal[fac]
+            if sg and ng and ng ~= "none" then
+                zftl_ai_trace.set_build_telemetry(fac, ng, "saving_for:" .. tostring(ng))
+            else
+                zftl_ai_trace.set_build_telemetry(fac, tostring(ng or "none"), "cooldown")
+            end
         end
     end
 
@@ -1800,10 +1853,78 @@ local function update_ai_intel(fac)
     end
 end
 
+function report_under_attack(fac, pos)
+    local f = normalize_faction(fac)
+    if not (f and ai_timers[f] and pos and pos.x and pos.y and pos.z) then return end
+    local tg = time_global and time_global() or 0
+    local p = { x = pos.x, y = pos.y, z = pos.z }
+    worker_death_cd[f]   = math_max(worker_death_cd[f] or 0, 14.0)
+    worker_threat_pos[f] = p
+
+    local entry = last_attacked_pos[f] or { alert_cd = 0 }
+    entry.pos = p
+    entry.tg  = tg
+    last_attacked_pos[f] = entry
+
+    if tg < (entry.alert_cd or 0) then
+        return
+    end
+    entry.alert_cd = tg + 4000
+
+    if not (zftl_units and zftl_units.get_faction_handles and zftl_orders and zftl_orders.issue_order) then
+        return
+    end
+    local lvid, vec = resolve_dest_lvid_and_vec(p, nil)
+    if not (lvid and vec) then return end
+
+    local best_mids, best_d2 = nil, 120.0 * 120.0
+    local handles = zftl_units.get_faction_handles(f) or {}
+    for i = 1, #handles do
+        local h = handles[i]
+        if h and not ALL_WORKER_ROLES[h.role] and type(h.member_ids) == "table" and #h.member_ids > 0 then
+            local rep_pos = nil
+            local eligible = true
+            for m = 1, #h.member_ids do
+                local mid = h.member_ids[m]
+                local obj = level and level.object_by_id and level.object_by_id(mid) or nil
+                if obj and obj:alive() then
+                    rep_pos = rep_pos or obj:position()
+                    local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(mid) or nil
+                    if ord and (not ord.arrived) and ord.mode ~= "patrol" then
+                        eligible = false
+                        break
+                    end
+                    if obj.best_enemy and obj:best_enemy() then
+                        eligible = false
+                        break
+                    end
+                end
+            end
+            if eligible and rep_pos then
+                local d2 = dist_sqr_3d(rep_pos, p)
+                if d2 <= best_d2 then
+                    best_d2   = d2
+                    best_mids = h.member_ids
+                end
+            end
+        end
+    end
+
+    if best_mids then
+        zftl_orders.issue_order(best_mids, "attack_move", lvid, vec)
+        zftl_events.debug_log("factions", "AI '%s' diverting squad to defend worker/base at (%.1f, %.1f).",
+            f, p.x, p.z)
+    end
+end
+
 local function on_building_attacked(b, dmg, killer_id)
-    if not initialized or not b or not b.faction_id or not killer_id then return end
+    if not initialized or not b or not b.faction_id then return end
     local fac = normalize_faction(b.faction_id)
     if not fac or not ai_timers[fac] then return end
+    if b.pos then
+        report_under_attack(fac, b.pos)
+    end
+    if not killer_id then return end
     local afac = zftl_units and zftl_units.get_npc_faction and zftl_units.get_npc_faction(killer_id) or nil
     if not afac and level and level.object_by_id then
         local aobj = level.object_by_id(killer_id)

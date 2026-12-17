@@ -38,7 +38,8 @@ local npc_orders   = {}
 -- Idle stance anchors (for defensive / stand_ground when no active order exists)
 local idle_anchors = {}
 -- One-time space-restrictor cleanup cache for online zftl_managed stalkers
-local cleared_restr = {}
+local cleared_restr  = {}
+local last_restr_sweep_tg = 0
 
 local INVALID_LVID             = 4294967295
 local ARRIVAL_DIST_SQR         = 2.25 * 2.25
@@ -61,33 +62,58 @@ local REPATH_INTERVAL_MS     = 1800
 
 local FAST_SET_EXTRA = { fast_set = true }
 
-local function ensure_restrictions_cleared(npc, force)
+local function strip_all_npc_restrictions(npc, clear_anim)
     if not (npc and IsStalker and IsStalker(npc) and type(npc.alive) == "function" and npc:alive()) then
-        return
+        return false
     end
     local id = npc:id()
-    if (not force) and cleared_restr[id] then
-        return
-    end
-    cleared_restr[id] = true
     if db and db.storage and db.storage[id] and db.storage[id].anomaly_evader then
         db.storage[id].anomaly_evader.disabled = true
     end
+    local had_restr = false
     pcall(function()
-        if npc.remove_all_restrictions then
-            npc:remove_all_restrictions()
-        elseif npc.in_restrictions and npc.remove_restrictions then
-            local inr = npc:in_restrictions()
-            if type(inr) == "string" and inr ~= "" then
-                npc:remove_restrictions("", inr)
+        local out_r = npc.out_restrictions and npc:out_restrictions() or ""
+        local in_r  = npc.in_restrictions and npc:in_restrictions() or ""
+        if (out_r and out_r ~= "") or (in_r and in_r ~= "") then
+            had_restr = true
+            if npc.remove_restrictions then
+                npc:remove_restrictions(out_r or "", in_r or "")
             end
         end
+        if npc.remove_all_restrictions then
+            npc:remove_all_restrictions()
+        end
     end)
+    if clear_anim or had_restr then
+        pcall(function() npc:clear_animations() end)
+    end
+    return had_restr
+end
+
+local function reset_state_mgr_for_move(npc)
+    if not npc then return end
+    local id = npc:id()
+    local st = db and db.storage and db.storage[id]
+    local sm = st and st.state_mgr
+    if sm then
+        sm.target_state    = "idle"
+        sm.animation_state = nil
+        sm.alife           = false
+        if sm.animstate and sm.animstate.set_state then
+            pcall(function() sm.animstate:set_state("idle", true) end)
+        end
+    end
 end
 
 local function send_npc_to_dest(npc, nav_lvid, nav_pos)
     if not (npc and nav_lvid and nav_lvid < INVALID_LVID) then return nil, nil end
-    ensure_restrictions_cleared(npc, false)
+    local id = npc:id()
+    if not cleared_restr[id] then
+        cleared_restr[id] = true
+        strip_all_npc_restrictions(npc, true)
+    else
+        strip_all_npc_restrictions(npc, false)
+    end
 
     local target_vec = nav_pos or level.vertex_position(nav_lvid)
     local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, nav_lvid, "zftl_order")
@@ -100,7 +126,7 @@ local function send_npc_to_dest(npc, nav_lvid, nav_pos)
 
     -- Resolved collapsed back near npc:position() (> 3.5m from intended target).
     -- Preserve intended destination and command direct AI-mesh navigation after stripping restrictions.
-    ensure_restrictions_cleared(npc, true)
+    strip_all_npc_restrictions(npc, true)
     pcall(function()
         npc:set_dest_level_vertex_id(nav_lvid)
     end)
@@ -388,6 +414,58 @@ end
 -- Forward-declared helper so kick_npc_immediately and act_zftl_order can share it cleanly
 local can_yield_to_combat
 
+local target_vel_cache = {} -- { [target_id] = { x, y, z, t, vx, vy, vz } }
+local RANK_SKILL = {
+    [1] = 0.60, -- novice
+    [2] = 0.78, -- experienced
+    [3] = 0.92, -- veteran
+    [4] = 1.00, -- master
+}
+local RANK_NAME_TO_TIER = {
+    novice      = 1,
+    trainee     = 1,
+    experienced = 2,
+    professional = 2,
+    veteran     = 3,
+    expert      = 3,
+    master      = 4,
+    legend      = 4,
+}
+
+local function track_target_velocity(tid, pos, tg)
+    if not (tid and pos and tg) then return 0, 0, 0 end
+    local prev = target_vel_cache[tid]
+    if not prev then
+        target_vel_cache[tid] = { x = pos.x, y = pos.y, z = pos.z, t = tg, vx = 0, vy = 0, vz = 0 }
+        return 0, 0, 0
+    end
+    local dt_ms = tg - (prev.t or tg)
+    if dt_ms >= 50 then
+        if dt_ms > 1500 then
+            prev.x, prev.y, prev.z, prev.t = pos.x, pos.y, pos.z, tg
+            prev.vx, prev.vy, prev.vz = 0, 0, 0
+            return 0, 0, 0
+        end
+        local dt_s = dt_ms * 0.001
+        local raw_vx = (pos.x - prev.x) / dt_s
+        local raw_vz = (pos.z - prev.z) / dt_s
+        local spd = math.sqrt(raw_vx * raw_vx + raw_vz * raw_vz)
+        if spd > 16.0 then
+            -- Ignore sudden teleports
+            raw_vx, raw_vz = 0, 0
+        elseif spd > 7.5 then
+            local sc = 7.5 / spd
+            raw_vx = raw_vx * sc
+            raw_vz = raw_vz * sc
+        end
+        local a = 0.45
+        prev.vx = (prev.vx or 0) + a * (raw_vx - (prev.vx or 0))
+        prev.vz = (prev.vz or 0) + a * (raw_vz - (prev.vz or 0))
+        prev.x, prev.y, prev.z, prev.t = pos.x, pos.y, pos.z, tg
+    end
+    return prev.vx or 0, prev.vy or 0, prev.vz or 0
+end
+
 -- Direct-fire execution owned 100% by zftl_ai_scheme (NEVER calls state_mgr.set_state while
 -- firing, so set_sight(look.fire_point, ...) is never overwritten and player units never
 -- surrender control to C++ NATIVE_COMBAT).
@@ -397,10 +475,38 @@ local function execute_direct_fire(npc, target, prefer_crouch)
         return false
     end
     local id = npc:id()
+    local tid = target:id()
+    local tg = time_global and time_global() or 0
     local state_tbl = npc_orders[id] or idle_anchors[id]
     local is_mon = IsMonster and IsMonster(target)
-    local d2 = npc:position():distance_to_sqr(target:position())
+    local tpos = target:position()
+    local d2 = npc:position():distance_to_sqr(tpos)
     local clear_shot = (d2 <= CLOSE_ENGAGE_SQR) or has_los(npc, target)
+    local vx, _, vz = track_target_velocity(tid, tpos, tg)
+
+    local tier = 1
+    local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(id) or nil
+    if h and tonumber(h.rank_tier) then
+        tier = tonumber(h.rank_tier)
+    elseif ranks and ranks.get_obj_rank_name then
+        local rname = ranks.get_obj_rank_name(npc)
+        tier = RANK_NAME_TO_TIER[tostring(rname or "")] or 1
+    end
+    local skill = RANK_SKILL[tier] or 0.60
+    local dist = math.sqrt(math.max(0.01, d2))
+    local lead_t = math.min(0.36, math.max(0.08, dist / 85.0 + 0.12))
+
+    local jx, jz = 0, 0
+    local jit_amp = (tier >= 3) and 0.05 or 0.12
+    if state_tbl then
+        if not state_tbl.jitter_tg or tg >= state_tbl.jitter_tg then
+            state_tbl.jitter_tg = tg + 350
+            state_tbl.jitter_x  = (math.random() * 2.0 - 1.0) * jit_amp
+            state_tbl.jitter_z  = (math.random() * 2.0 - 1.0) * jit_amp
+        end
+        jx = state_tbl.jitter_x or 0
+        jz = state_tbl.jitter_z or 0
+    end
 
     local ok = pcall(function()
         npc:set_desired_position()
@@ -415,8 +521,7 @@ local function execute_direct_fire(npc, target, prefer_crouch)
                 aim_pt = target:center()
             end
             if not aim_pt then
-                local tp = target:position()
-                aim_pt = vector():set(tp.x, tp.y + 0.45, tp.z)
+                aim_pt = vector():set(tpos.x, tpos.y + 0.45, tpos.z)
             end
         else
             if target.bone_position then
@@ -427,24 +532,28 @@ local function execute_direct_fire(npc, target, prefer_crouch)
                 aim_pt = target:center()
             end
             if not aim_pt then
-                local tp = target:position()
-                aim_pt = vector():set(tp.x, tp.y + 1.1, tp.z)
+                aim_pt = vector():set(tpos.x, tpos.y + 1.1, tpos.z)
             end
         end
 
-        npc:set_sight(look.fire_point, aim_pt)
+        local lead_pt = vector():set(
+            aim_pt.x + vx * lead_t * skill + jx,
+            aim_pt.y,
+            aim_pt.z + vz * lead_t * skill + jz
+        )
+        npc:set_sight(look.fire_point, lead_pt)
 
         local npos = npc:position()
         local ndir = npc:direction()
-        local tx = aim_pt.x - npos.x
-        local tz = aim_pt.z - npos.z
+        local tx = lead_pt.x - npos.x
+        local tz = lead_pt.z - npos.z
         local len_t = math.sqrt(tx * tx + tz * tz)
         local len_d = math.sqrt((ndir.x or 0) * (ndir.x or 0) + (ndir.z or 0) * (ndir.z or 0))
         local aligned = true
         if len_t > 0.05 and len_d > 0.05 then
             local cos_a = ((ndir.x * tx) + (ndir.z * tz)) / (len_t * len_d)
-            -- Require horizontal facing within <= 18 deg before pulling the trigger
-            aligned = (cos_a >= 0.9510565)
+            -- Require horizontal facing within <= 22 deg so units fire smoothly while tracking laterally moving targets
+            aligned = (cos_a >= 0.92718385)
         end
 
         local wpn = npc:best_weapon()
@@ -453,7 +562,7 @@ local function execute_direct_fire(npc, target, prefer_crouch)
             if (not aligned) or (not clear_shot) or (mag and mag <= 0) then
                 npc:set_item(object.aim1, wpn)
             else
-                npc:set_item(object.fire1, wpn, is_mon and 4 or 3, 120)
+                npc:set_item(object.fire1, wpn, is_mon and 5 or 4, 90)
             end
         end
     end)
@@ -464,7 +573,7 @@ local function execute_direct_fire(npc, target, prefer_crouch)
 
     if state_tbl then
         state_tbl.direct_fire_active = true
-        state_tbl.firing_target_id   = target:id()
+        state_tbl.firing_target_id   = tid
     end
     spot_enemy(npc, target)
     return true
@@ -479,13 +588,8 @@ local function kick_npc_immediately(npc, ord)
 
     local stance = get_stance(npc:id())
 
-    -- Always break campfire / sitting / idle animations immediately
-    pcall(function()
-        npc:clear_animations()
-    end)
-
-    -- Clear vanilla Anomaly space restrictors & anomaly_evader on zftl_managed stalkers
-    ensure_restrictions_cleared(npc, false)
+    -- Always break campfire / sitting / idle animations & strip base/dynamic restrictions immediately
+    strip_all_npc_restrictions(npc, true)
 
     local is_cmd = is_player_commandable(npc)
 
@@ -533,6 +637,36 @@ local function kick_npc_immediately(npc, ord)
         elseif be and be:alive() and is_ready_to_shoot_target(npc, be) then
             ord.needs_kick = false
             return
+        end
+    end
+
+    -- ATTACK BUILDING: if already within 22m with horizontal LOS, engage cleanly on frame 1
+    if ord.mode == "attack_building" and ord.target_bldg_uid and zftl_building and zftl_building.get_building then
+        local b = zftl_building.get_building(ord.target_bldg_uid)
+        if b and (b.hp or 0) > 0 and b.pos then
+            local np = npc:position()
+            local dx = (b.pos.x or 0) - np.x
+            local dz = (b.pos.z or 0) - np.z
+            if (dx * dx + dz * dz) <= (22.0 * 22.0) then
+                local b_los = vector():set(b.pos.x, (b.pos.y or 0) + 1.5, b.pos.z)
+                local clear_b = true
+                if ray_pick and rq_target and rq_target.rqtStatic then
+                    local ox, oy, oz = np.x, np.y + 1.4, np.z
+                    local lx, ly, lz = b_los.x - ox, b_los.y - oy, b_los.z - oz
+                    local ldist = math.sqrt(lx * lx + ly * ly + lz * lz)
+                    if ldist > 1.5 then
+                        local rp = ray_pick(vector():set(ox, oy, oz), vector():set(lx / ldist, ly / ldist, lz / ldist),
+                            ldist - 0.85, rq_target.rqtStatic, npc)
+                        if rp and rp:query() then
+                            clear_b = false
+                        end
+                    end
+                end
+                if clear_b then
+                    ord.needs_kick = false
+                    return
+                end
+            end
         end
     end
 
@@ -585,6 +719,7 @@ local function kick_npc_immediately(npc, ord)
         ord.los_lost_since_tg = nil
     end
     if dest_lvid and dest_lvid < INVALID_LVID then
+        reset_state_mgr_for_move(npc)
         npc:set_desired_position()
         npc:set_desired_direction()
         npc:set_path_type(game_object.level_path)
@@ -612,6 +747,7 @@ function set_npc_order(npc_id, order)
         order.stuck_tg   = time_global() + 3800
         local npc = level.object_by_id(npc_id)
         if npc and npc:alive() then
+            strip_all_npc_restrictions(npc, true)
             order.last_check_pos = vector():set(npc:position())
             if order.mode == "move" or order.mode == "retreat" then
                 stop_firing_immediately(npc)
@@ -670,9 +806,10 @@ end
 
 local function cleanup_npc_caches(npc_id)
     if npc_id then
-        npc_orders[npc_id] = nil
-        idle_anchors[npc_id] = nil
-        cleared_restr[npc_id] = nil
+        npc_orders[npc_id]       = nil
+        idle_anchors[npc_id]     = nil
+        cleared_restr[npc_id]    = nil
+        target_vel_cache[npc_id] = nil
     end
 end
 
@@ -819,31 +956,44 @@ local function find_unwedge_vertex(cur_pos, dest_pos, cur_lvid, failed_lvids)
     local len = math.sqrt(dx * dx + dz * dz)
     local probe = vector():set(cur_pos.x, cur_pos.y, cur_pos.z)
     if len > 0.5 then
-        local step = math.min(3.5, len * 0.5)
+        local step = math.min(4.75, len * 0.5)
         probe.x = cur_pos.x + (dx / len) * step
         probe.z = cur_pos.z + (dz / len) * step
     end
-    local nverts = level.get_nearby_vertices(probe, 5.0)
+    local nverts = level.get_nearby_vertices(probe, 4.5)
     if type(nverts) ~= "table" then return nil, nil end
 
     local best_lvid, best_pos, best_d2 = nil, nil, math.huge
+    local fb_lvid, fb_pos, fb_d2 = nil, nil, math.huge
     for nv, _ in pairs(nverts) do
         if nv and nv < INVALID_LVID and nv ~= cur_lvid and not (failed_lvids and failed_lvids[nv]) then
             local vp = level.vertex_position(nv)
             if vp and math.abs(vp.y - cur_pos.y) <= 2.5 then
                 local cd2 = vp:distance_to_sqr(cur_pos)
-                if cd2 >= (1.5 * 1.5) and cd2 <= (6.0 * 6.0) and is_clear_open_vertex(cur_pos, vp) then
+                if cd2 >= (3.5 * 3.5) and cd2 <= (6.0 * 6.0) then
                     local d2 = vp:distance_to_sqr(ref)
-                    if d2 < best_d2 then
-                        best_d2   = d2
-                        best_lvid = nv
-                        best_pos  = vp
+                    if is_clear_open_vertex(cur_pos, vp) then
+                        if d2 < best_d2 then
+                            best_d2   = d2
+                            best_lvid = nv
+                            best_pos  = vp
+                        end
+                    elseif (not zftl_building or not zftl_building.is_clear_sky
+                        or zftl_building.is_clear_sky({ x = vp.x, y = vp.y, z = vp.z }, 1.4)) then
+                        if d2 < fb_d2 then
+                            fb_d2   = d2
+                            fb_lvid = nv
+                            fb_pos  = vp
+                        end
                     end
                 end
             end
         end
     end
-    return best_lvid, best_pos
+    if best_lvid then
+        return best_lvid, best_pos
+    end
+    return fb_lvid, fb_pos
 end
 
 local function find_escape_open_vertex(cur_pos, dest_pos, cur_lvid, failed_lvids)
@@ -919,9 +1069,10 @@ function force_unstick(npc_id, allow_nudge)
 end
 
 function clear_all_orders()
-    npc_orders    = {}
-    idle_anchors  = {}
-    cleared_restr = {}
+    npc_orders       = {}
+    idle_anchors     = {}
+    cleared_restr    = {}
+    target_vel_cache = {}
 end
 
 function save_state(st)
@@ -1000,16 +1151,33 @@ end
 -- Periodic awareness tick (10 Hz from zftl_core): ensures RTS units actively
 -- notice flanking dogs/bandits according to stance and complete queued attack_targets.
 function on_fast_tick()
-    -- Strip vanilla space restrictors once per online zftl_managed stalker as soon as they enter world
+    -- Strip vanilla base/dynamic space restrictors on first online tick & periodically every 2.0s
     if zftl_units and zftl_units.get_all_handles and level and level.object_by_id then
+        local tg_now = time_global and time_global() or 0
+        local do_sweep = (tg_now >= last_restr_sweep_tg)
+        if do_sweep then
+            last_restr_sweep_tg = tg_now + 2000
+        end
         for _, h in pairs(zftl_units.get_all_handles()) do
             if h and type(h.member_ids) == "table" then
                 for i = 1, #h.member_ids do
                     local nid = h.member_ids[i]
-                    if nid and not cleared_restr[nid] then
-                        local obj = level.object_by_id(nid)
-                        if obj then
-                            ensure_restrictions_cleared(obj, false)
+                    if nid then
+                        local needs = (not cleared_restr[nid])
+                        if needs or do_sweep then
+                            local obj = level.object_by_id(nid)
+                            if obj and IsStalker and IsStalker(obj) and type(obj.alive) == "function" and obj:alive() then
+                                if needs then
+                                    cleared_restr[nid] = true
+                                    strip_all_npc_restrictions(obj, true)
+                                else
+                                    local out_r = obj.out_restrictions and obj:out_restrictions() or ""
+                                    local in_r  = obj.in_restrictions and obj:in_restrictions() or ""
+                                    if (out_r and out_r ~= "") or (in_r and in_r ~= "") then
+                                        strip_all_npc_restrictions(obj, true)
+                                    end
+                                end
+                            end
                         end
                     end
                 end
@@ -1268,9 +1436,13 @@ function act_zftl_order:initialize()
     local npc = self.object
     local ord = npc_orders[npc:id()]
     if ord then
+        if ord.mode ~= "work" and ord.mode ~= "hold" then
+            reset_state_mgr_for_move(npc)
+        end
         kick_npc_immediately(npc, ord)
         ord.needs_kick = false
     else
+        reset_state_mgr_for_move(npc)
         npc:set_desired_position()
         npc:set_desired_direction()
         npc:set_path_type(game_object.level_path)
@@ -1349,6 +1521,36 @@ function act_zftl_order:execute()
     end
 
     -- Task-Locked Work Animation (Salvaging, Building, Scanning, Butchering)
+    -- ATTACK BUILDING: if already within 22m with horizontal LOS, engage cleanly on frame 1
+    if ord.mode == "attack_building" and ord.target_bldg_uid and zftl_building and zftl_building.get_building then
+        local b = zftl_building.get_building(ord.target_bldg_uid)
+        if b and (b.hp or 0) > 0 and b.pos then
+            local np = npc:position()
+            local dx = (b.pos.x or 0) - np.x
+            local dz = (b.pos.z or 0) - np.z
+            if (dx * dx + dz * dz) <= (22.0 * 22.0) then
+                local b_los = vector():set(b.pos.x, (b.pos.y or 0) + 1.5, b.pos.z)
+                local clear_b = true
+                if ray_pick and rq_target and rq_target.rqtStatic then
+                    local ox, oy, oz = np.x, np.y + 1.4, np.z
+                    local lx, ly, lz = b_los.x - ox, b_los.y - oy, b_los.z - oz
+                    local ldist = math.sqrt(lx * lx + ly * ly + lz * lz)
+                    if ldist > 1.5 then
+                        local rp = ray_pick(vector():set(ox, oy, oz), vector():set(lx / ldist, ly / ldist, lz / ldist),
+                            ldist - 0.85, rq_target.rqtStatic, npc)
+                        if rp and rp:query() then
+                            clear_b = false
+                        end
+                    end
+                end
+                if clear_b then
+                    ord.needs_kick = false
+                    return
+                end
+            end
+        end
+    end
+
     if ord.mode == "work" then
         local anim = ord.work_anim or "pickup_crouch"
         local look = ord.look_pos and { look_position = ord.look_pos } or nil
@@ -1423,8 +1625,8 @@ function act_zftl_order:execute()
         end
     end
 
-    -- Persistent Building Siege Focus: within 18m of live hostile building (no defenders in 22m LOS),
-    -- plant feet, face building, fire, and apply active demolition damage until destroyed!
+    -- Persistent Building Siege Focus: within 22m with horizontal LOS to building (+1.5m),
+    -- plant feet, face b.pos + (0,1.4,0), fire bursts, and apply deterministic weapon/rank DPS every 0.5s!
     if (ord.mode == "attack_building" or ord.mode == "attack_move") and ord.target_bldg_uid
         and zftl_building and zftl_building.get_building then
         local b = zftl_building.get_building(ord.target_bldg_uid)
@@ -1444,7 +1646,13 @@ function act_zftl_order:execute()
             else
                 ord.target_bldg_uid = nil
                 if ord.mode == "attack_building" then
-                    ord.mode = "attack_move"
+                    local lvid = npc:level_vertex_id()
+                    ord.mode        = "hold"
+                    ord.target_lvid = (lvid and lvid < INVALID_LVID) and lvid or ord.target_lvid
+                    ord.target_pos  = vector():set(npc:position())
+                    ord.arrived     = true
+                    ord.pending_done = true
+                    return
                 end
             end
         elseif b.pos then
@@ -1452,24 +1660,69 @@ function act_zftl_order:execute()
             local dx = (b.pos.x or 0) - np.x
             local dz = (b.pos.z or 0) - np.z
             local bd2 = dx * dx + dz * dz
-            if bd2 <= (18.0 * 18.0) and not has_hostile_stalker_defender_near(npc, 22.0 * 22.0) then
-                ord.siege_active = true
-                ord.stuck_stage  = 0
-                local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.2, b.pos.z)
-                npc:set_desired_position()
-                state_mgr.set_state(npc, "threat_fire", nil, nil, { look_position = b_aim }, FAST_SET_EXTRA)
-                pcall(function()
-                    npc:set_sight(look.fire_point, b_aim)
-                    local wpn = npc:best_weapon()
-                    if wpn then npc:set_item(object.fire1, wpn) end
-                end)
-                local siege_dt = 0.12
-                if ord.last_siege_tg then
-                    siege_dt = math.max(0.05, math.min(0.5, (tg - ord.last_siege_tg) * 0.001))
+            local in_siege_range = (bd2 <= (22.0 * 22.0))
+            local defender_busy = (ord.mode ~= "attack_building") and has_hostile_stalker_defender_near(npc, 22.0 * 22.0)
+            local los_ok = false
+            if in_siege_range and (not defender_busy) then
+                los_ok = true
+                if ray_pick and rq_target and rq_target.rqtStatic then
+                    local b_los = vector():set(b.pos.x, (b.pos.y or 0) + 1.5, b.pos.z)
+                    local ox, oy, oz = np.x, np.y + 1.4, np.z
+                    local lx, ly, lz = b_los.x - ox, b_los.y - oy, b_los.z - oz
+                    local ldist = math.sqrt(lx * lx + ly * ly + lz * lz)
+                    if ldist > 1.5 then
+                        local rp = ray_pick(vector():set(ox, oy, oz), vector():set(lx / ldist, ly / ldist, lz / ldist),
+                            ldist - 0.85, rq_target.rqtStatic, npc)
+                        if rp and rp:query() then
+                            los_ok = false
+                        end
+                    end
                 end
-                ord.last_siege_tg = tg
-                if zftl_building.apply_active_siege_damage then
-                    zftl_building.apply_active_siege_damage(b.uid, id, siege_dt)
+            end
+            if in_siege_range and (not defender_busy) and los_ok then
+                ord.siege_active       = true
+                ord.stuck_stage        = 0
+                ord.direct_fire_active = true
+                ord.firing_target_id   = b.uid
+                local b_aim = vector():set(b.pos.x, (b.pos.y or 0) + 1.4, b.pos.z)
+                pcall(function()
+                    npc:set_desired_position()
+                    npc:set_desired_direction()
+                    npc:set_movement_type(move.stand)
+                    npc:set_body_state(move.standing)
+                    npc:set_mental_state(anim.danger)
+                    npc:set_sight(look.fire_point, b_aim)
+
+                    local ndir = npc:direction()
+                    local len_t = math.sqrt(dx * dx + dz * dz)
+                    local len_d = math.sqrt((ndir.x or 0) * (ndir.x or 0) + (ndir.z or 0) * (ndir.z or 0))
+                    local aligned = true
+                    if len_t > 0.05 and len_d > 0.05 then
+                        local cos_a = ((ndir.x * dx) + (ndir.z * dz)) / (len_t * len_d)
+                        aligned = (cos_a >= 0.92718385)
+                    end
+                    local wpn = npc:best_weapon()
+                    if wpn then
+                        local mag = wpn.get_ammo_in_magazine and wpn:get_ammo_in_magazine() or 1
+                        if (not aligned) or (mag and mag <= 0) then
+                            npc:set_item(object.aim1, wpn)
+                        else
+                            npc:set_item(object.fire1, wpn, 4, 90)
+                        end
+                    end
+                end)
+
+                if tg >= (ord.next_siege_dmg_tg or 0) then
+                    ord.next_siege_dmg_tg = tg + 500
+                    local tier = 1
+                    local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(id) or nil
+                    if h and tonumber(h.rank_tier) then
+                        tier = tonumber(h.rank_tier)
+                    end
+                    local base_dps = 18.0 + tier * 5.0
+                    if zftl_building.apply_active_siege_damage then
+                        zftl_building.apply_active_siege_damage(b.uid, id, 0.5, base_dps)
+                    end
                 end
                 return
             else
@@ -1699,6 +1952,9 @@ function act_zftl_order:execute()
                     end
                 end
             elseif stage == 2 then
+                -- Re-strip any dynamic restrictions at >= 2 stuck cycles (~7.6s) before detouring
+                strip_all_npc_restrictions(npc, true)
+                reset_state_mgr_for_move(npc)
                 local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, -1, 3.8, ord.failed_lvids)
                 if dlvid and dpos then
                     ord.detour_lvid = dlvid
@@ -1797,10 +2053,13 @@ function act_zftl_order:execute()
                         return
                     end
                 else
+                    strip_all_npc_restrictions(npc, true)
                     local ulvid, upos = find_unwedge_vertex(cur_pos, dest_pos, npc:level_vertex_id(), ord.failed_lvids)
                     if ulvid and upos then
                         if npc.set_npc_position then
                             pcall(function() npc:set_npc_position(upos) end)
+                        elseif alife and alife().teleport_object and npc.game_vertex_id then
+                            pcall(function() alife():teleport_object(id, npc:game_vertex_id(), ulvid, upos) end)
                         end
                         send_npc_to_dest(npc, dest_lvid, dest_pos)
                     end
@@ -2088,8 +2347,52 @@ local function on_monster_before_hit(monster, shit, bone_id, flags)
     end
 end
 
+local function on_npc_net_spawn(npc, se_obj)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+    if npc and IsStalker and IsStalker(npc) and zftl_units and zftl_units.get_handle_by_npc
+        and zftl_units.get_handle_by_npc(npc:id()) then
+        cleared_restr[npc:id()] = true
+        strip_all_npc_restrictions(npc, true)
+    end
+end
+
+local rm_hooked = false
+local function hook_restrictor_manager()
+    if rm_hooked then return end
+    if restrictor_manager and restrictor_manager.CRestrictorManager then
+        rm_hooked = true
+        local cls = restrictor_manager.CRestrictorManager
+        local orig_add = cls.add_restrictions
+        if type(orig_add) == "function" then
+            cls.add_restrictions = function(self, out_r, in_r)
+                local obj = self and self.object
+                if obj and zftl_core and zftl_core.is_active and zftl_core.is_active()
+                    and zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(obj:id()) then
+                    strip_all_npc_restrictions(obj, false)
+                    return
+                end
+                return orig_add(self, out_r, in_r)
+            end
+        end
+        local orig_reset = cls.reset_restrictions
+        if type(orig_reset) == "function" then
+            cls.reset_restrictions = function(self, st, section)
+                local obj = self and self.object
+                if obj and zftl_core and zftl_core.is_active and zftl_core.is_active()
+                    and zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(obj:id()) then
+                    strip_all_npc_restrictions(obj, false)
+                    return
+                end
+                return orig_reset(self, st, section)
+            end
+        end
+    end
+end
+
 function on_game_start()
     register_scheme()
+    hook_restrictor_manager()
+    RegisterScriptCallback("npc_on_net_spawn", on_npc_net_spawn)
     RegisterScriptCallback("npc_on_death_callback", on_npc_death)
     RegisterScriptCallback("npc_on_net_destroy", on_npc_destroy)
     RegisterScriptCallback("on_enemy_eval", on_enemy_eval)

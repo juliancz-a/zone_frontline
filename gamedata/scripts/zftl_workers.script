@@ -185,6 +185,7 @@ end
 
 -- Internal guard so our own issue_order() calls don't cancel the worker's task
 local issuing_internal_order = false
+local flee_state_by_npc = {} -- { [npc_id] = { flee_until, faction_id, cornered, retreating, prev_stance, next_retreat_tg, next_cmd_tg } }
 
 -- ---------------------------------------------------------------------------
 -- Geometry & Vector Helpers (No userdata persisted)
@@ -2066,6 +2067,9 @@ function get_trader_bonus(faction_id)
 end
 
 local function is_npc_idle_worker(npc_id)
+    if flee_state_by_npc[npc_id] then
+        return false
+    end
     local task = tasks_by_npc[npc_id]
     if task and task.task_type ~= "idle" then
         return false
@@ -2271,6 +2275,192 @@ function on_medium_tick(dt)
             end
         end
     end
+
+    -- 4. AI Worker Self-Preservation: flee on proximity (<= 12m) or gunfire, resume when safe (>= 25m & timer expired)
+    if zftl_core and zftl_core.is_active and zftl_core.is_active()
+        and not (zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen()) then
+        tick_ai_worker_self_preservation(p_fac, now_tg)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- AI Worker Self-Preservation (Flee to Safe Building & Base Defense Alert)
+-- ---------------------------------------------------------------------------
+local SAFE_BUILDING_PRIORITY = {
+    hq         = 3,
+    barracks   = 2,
+    watchtower = 1,
+}
+
+local function find_safe_retreat_building(fac, cur_pos)
+    if not (fac and cur_pos and zftl_building and zftl_building.get_faction_buildings) then
+        return nil
+    end
+    local bldgs = zftl_building.get_faction_buildings(fac) or {}
+    local best_b = nil
+    local best_prio = -1
+    local best_d2 = 80.0 * 80.0
+    for i = 1, #bldgs do
+        local b = bldgs[i]
+        local prio = b and SAFE_BUILDING_PRIORITY[b.bldg_type] or nil
+        if prio and (b.hp or 0) > 0 and b.pos then
+            local d2 = dist_sqr_pos(cur_pos, b.pos)
+            if d2 <= (80.0 * 80.0) then
+                if prio > best_prio or (prio == best_prio and d2 < best_d2) then
+                    best_prio = prio
+                    best_d2   = d2
+                    best_b    = b
+                end
+            end
+        end
+    end
+    return best_b
+end
+
+local function find_nearest_hostile_combat_threat(cur_pos, fac, radius_m)
+    if not (cur_pos and fac and zftl_units and zftl_units.get_tracked_units) then
+        return nil, math_huge
+    end
+    local max_d2 = (radius_m or 12.0) * (radius_m or 12.0)
+    local units = zftl_units.get_tracked_units() or {}
+    local best_pos, best_d2 = nil, max_d2
+    for i = 1, #units do
+        local u = units[i]
+        if u and u.pos then
+            local is_threat = false
+            if u.is_mutant then
+                is_threat = true
+            elseif u.faction_id and u.faction_id ~= fac and (not is_worker_role(u.role)) then
+                is_threat = zftl_factions and zftl_factions.get_relation
+                    and (zftl_factions.get_relation(fac, u.faction_id) == "hostile")
+            end
+            if is_threat then
+                local d2 = dist_sqr_pos(cur_pos, u.pos)
+                if d2 <= best_d2 then
+                    best_d2  = d2
+                    best_pos = u.pos
+                end
+            end
+        end
+    end
+    return best_pos, best_d2
+end
+
+local function trigger_worker_flee(npc, handle, attacker_pos)
+    if not (npc and npc:alive() and handle and handle.faction_id and is_worker_role(handle.role)) then
+        return
+    end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    if handle.faction_id == p_fac then return end
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+
+    local nid = npc:id()
+    local cur_pos = npc:position()
+    local tg = time_global and time_global() or 0
+
+    clear_task(nid)
+
+    local fs = flee_state_by_npc[nid]
+    if not fs then
+        local cur_st = (zftl_units.get_unit_stance and zftl_units.get_unit_stance(nid)) or handle.stance or "passive"
+        fs = {
+            faction_id  = handle.faction_id,
+            prev_stance = cur_st,
+        }
+        flee_state_by_npc[nid] = fs
+    end
+    fs.flee_until = tg + 12000
+
+    if zftl_factions and zftl_factions.report_under_attack then
+        zftl_factions.report_under_attack(handle.faction_id, cur_pos)
+    elseif zftl_factions and zftl_factions.notify_worker_death then
+        zftl_factions.notify_worker_death(handle.faction_id, to_plain_pos(cur_pos))
+    end
+
+    local cornered = attacker_pos and (dist_sqr_pos(cur_pos, attacker_pos) < (8.0 * 8.0))
+    local safe_b = find_safe_retreat_building(handle.faction_id, cur_pos)
+    if cornered or not safe_b then
+        if (not fs.cornered) or tg >= (fs.next_cmd_tg or 0) then
+            fs.cornered    = true
+            fs.retreating  = false
+            fs.next_cmd_tg = tg + 2000
+            if zftl_units.set_unit_stance then
+                zftl_units.set_unit_stance(nid, "stand_ground")
+            end
+            if zftl_ai_scheme and zftl_ai_scheme.set_npc_order then
+                local lvid = npc:level_vertex_id()
+                if lvid and lvid < INVALID_LVID then
+                    zftl_ai_scheme.set_npc_order(nid, {
+                        mode        = "hold",
+                        target_lvid = lvid,
+                        target_pos  = vector():set(cur_pos),
+                        issued_tg   = tg,
+                    })
+                end
+            end
+        end
+        return
+    end
+
+    if (not fs.retreating) or fs.cornered or tg >= (fs.next_retreat_tg or 0) then
+        fs.cornered        = false
+        fs.retreating      = true
+        fs.next_retreat_tg = tg + 3000
+        if zftl_units.set_unit_stance then
+            zftl_units.set_unit_stance(nid, "passive")
+        end
+        local rp = safe_b.rally_pos or safe_b.pos
+        local rvec = vector():set(rp.x, rp.y or 0, rp.z)
+        local dlvid = tonumber(safe_b.rally_lvid or safe_b.lvid)
+        if (not dlvid or dlvid >= INVALID_LVID) and zftl_raycast and zftl_raycast.find_nearest_lvid then
+            dlvid = zftl_raycast.find_nearest_lvid(rvec, 12.0)
+        end
+        if dlvid and dlvid < INVALID_LVID and zftl_orders and zftl_orders.issue_order then
+            issuing_internal_order = true
+            zftl_orders.issue_order({ nid }, "retreat", dlvid, rvec)
+            issuing_internal_order = false
+        end
+    end
+end
+
+function tick_ai_worker_self_preservation(p_fac, now_tg)
+    if not (zftl_units and zftl_units.get_all_handles and level and level.object_by_id) then return end
+    local handles = zftl_units.get_all_handles() or {}
+    for _, h in pairs(handles) do
+        if h and h.faction_id and h.faction_id ~= p_fac and is_worker_role(h.role)
+            and type(h.member_ids) == "table" then
+            for i = 1, #h.member_ids do
+                local nid = h.member_ids[i]
+                local npc = nid and level.object_by_id(nid) or nil
+                if npc and npc:alive() then
+                    local fs = flee_state_by_npc[nid]
+                    local cur_pos = npc:position()
+                    if fs then
+                        local threat_pos, threat_d2 = find_nearest_hostile_combat_threat(cur_pos, h.faction_id, 25.0)
+                        if now_tg > (fs.flee_until or 0) and not threat_pos then
+                            if zftl_units.set_unit_stance then
+                                zftl_units.set_unit_stance(nid, fs.prev_stance or "passive")
+                            end
+                            flee_state_by_npc[nid] = nil
+                        elseif threat_pos then
+                            if fs.cornered and threat_d2 > (10.0 * 10.0) then
+                                trigger_worker_flee(npc, h, threat_pos)
+                            elseif (not fs.cornered) and threat_d2 < (8.0 * 8.0) then
+                                trigger_worker_flee(npc, h, threat_pos)
+                            end
+                        end
+                    else
+                        local threat_pos = find_nearest_hostile_combat_threat(cur_pos, h.faction_id, 12.0)
+                        if threat_pos then
+                            trigger_worker_flee(npc, h, threat_pos)
+                        end
+                    end
+                elseif nid then
+                    flee_state_by_npc[nid] = nil
+                end
+            end
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -2345,11 +2535,25 @@ local function handle_bounty_kill(victim, killer)
     })
 end
 
+local function on_npc_hit(npc, amount, local_direction, who, bone_index)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+    if not (npc and npc:alive() and (tonumber(amount) or 0) > 0) then return end
+    local nid = npc:id()
+    local handle = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(nid) or nil
+    if not handle then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    if handle.faction_id and handle.faction_id ~= p_fac and is_worker_role(handle.role) then
+        local apos = (who and who.position) and who:position() or nil
+        trigger_worker_flee(npc, handle, apos)
+    end
+end
+
 local function on_npc_death(victim, killer)
     if not victim then return end
     local vid = victim:id()
     clear_task(vid)
     carried_cargo[vid] = nil
+    flee_state_by_npc[vid] = nil
     handle_bounty_kill(victim, killer)
 end
 
@@ -2373,9 +2577,10 @@ local function on_order_issued(ctx)
 end
 
 local function on_match_start(match_cfg)
-    tasks_by_npc   = {}
-    carried_cargo  = {}
-    idle_cycle_idx = {}
+    tasks_by_npc      = {}
+    carried_cargo     = {}
+    idle_cycle_idx    = {}
+    flee_state_by_npc = {}
     init_level(match_cfg and match_cfg.level_name or nil)
 end
 
@@ -2448,8 +2653,9 @@ function save_state(st)
 end
 
 function load_state(st)
-    tasks_by_npc   = {}
-    idle_cycle_idx = {}
+    tasks_by_npc      = {}
+    idle_cycle_idx    = {}
+    flee_state_by_npc = {}
 
     if type(st) ~= "table" then return end
     local data = st.workers
@@ -2538,6 +2744,7 @@ function on_game_start()
     RegisterScriptCallback("npc_on_death_callback", on_npc_death)
     RegisterScriptCallback("monster_on_death_callback", on_monster_death)
     RegisterScriptCallback("npc_on_before_hit", on_npc_before_hit)
+    RegisterScriptCallback("npc_on_hit_callback", on_npc_hit)
     RegisterScriptCallback("monster_on_before_hit", on_monster_before_hit)
 
     zftl_events.debug_log("workers", "Worker & Specialist FSM registered.")

@@ -277,6 +277,20 @@ function on_key_event(dik, is_pressed, is_over_hud)
                 rmb_down = false
                 local hit = rmb_start_hit or (zftl_raycast and zftl_raycast.screen_to_world(cx, cy)) or nil
                 rmb_start_hit = nil
+                if (not hit or not hit.hit) and zftl_building and zftl_building.find_hostile_building_for_click then
+                    local p_fac = zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction() or "stalker"
+                    local hb = zftl_building.find_hostile_building_for_click(nil, nil, rmb_start_x, rmb_start_y, p_fac)
+                    if hb and hb.pos then
+                        local bvec = vector():set(hb.pos.x, hb.pos.y or 0, hb.pos.z)
+                        hit = {
+                            hit         = true,
+                            pos         = bvec,
+                            snapped_pos = bvec,
+                            obj_id      = hb.prop_id,
+                            lvid        = hb.rally_lvid or hb.lvid,
+                        }
+                    end
+                end
                 if hit and hit.hit then
                     local facing_dir = nil
                     local dx_ui = cx - rmb_start_x
