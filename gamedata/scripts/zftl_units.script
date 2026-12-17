@@ -1041,6 +1041,13 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
             SIMBOARD:setup_squad_and_group(se_npc)
             SendScriptCallback("squad_on_npc_creation", se_squad, se_npc, nil)
             member_ids[#member_ids + 1] = se_npc.id
+            local diag_lvid = tonumber(se_npc.m_level_vertex_id) or (mslot and mslot.lvid) or spawn_lvid
+            local diag_pos  = se_npc.position or (mslot and mslot.pos) or spawn_pos
+            zftl_events.log("units", "[SPAWN_DIAG] id=%d lvid=%d pos=(%.1f,%.1f,%.1f)",
+                se_npc.id, tonumber(diag_lvid) or -1,
+                diag_pos and (diag_pos.x or 0) or 0,
+                diag_pos and (diag_pos.y or 0) or 0,
+                diag_pos and (diag_pos.z or 0) or 0)
         end
     end
 
