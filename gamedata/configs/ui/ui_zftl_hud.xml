@@ -73,6 +73,27 @@
 	<dbg_banner x="402" y="44" width="220" height="18" stretch="1">
 		<text r="255" g="120" b="220" font="letterica16" align="c" vert_align="c">[DEBUG MODE - F8]</text>
 	</dbg_banner>
+	<dbg_bar x="262" y="64" width="500" height="26" stretch="1">
+		<bg x="0" y="0" width="500" height="26" stretch="1">
+			<texture r="20" g="16" b="24" a="225">ui_icons_PDA_tooltips</texture>
+		</bg>
+		<btn_freeze x="6" y="3" width="118" height="20" stretch="1">
+			<text r="245" g="215" b="110" font="letterica16" align="c" vert_align="c">Freeze AI: OFF</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_freeze>
+		<btn_fow x="130" y="3" width="102" height="20" stretch="1">
+			<text r="150" g="235" b="220" font="letterica16" align="c" vert_align="c">FoW: ON</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_fow>
+		<btn_clear x="238" y="3" width="124" height="20" stretch="1">
+			<text r="255" g="145" b="125" font="letterica16" align="c" vert_align="c">Clear Hostiles</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_clear>
+		<btn_trace x="368" y="3" width="126" height="20" stretch="1">
+			<text r="155" g="245" b="160" font="letterica16" align="c" vert_align="c">AI Trace: ON</text>
+			<texture>ui_button_ordinary</texture>
+		</btn_trace>
+	</dbg_bar>
 
 	<!-- Marquee box-select overlay: solid translucent fill + 4 crisp border edges -->
 	<marquee_fill x="0" y="0" width="1" height="1" stretch="1">

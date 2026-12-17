@@ -1,0 +1,339 @@
+--[[
+    Zone Frontline — AI Diagnostic & Telemetry Logger (zftl_ai_trace.script)
+
+    When enabled (default ON while F8 Debug Mode is active, or toggled via the
+    HUD Debug Quick-Bar), writes structured per-faction snapshots every 15s and
+    immediate diagnostic event lines ([AI_DEATH], [BUILD_FAIL], [UNWEDGE_S3]) to:
+      1. Anomaly's log via `zftl_events.log("ai_trace", ...)`
+      2. `gamedata/configs/zftl/_sdk_exports/zftl_ai_trace.log` (truncated on Skirmish start)
+--]]
+
+local pairs        = pairs
+local ipairs       = ipairs
+local type         = type
+local tostring     = tostring
+local tonumber     = tonumber
+local pcall        = pcall
+local math_floor   = math.floor
+local math_max     = math.max
+local string_format = string.format
+local table_concat = table.concat
+local table_sort   = table.sort
+local time_global  = time_global
+
+local SNAPSHOT_INTERVAL_SEC = 15.0
+
+local user_override         = nil -- nil = auto ON in F8 Debug Mode, true/false = manual override
+local snapshot_acc_sec      = 0.0
+local trace_path_cache      = nil
+
+local deaths_since_last     = {} -- { [fac] = count }
+local build_telemetry       = {} -- { [fac] = { next_goal = ..., status = ... } }
+local tier_b_telemetry      = {} -- { [fac] = { last_attempt = ... } }
+
+local function resolve_trace_path()
+    if trace_path_cache then
+        return trace_path_cache
+    end
+    if getFS then
+        local fs = getFS()
+        if fs and fs.update_path then
+            local ok, p = pcall(function()
+                return fs:update_path("$game_config$", "zftl\\_sdk_exports\\zftl_ai_trace.log")
+            end)
+            if ok and type(p) == "string" and p ~= "" then
+                trace_path_cache = p
+                return trace_path_cache
+            end
+        end
+    end
+    trace_path_cache = "gamedata\\configs\\zftl\\_sdk_exports\\zftl_ai_trace.log"
+    return trace_path_cache
+end
+
+local function append_file_line(line)
+    if not (io and io.open) then return end
+    local path = resolve_trace_path()
+    local ok, f = pcall(io.open, path, "a")
+    if ok and f then
+        f:write(line .. "\n")
+        f:close()
+    end
+end
+
+function reset_log()
+    snapshot_acc_sec  = 0.0
+    deaths_since_last = {}
+    build_telemetry   = {}
+    tier_b_telemetry  = {}
+    if not (io and io.open) then return end
+    local path = resolve_trace_path()
+    local ok, f = pcall(io.open, path, "w")
+    if ok and f then
+        f:write("=== Zone Frontline AI Trace Started ===\n")
+        f:close()
+    end
+end
+
+function is_enabled()
+    if user_override ~= nil then
+        return user_override == true
+    end
+    return (zftl_core and zftl_core.is_debug_mode and zftl_core.is_debug_mode()) == true
+end
+
+function set_enabled(on)
+    user_override = (on == true)
+    if user_override then
+        snapshot_acc_sec = SNAPSHOT_INTERVAL_SEC -- trigger prompt snapshot on manual enable
+    end
+    return is_enabled()
+end
+
+function toggle()
+    return set_enabled(not is_enabled())
+end
+
+local function emit_trace_line(line)
+    if not is_enabled() then return end
+    if zftl_events and zftl_events.log then
+        zftl_events.log("ai_trace", "%s", line)
+    end
+    append_file_line(line)
+end
+
+function set_build_telemetry(fac, next_goal, status)
+    if not fac then return end
+    build_telemetry[fac] = {
+        next_goal = tostring(next_goal or "none"),
+        status    = tostring(status or "idle"),
+    }
+end
+
+function set_tier_b_attempt(fac, reason)
+    if not fac then return end
+    tier_b_telemetry[fac] = {
+        last_attempt = tostring(reason or "ok"),
+    }
+end
+
+function record_build_fail(fac, btype, reason)
+    if not is_enabled() then return end
+    emit_trace_line(string_format("[BUILD_FAIL] fac=%s btype=%s reason=%s",
+        tostring(fac), tostring(btype), tostring(reason)))
+end
+
+function record_unwedge_s3(npc_id, target_lvid, alt_lvid, status)
+    if not is_enabled() then return end
+    emit_trace_line(string_format("[UNWEDGE_S3] id=%s target_lvid=%s alt_lvid=%s status=%s",
+        tostring(npc_id), tostring(target_lvid), tostring(alt_lvid or "nil"), tostring(status or "reroute")))
+end
+
+function record_ai_death(victim_id, killer_id)
+    if not victim_id then return end
+    local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(victim_id) or nil
+    if not h then return end
+    local p_fac = (zftl_units and zftl_units.get_player_faction and zftl_units.get_player_faction()) or "stalker"
+    local fac = h.faction_id
+    if not fac or fac == p_fac then return end
+
+    deaths_since_last[fac] = (deaths_since_last[fac] or 0) + 1
+
+    local obj = level and level.object_by_id and level.object_by_id(victim_id) or nil
+    local pos = obj and obj.position and obj:position() or nil
+    local px = pos and pos.x or 0
+    local py = pos and pos.y or 0
+    local pz = pos and pos.z or 0
+
+    local k_desc = "none"
+    if killer_id then
+        local kobj = level and level.object_by_id and level.object_by_id(killer_id) or nil
+        if kobj and kobj.section then
+            k_desc = tostring(kobj:section()) .. "#" .. tostring(killer_id)
+        else
+            k_desc = "#" .. tostring(killer_id)
+        end
+    end
+
+    if (h.role == "worker" or h.role == "engineer" or h.role == "food_hunter"
+        or h.role == "artifact_hunter" or h.role == "trader") then
+        if zftl_factions and zftl_factions.notify_worker_death then
+            zftl_factions.notify_worker_death(fac, pos and { x = px, y = py, z = pz } or nil)
+        end
+    end
+
+    if is_enabled() then
+        emit_trace_line(string_format("[AI_DEATH] fac=%s role=%s id=%d pos=(%.1f,%.1f,%.1f) killer=%s",
+            tostring(fac), tostring(h.role), tonumber(victim_id) or -1, px, py, pz, k_desc))
+    end
+end
+
+local function is_npc_alive_by_id(nid)
+    local obj = nid and level and level.object_by_id and level.object_by_id(nid) or nil
+    if obj and ((IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj))) and type(obj.alive) == "function" then
+        return obj:alive() == true
+    end
+    return false
+end
+
+local function emit_faction_snapshot(fac, match_sec, snap_info)
+    local info = snap_info or {}
+    local led = (zftl_economy and zftl_economy.get_ledger) and (zftl_economy.get_ledger(fac) or {}) or {}
+    local used, cap = 0, 16
+    if zftl_economy and zftl_economy.get_pop_usage then
+        used, cap = zftl_economy.get_pop_usage(fac)
+    end
+
+    local wrk_alive, wrk_idle = 0, 0
+    local cmb_squads, cmb_idle, cmb_moving, cmb_fighting, cmb_stuck = 0, 0, 0, 0, 0
+    if zftl_units and zftl_units.get_faction_handles then
+        local handles = zftl_units.get_faction_handles(fac) or {}
+        for i = 1, #handles do
+            local h = handles[i]
+            if h and type(h.member_ids) == "table" then
+                local alive_ids = {}
+                for m = 1, #h.member_ids do
+                    if is_npc_alive_by_id(h.member_ids[m]) then
+                        alive_ids[#alive_ids + 1] = h.member_ids[m]
+                    end
+                end
+                if #alive_ids > 0 then
+                    local is_wrk = zftl_workers and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role)
+                    if is_wrk then
+                        wrk_alive = wrk_alive + 1
+                        local wt = zftl_workers.get_task and zftl_workers.get_task(alive_ids[1]) or nil
+                        if not wt or wt.state == "idle" then
+                            wrk_idle = wrk_idle + 1
+                        end
+                    elseif h.role ~= "leader" then
+                        cmb_squads = cmb_squads + 1
+                        local has_fight, has_move, has_stuck = false, false, false
+                        for j = 1, #alive_ids do
+                            local aid = alive_ids[j]
+                            local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(aid) or nil
+                            if ord then
+                                if (ord.stuck_stage or 0) >= 2 then
+                                    has_stuck = true
+                                end
+                                if ord.mode == "attack_target" or ord.target_id then
+                                    has_fight = true
+                                elseif not ord.arrived then
+                                    has_move = true
+                                end
+                            end
+                            local npc = level.object_by_id(aid)
+                            if npc and npc.best_enemy and npc:best_enemy() then
+                                has_fight = true
+                            end
+                        end
+                        if has_stuck then
+                            cmb_stuck = cmb_stuck + 1
+                        elseif has_fight then
+                            cmb_fighting = cmb_fighting + 1
+                        elseif has_move then
+                            cmb_moving = cmb_moving + 1
+                        else
+                            cmb_idle = cmb_idle + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local b_counts = {}
+    local tier_b_count = 0
+    if zftl_building and zftl_building.get_faction_buildings then
+        local bldgs = zftl_building.get_faction_buildings(fac) or {}
+        for i = 1, #bldgs do
+            local b = bldgs[i]
+            if b and (b.hp or 0) > 0 then
+                local bt = tostring(b.bldg_type or b.building_type or "?")
+                b_counts[bt] = (b_counts[bt] or 0) + 1
+                local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bt) or nil
+                if tpl and tpl.tier == "defense" then
+                    tier_b_count = tier_b_count + 1
+                end
+            end
+        end
+    end
+    local b_keys = {}
+    for k, _ in pairs(b_counts) do b_keys[#b_keys + 1] = k end
+    table_sort(b_keys)
+    local b_parts = {}
+    for i = 1, #b_keys do
+        b_parts[#b_parts + 1] = string_format("%s:%d", b_keys[i], b_counts[b_keys[i]])
+    end
+    local b_str = (#b_parts > 0) and table_concat(b_parts, ",") or "none"
+
+    local z_list = {}
+    if zftl_territory and zftl_territory.get_zone_list then
+        local zl = zftl_territory.get_zone_list() or {}
+        for i = 1, #zl do
+            if zl[i] and zl[i].owner == fac then
+                z_list[#z_list + 1] = tostring(zl[i].id)
+            end
+        end
+    end
+    local z_str = (#z_list > 0) and table_concat(z_list, ",") or "none"
+
+    local bt = build_telemetry[fac] or {}
+    local tb = tier_b_telemetry[fac] or {}
+    local dcount = deaths_since_last[fac] or 0
+    deaths_since_last[fac] = 0
+
+    local block = table_concat({
+        string_format("t=%.0fs | fac=%s | phase=%s | res=(%d,%d,%d,%d) | pop=%d/%d",
+            match_sec, tostring(fac), tostring(info.phase or "early"),
+            math_floor(led.rubles or 0), math_floor(led.supplies or 0),
+            math_floor(led.food or 0), math_floor(led.artifacts or 0),
+            tonumber(used) or 0, tonumber(cap) or 16),
+        string_format("workers=%d/%d (idle=%d, deaths_since_last=%d)",
+            wrk_alive, tonumber(info.target_workers) or 4, wrk_idle, dcount),
+        string_format("combat=%d/%d (idle=%d, moving=%d, fighting=%d, stuck=%d)",
+            cmb_squads, tonumber(info.target_squads) or 3, cmb_idle, cmb_moving, cmb_fighting, cmb_stuck),
+        string_format("bldgs=%s | next_goal=%s | build_status=%s",
+            b_str, tostring(bt.next_goal or "none"), tostring(bt.status or "idle")),
+        string_format("tier_b=%d (last_attempt=%s) | zones=%s | wave_cd=%.0fs",
+            tier_b_count, tostring(tb.last_attempt or "none"), z_str, math_max(0, tonumber(info.wave_cd) or 0)),
+    }, "\n    ")
+
+    emit_trace_line(block)
+end
+
+function on_slow_tick(dt)
+    if not is_enabled() then
+        snapshot_acc_sec = 0.0
+        return
+    end
+    if not (zftl_core and zftl_core.is_skirmish_active and zftl_core.is_skirmish_active()) then
+        return
+    end
+    if zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen() then
+        return
+    end
+
+    snapshot_acc_sec = snapshot_acc_sec + (tonumber(dt) or 2.0)
+    if snapshot_acc_sec < SNAPSHOT_INTERVAL_SEC then
+        return
+    end
+    snapshot_acc_sec = 0.0
+
+    local ms = zftl_core.get_match_state and zftl_core.get_match_state() or nil
+    local match_sec = ms and (tonumber(ms.elapsed_sec) or 0) or 0
+    local ai_facs = (ms and type(ms.ai_factions) == "table" and ms.ai_factions)
+        or (zftl_factions and zftl_factions.get_ai_factions and zftl_factions.get_ai_factions())
+        or {}
+
+    for i = 1, #ai_facs do
+        local fac = ai_facs[i]
+        local info = (zftl_factions and zftl_factions.get_trace_info and zftl_factions.get_trace_info(fac)) or {}
+        emit_faction_snapshot(fac, match_sec, info)
+    end
+end
+
+function on_game_start()
+    if zftl_events and zftl_events.register then
+        zftl_events.register("zftl_on_match_start", reset_log)
+    end
+end

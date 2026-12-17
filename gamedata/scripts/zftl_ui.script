@@ -517,6 +517,17 @@ function ZFTL_HudWnd:InitControls()
     end
     self.dbg_banner = xml:InitTextWnd("dbg_banner", self)
     if self.dbg_banner then self.dbg_banner:Show(false) end
+    self.dbg_bar = xml:InitStatic("dbg_bar", self)
+    xml:InitStatic("dbg_bar:bg", self.dbg_bar)
+    self.btn_dbg_freeze = xml:Init3tButton("dbg_bar:btn_freeze", self.dbg_bar)
+    self:Register(self.btn_dbg_freeze, "zftl_dbg_freeze")
+    self.btn_dbg_fow = xml:Init3tButton("dbg_bar:btn_fow", self.dbg_bar)
+    self:Register(self.btn_dbg_fow, "zftl_dbg_fow")
+    self.btn_dbg_clear = xml:Init3tButton("dbg_bar:btn_clear", self.dbg_bar)
+    self:Register(self.btn_dbg_clear, "zftl_dbg_clear")
+    self.btn_dbg_trace = xml:Init3tButton("dbg_bar:btn_trace", self.dbg_bar)
+    self:Register(self.btn_dbg_trace, "zftl_dbg_trace")
+    self.dbg_bar:Show(false)
     self.dbg_was_shown = false
 
     -- Placement ghost cursor label
@@ -839,6 +850,10 @@ function ZFTL_HudWnd:InitCallbacks()
     self:AddCallback("zftl_btn_diplo", ui_events.BUTTON_CLICKED, self.OnBtnDiplo, self)
     self:AddCallback("zftl_btn_reset", ui_events.BUTTON_CLICKED, self.OnBtnReset, self)
     self:AddCallback("zftl_btn_exit", ui_events.BUTTON_CLICKED, self.OnBtnMenu, self)
+    self:AddCallback("zftl_dbg_freeze", ui_events.BUTTON_CLICKED, self.OnDbgFreeze, self)
+    self:AddCallback("zftl_dbg_fow", ui_events.BUTTON_CLICKED, self.OnDbgFow, self)
+    self:AddCallback("zftl_dbg_clear", ui_events.BUTTON_CLICKED, self.OnDbgClear, self)
+    self:AddCallback("zftl_dbg_trace", ui_events.BUTTON_CLICKED, self.OnDbgTrace, self)
 
     self:AddCallback("zftl_btn_match_restart", ui_events.BUTTON_CLICKED, self.OnBtnMatchRestart, self)
     self:AddCallback("zftl_btn_match_menu", ui_events.BUTTON_CLICKED, self.OnBtnMatchMenu, self)
@@ -1043,6 +1058,7 @@ function ZFTL_HudWnd:IsCursorOverHud()
     if zftl_sdk_studio and zftl_sdk_studio.is_cursor_over and zftl_sdk_studio.is_cursor_over() then return true end
     if zftl_pda and zftl_pda.is_cursor_over and zftl_pda.is_cursor_over() then return true end
     if self.top_bar and self.top_bar:IsCursorOverWindow() then return true end
+    if self.dbg_bar and self.dbg_bar:IsShown() and self.dbg_bar:IsCursorOverWindow() then return true end
     if self.score_panel and self.score_panel:IsCursorOverWindow() then return true end
     if self.minimap_panel and self.minimap_panel:IsCursorOverWindow() then return true end
     if self.cmd_card and self.cmd_card:IsCursorOverWindow() then return true end
@@ -1361,6 +1377,37 @@ function ZFTL_HudWnd:OnBtnMenu()
     if exec_console_cmd then
         exec_console_cmd("main_menu on")
     end
+end
+
+function ZFTL_HudWnd:OnDbgFreeze()
+    if zftl_core and zftl_core.is_sandbox_frozen and zftl_core.set_sandbox_frozen then
+        zftl_core.set_sandbox_frozen(not zftl_core.is_sandbox_frozen())
+    end
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+end
+
+function ZFTL_HudWnd:OnDbgFow()
+    if zftl_fog and zftl_fog.is_enabled and zftl_fog.set_enabled then
+        zftl_fog.set_enabled(not zftl_fog.is_enabled())
+    elseif zftl_fog and zftl_fog.toggle then
+        zftl_fog.toggle()
+    end
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+end
+
+function ZFTL_HudWnd:OnDbgClear()
+    if zftl_core and zftl_core.clear_hostiles_and_mutants then
+        local cnt = zftl_core.clear_hostiles_and_mutants()
+        zftl_events.log("ui", "Debug quick-bar cleared %d hostile/mutant squad(s).", tonumber(cnt) or 0)
+    end
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
+end
+
+function ZFTL_HudWnd:OnDbgTrace()
+    if zftl_ai_trace and zftl_ai_trace.toggle then
+        zftl_ai_trace.toggle()
+    end
+    if zftl_audio and zftl_audio.play_ui_click then zftl_audio.play_ui_click() end
 end
 
 function ZFTL_HudWnd:OnBtnMatchRestart()
@@ -1990,6 +2037,7 @@ end
 
 function ZFTL_HudWnd:HideAllDebugOverlays()
     if self.dbg_banner then self.dbg_banner:Show(false) end
+    if self.dbg_bar then self.dbg_bar:Show(false) end
     if self.dbg_dots then
         for i = 1, #self.dbg_dots do
             self.dbg_dots[i]:Show(false)
@@ -2014,6 +2062,23 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
     end
     self.dbg_was_shown = true
     if self.dbg_banner then self.dbg_banner:Show(dbg_on) end
+    if self.dbg_bar then
+        if dbg_on then
+            local frz_on = (zftl_core and zftl_core.is_sandbox_frozen and zftl_core.is_sandbox_frozen()) == true
+            local fow_on = (zftl_fog and zftl_fog.is_enabled and zftl_fog.is_enabled()) == true
+            local tr_on  = (zftl_ai_trace and zftl_ai_trace.is_enabled and zftl_ai_trace.is_enabled()) == true
+            if self.btn_dbg_freeze then
+                self.btn_dbg_freeze:TextControl():SetText(frz_on and "Freeze AI: ON" or "Freeze AI: OFF")
+            end
+            if self.btn_dbg_fow then
+                self.btn_dbg_fow:TextControl():SetText(fow_on and "FoW: ON" or "FoW: OFF")
+            end
+            if self.btn_dbg_trace then
+                self.btn_dbg_trace:TextControl():SetText(tr_on and "AI Trace: ON" or "AI Trace: OFF")
+            end
+        end
+        self.dbg_bar:Show(dbg_on)
+    end
 
     if not (zftl_raycast and zftl_raycast.world_to_ui_many) then return end
 

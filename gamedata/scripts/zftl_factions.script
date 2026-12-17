@@ -98,6 +98,8 @@ local ai_cursor              = 1
 local relations              = {} -- { [fac_a] = { [fac_b] = "allied"|"neutral"|"hostile" } }
 local shared_vision          = {} -- { [fac_a] = { [fac_b] = boolean } }
 local ai_timers              = {} -- { [fac] = { build_timer = number, wave_timer = number } }
+local worker_death_cd        = {} -- { [fac] = remaining_cooldown_sec }
+local worker_threat_pos      = {} -- { [fac] = { x, y, z } }
 
 -- ---------------------------------------------------------------------------
 -- Normalization & Registry Helpers
@@ -225,9 +227,24 @@ local function reset_state()
     active_factions = {}
     ai_factions     = {}
     ai_cursor       = 1
-    relations       = {}
-    shared_vision   = {}
-    ai_timers       = {}
+    relations         = {}
+    shared_vision     = {}
+    ai_timers         = {}
+    worker_death_cd   = {}
+    worker_threat_pos = {}
+end
+
+function get_ai_factions()
+    return ai_factions
+end
+
+function notify_worker_death(fac, pos)
+    local f = normalize_faction(fac)
+    if not f then return end
+    worker_death_cd[f] = 16.0
+    if type(pos) == "table" and pos.x and pos.y and pos.z then
+        worker_threat_pos[f] = { x = pos.x, y = pos.y, z = pos.z }
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -733,9 +750,9 @@ local function get_squad_order_state(member_ids)
             end
         end
         local obj = (level and level.object_by_id) and level.object_by_id(nid) or nil
-        if obj and obj:alive() and obj.best_enemy then
+        if obj and ((IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj))) and type(obj.alive) == "function" and obj:alive() and obj.best_enemy then
             local be = obj:best_enemy()
-            if be and be:alive() then
+            if be and ((IsStalker and IsStalker(be)) or (IsMonster and IsMonster(be))) and type(be.alive) == "function" and be:alive() then
                 in_combat = true
             end
         end
@@ -816,7 +833,8 @@ local function ai_step_economy(fac, preset)
 
     local desired = preset.target_workers or 4
     local worker_recovery = (econ_workers == 0 and queued_workers == 0)
-    if (econ_workers + queued_workers) < desired and zftl_units.enqueue_production then
+    local death_hold = ((worker_death_cd[fac] or 0) > 0) and (econ_workers >= 1)
+    if (not death_hold) and (econ_workers + queued_workers) < desired and zftl_units.enqueue_production then
         local wtpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit("worker_general") or nil
         local pop_cost = wtpl and tonumber(wtpl.pop_cost) or 1
         local pop_ok = (not zftl_economy or not zftl_economy.can_add_pop or zftl_economy.can_add_pop(fac, pop_cost))
@@ -898,19 +916,29 @@ local function ai_step_building_and_tech(fac, timer, preset)
                 end
 
                 local built_handle = nil
+                local next_goal = "none"
+                local build_status = "done"
                 -- Pass 1: build 1 of each priority structure in order
                 for i = 1, #BUILD_PRIORITY do
                     local btype = BUILD_PRIORITY[i]
                     if (existing_counts[btype] or 0) < 1 then
+                        next_goal = btype
                         local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or
                             nil
                         local sock = find_socket_for_type(avail_sockets, btype)
-                        if tpl and sock and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
+                        if not sock then
+                            build_status = "no_socket"
+                        elseif tpl and (not zftl_economy or not zftl_economy.can_afford or zftl_economy.can_afford(fac, tpl)) then
                             local handle = zftl_building.place_socket_building(fac, sock.id, btype)
                             if handle then
                                 built_handle = handle
+                                build_status = "built"
                                 break
+                            else
+                                build_status = "place_failed"
                             end
+                        else
+                            build_status = "saving_res"
                         end
                     end
                 end
@@ -927,10 +955,16 @@ local function ai_step_building_and_tech(fac, timer, preset)
                             local handle = zftl_building.place_socket_building(fac, sock.id, btype)
                             if handle then
                                 built_handle = handle
+                                next_goal = btype
+                                build_status = "built"
                                 break
                             end
                         end
                     end
+                end
+
+                if zftl_ai_trace and zftl_ai_trace.set_build_telemetry then
+                    zftl_ai_trace.set_build_telemetry(fac, next_goal, build_status)
                 end
 
                 -- Dispatch an AI worker immediately to construct the new building
@@ -945,7 +979,15 @@ local function ai_step_building_and_tech(fac, timer, preset)
                         end
                     end
                 end
+            else
+                if zftl_ai_trace and zftl_ai_trace.set_build_telemetry then
+                    zftl_ai_trace.set_build_telemetry(fac, "none", "no_socket")
+                end
             end
+        end
+    else
+        if zftl_ai_trace and zftl_ai_trace.set_build_telemetry then
+            zftl_ai_trace.set_build_telemetry(fac, "none", "cooldown")
         end
     end
 
@@ -1242,10 +1284,13 @@ local function ai_step_fortification(fac, timer, preset, phase)
 
     for i = 1, #candidates do
         local c = candidates[i]
-        local ok, _, valid_pos = zftl_building.validate_free_placement(fac, pick_type, c.pos)
+        local ok, reason, valid_pos = zftl_building.validate_free_placement(fac, pick_type, c.pos)
         if ok and valid_pos then
             local handle = zftl_building.confirm_free_placement(fac, valid_pos, pick_type, c.yaw_deg)
             if handle then
+                if zftl_ai_trace and zftl_ai_trace.set_tier_b_attempt then
+                    zftl_ai_trace.set_tier_b_attempt(fac, "ok:" .. tostring(pick_type))
+                end
                 if zftl_workers and zftl_workers.assign_build and zftl_units and zftl_units.get_faction_handles then
                     local whandles = zftl_units.get_faction_handles(fac)
                     for wi = 1, #whandles do
@@ -1259,8 +1304,10 @@ local function ai_step_fortification(fac, timer, preset, phase)
                 end
                 zftl_events.debug_log("factions", "AI '%s' placed field defense '%s' (%s) at (%.1f, %.1f, %.1f).",
                     fac, pick_type, handle.uid, valid_pos.x, valid_pos.y, valid_pos.z)
-                break
+                return
             end
+        elseif i == #candidates and zftl_ai_trace and zftl_ai_trace.set_tier_b_attempt then
+            zftl_ai_trace.set_tier_b_attempt(fac, tostring(reason or "invalid"))
         end
     end
 end
@@ -1312,6 +1359,18 @@ local function find_defense_target(fac)
                     label = best_b.uid,
                 }
             end
+        end
+    end
+
+    if (worker_death_cd[fac] or 0) > 0 and worker_threat_pos[fac] then
+        local lvid, vec = resolve_dest_lvid_and_vec(worker_threat_pos[fac], nil)
+        if lvid and vec then
+            return {
+                pos   = worker_threat_pos[fac],
+                lvid  = lvid,
+                vec   = vec,
+                label = "worker_threat",
+            }
         end
     end
 
@@ -1596,6 +1655,12 @@ function on_slow_tick(dt)
         t.build_timer = (tonumber(t.build_timer) or 0) + step
         t.wave_timer  = (tonumber(t.wave_timer) or 0) + step
         t.fort_timer  = (tonumber(t.fort_timer) or 0) + step
+        if (worker_death_cd[fac] or 0) > 0 then
+            worker_death_cd[fac] = math_max(0, worker_death_cd[fac] - step)
+            if worker_death_cd[fac] == 0 then
+                worker_threat_pos[fac] = nil
+            end
+        end
     end
 
     -- Staggered evaluation: 1 AI faction per slow tick
@@ -1757,6 +1822,21 @@ end
 -- ---------------------------------------------------------------------------
 -- Lifecycle Registration
 -- ---------------------------------------------------------------------------
+function get_trace_info(fac)
+    local preset = get_ai_difficulty_preset()
+    local phase = get_match_phase(preset)
+    local t = ai_timers[fac] or {}
+    local wave_iv = tonumber(preset.wave_interval) or 70
+    if phase == "mid" then wave_iv = math_max(32, wave_iv * 0.72) elseif phase == "late" then wave_iv = math_max(28, wave_iv * 0.55) end
+    local wave_cd = math_max(0, wave_iv - (tonumber(t.wave_timer) or 0))
+    return {
+        phase          = phase,
+        target_workers = tonumber(preset.target_workers) or 4,
+        target_squads  = tonumber(preset.target_squads) or 4,
+        wave_cd        = wave_cd,
+    }
+end
+
 function on_game_start()
     zftl_events.register("zftl_on_save_state", save_state)
     zftl_events.register("zftl_on_load_state", load_state)

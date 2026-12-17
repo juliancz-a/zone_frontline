@@ -1342,23 +1342,30 @@ function place_socket_building(faction_id, socket_id, bldg_type)
         return nil, "invalid_args"
     end
 
+    local function fail_place(reason)
+        if faction_id ~= get_player_faction() and zftl_ai_trace and zftl_ai_trace.record_build_fail then
+            zftl_ai_trace.record_build_fail(faction_id, bldg_type, reason)
+        end
+        return nil, reason
+    end
+
     local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(bldg_type) or nil
     if not tpl or tpl.tier ~= "socket" then
-        return nil, "invalid_building_type"
+        return fail_place("invalid_building_type")
     end
 
     local sock = sockets_by_id[socket_id]
     if not sock then
-        return nil, "unknown_socket"
+        return fail_place("unknown_socket")
     end
     if sock.occupied_uid ~= nil then
-        return nil, "socket_occupied"
+        return fail_place("socket_occupied")
     end
     if not is_zone_owned_by(sock.zone_id, faction_id) then
-        return nil, "zone_not_owned"
+        return fail_place("zone_not_owned")
     end
     if not (sock.allowed_map and sock.allowed_map[bldg_type]) then
-        return nil, "type_not_allowed"
+        return fail_place("type_not_allowed")
     end
 
     if zftl_economy then
@@ -1366,13 +1373,13 @@ function place_socket_building(faction_id, socket_id, bldg_type)
             if faction_id == get_player_faction() and zftl_audio and zftl_audio.play_error then
                 zftl_audio.play_error()
             end
-            return nil, "insufficient_resources"
+            return fail_place("insufficient_resources")
         end
         if zftl_economy.spend and not zftl_economy.spend(faction_id, tpl, "build:" .. bldg_type) then
             if faction_id == get_player_faction() and zftl_audio and zftl_audio.play_error then
                 zftl_audio.play_error()
             end
-            return nil, "spend_failed"
+            return fail_place("spend_failed")
         end
     end
 

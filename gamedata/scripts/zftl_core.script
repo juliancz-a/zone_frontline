@@ -325,17 +325,29 @@ function purge_vanilla_alife(target_level)
         end
     end
 
-    -- 2. Release any remaining non-squad vanilla stalkers / monsters on this level
+    -- 2. Release any remaining non-squad vanilla stalkers / monsters and Cordon minefields/BTR/minigun on this level
     if cur_lid and gg then
         local npc_to_release = {}
         for id = 1, 65534 do
             local se = sim:object(id)
             if se and se.id ~= 0 and se.m_game_vertex_id then
                 local clsid_val = se:clsid()
-                if (IsStalker and IsStalker(nil, clsid_val)) or (IsMonster and IsMonster(nil, clsid_val)) then
+                local is_actor_or_mob = (IsStalker and IsStalker(nil, clsid_val)) or (IsMonster and IsMonster(nil, clsid_val))
+                local is_cordon_hazard = false
+                if not is_actor_or_mob then
+                    local sec = (se.section_name and se:section_name()) or ""
+                    local nm  = (se.name and se:name()) or ""
+                    if string.find(sec, "zone_mine_field_soc", 1, true)
+                        or string.find(nm, "esc_zone_mine_field_soc", 1, true)
+                        or nm == "esc_btr"
+                        or nm == "esc_smart_terrain_3_16_minigun" then
+                        is_cordon_hazard = true
+                    end
+                end
+                if is_actor_or_mob or is_cordon_hazard then
                     local ok_v, vtx = pcall(function() return gg:vertex(se.m_game_vertex_id) end)
                     if ok_v and vtx and vtx:level_id() == cur_lid then
-                        local is_zftl = (zftl_units and zftl_units.get_handle and zftl_units.get_handle(id) ~= nil)
+                        local is_zftl = is_actor_or_mob and (zftl_units and zftl_units.get_handle and zftl_units.get_handle(id) ~= nil)
                         if not is_zftl then
                             npc_to_release[#npc_to_release + 1] = se
                         end
@@ -942,6 +954,7 @@ function update_frame(dt_override)
         if zftl_units    and zftl_units.on_slow_tick    then zftl_units.on_slow_tick(s_dt)      end
         if zftl_economy  and zftl_economy.on_slow_tick  then zftl_economy.on_slow_tick(s_dt)    end
         if zftl_factions and zftl_factions.on_slow_tick and (not ai_frozen) and (not sandbox_freeze) then zftl_factions.on_slow_tick(s_dt)   end
+        if zftl_ai_trace and zftl_ai_trace.on_slow_tick then zftl_ai_trace.on_slow_tick(s_dt) end
         if zftl_mutants  and zftl_mutants.on_slow_tick  then zftl_mutants.on_slow_tick(s_dt)    end
         if zftl_campaign and zftl_campaign.on_slow_tick then zftl_campaign.on_slow_tick(s_dt)   end
         evaluate_match_victory(s_dt)

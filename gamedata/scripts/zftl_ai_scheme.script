@@ -1004,9 +1004,15 @@ function act_zftl_order:execute()
                         ord.stage3_count = 0
                         ord.stage3_lvid  = nil
                         utils_obj.send_to_nearest_accessible_vertex(npc, alt_lvid, "zftl_order")
+                        if zftl_ai_trace and zftl_ai_trace.record_unwedge_s3 then
+                            zftl_ai_trace.record_unwedge_s3(id, dest_lvid, alt_lvid, "rerouted")
+                        end
                         zftl_events.debug_log("ai_scheme", "Rerouted stuck npc=%d from lvid=%s -> alt lvid=%d.",
                             id, tostring(dest_lvid), alt_lvid)
                     else
+                        if zftl_ai_trace and zftl_ai_trace.record_unwedge_s3 then
+                            zftl_ai_trace.record_unwedge_s3(id, dest_lvid, nil, "failed")
+                        end
                         zftl_events.debug_log("ai_scheme", "Order failed for stuck npc=%d toward lvid=%s; clearing.",
                             id, tostring(dest_lvid))
                         zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "failed")

@@ -1233,6 +1233,9 @@ local function on_npc_death(victim, killer)
     local victim_id = victim:id()
     local killer_id = killer and killer:id() or nil
 
+    if zftl_ai_trace and zftl_ai_trace.record_ai_death then
+        zftl_ai_trace.record_ai_death(victim_id, killer_id)
+    end
     award_killer_xp(killer, 15)
     remove_member_from_handle(victim_id, killer_id)
 end
