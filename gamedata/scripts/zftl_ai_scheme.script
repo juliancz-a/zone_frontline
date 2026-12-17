@@ -39,6 +39,7 @@ local npc_orders   = {}
 local idle_anchors = {}
 -- One-time space-restrictor cleanup cache for online zftl_managed stalkers
 local cleared_restr  = {}
+local disabled_anom_det = {}
 local last_restr_sweep_tg = 0
 
 local INVALID_LVID             = 4294967295
@@ -70,24 +71,60 @@ local function strip_all_npc_restrictions(npc, clear_anim)
     if db and db.storage and db.storage[id] and db.storage[id].anomaly_evader then
         db.storage[id].anomaly_evader.disabled = true
     end
+    if not disabled_anom_det[id] then
+        disabled_anom_det[id] = true
+        pcall(function()
+            if npc.enable_anomaly_detector then
+                npc:enable_anomaly_detector(false)
+            elseif npc.anomaly_detector then
+                local det = npc:anomaly_detector()
+                if det and det.deactivate then
+                    det:deactivate(true)
+                end
+            end
+        end)
+    end
+
     local had_restr = false
     pcall(function()
         local out_r = npc.out_restrictions and npc:out_restrictions() or ""
         local in_r  = npc.in_restrictions and npc:in_restrictions() or ""
-        if (out_r and out_r ~= "") or (in_r and in_r ~= "") then
+        if (type(out_r) == "string" and out_r ~= "") or (type(in_r) == "string" and in_r ~= "") then
             had_restr = true
             if npc.remove_restrictions then
                 npc:remove_restrictions(out_r or "", in_r or "")
+                local rem_in = npc.in_restrictions and npc:in_restrictions() or ""
+                if type(rem_in) == "string" and rem_in ~= "" then
+                    npc:remove_restrictions("", rem_in)
+                end
             end
-        end
-        if npc.remove_all_restrictions then
-            npc:remove_all_restrictions()
+            local still_out = npc.out_restrictions and npc:out_restrictions() or ""
+            local still_in  = npc.in_restrictions and npc:in_restrictions() or ""
+            if ((still_out ~= "") or (still_in ~= "")) and npc.remove_all_restrictions then
+                npc:remove_all_restrictions()
+            end
         end
     end)
     if clear_anim or had_restr then
         pcall(function() npc:clear_animations() end)
     end
     return had_restr
+end
+
+function strip_all_online_restrictions()
+    if not (zftl_units and zftl_units.get_all_handles and level and level.object_by_id) then return end
+    for _, h in pairs(zftl_units.get_all_handles()) do
+        if h and type(h.member_ids) == "table" then
+            for i = 1, #h.member_ids do
+                local nid = h.member_ids[i]
+                local obj = nid and level.object_by_id(nid) or nil
+                if obj and IsStalker and IsStalker(obj) and type(obj.alive) == "function" and obj:alive() then
+                    cleared_restr[nid] = true
+                    strip_all_npc_restrictions(obj, false)
+                end
+            end
+        end
+    end
 end
 
 local function reset_state_mgr_for_move(npc)
@@ -587,9 +624,10 @@ local function kick_npc_immediately(npc, ord)
     if IsWounded(npc) then return end
 
     local stance = get_stance(npc:id())
+    local already_moving = (ord.was_already_moving == true)
 
-    -- Always break campfire / sitting / idle animations & strip base/dynamic restrictions immediately
-    strip_all_npc_restrictions(npc, true)
+    -- Break campfire/idle animations ONLY if transitioning out of non-moving state (prevents mid-stride freeze on rapid clicks)
+    strip_all_npc_restrictions(npc, not already_moving)
 
     local is_cmd = is_player_commandable(npc)
 
@@ -699,39 +737,46 @@ local function kick_npc_immediately(npc, ord)
         return
     end
 
-    -- Start locomotion immediately on the click frame
-    -- Crucial for AoE2 micro: unlatch any active NATIVE_COMBAT / object.fire1 / weapon lock first!
+    -- Start locomotion immediately on the click frame without stalling an already-running stalker
     if ord.mode == "move" or ord.mode == "retreat" then
         ord.direct_fire_until_tg = nil
         ord.combat_los_lost_tg   = nil
         ord.target_id            = nil
-        stop_firing_immediately(npc)
-        pcall(function()
-            npc:clear_animations()
-            local wpn = npc:best_weapon()
-            if wpn then npc:set_item(object.idle, wpn) end
-        end)
+        ord.direct_fire_active   = false
+        ord.firing_target_id     = nil
+        ord.los_lost_since_tg    = nil
+        if not already_moving then
+            stop_firing_immediately(npc)
+        else
+            pcall(function()
+                local wpn = npc:best_weapon()
+                if wpn then npc:set_item(object.idle, wpn) end
+            end)
+        end
     end
 
     local dest_lvid = ord.target_lvid
-    -- Strict Move / Retreat (Player Micro #13): always force movement immediately without combat freeze
-    if ord.mode == "move" or ord.mode == "retreat" then
-        ord.los_lost_since_tg = nil
-    end
     if dest_lvid and dest_lvid < INVALID_LVID then
-        reset_state_mgr_for_move(npc)
+        if not already_moving then
+            reset_state_mgr_for_move(npc)
+        end
         npc:set_desired_position()
         npc:set_desired_direction()
+        pcall(function() npc:set_sight(look.path_dir, nil, 0) end)
         npc:set_path_type(game_object.level_path)
         npc:set_detail_path_type(move.line)
+        pcall(function() npc:set_movement_type(move.run) end)
         local resolved, rpos = send_npc_to_dest(npc, dest_lvid, ord.target_pos)
         if resolved and rpos then
             ord.target_lvid = resolved
             ord.target_pos  = rpos
         end
-        local dist_sqr = ord.target_pos and npc:position():distance_to_sqr(ord.target_pos) or 100.0
-        state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr, stance), nil, nil, { look_object = nil }, FAST_SET_EXTRA)
+        if not already_moving then
+            local dist_sqr = ord.target_pos and npc:position():distance_to_sqr(ord.target_pos) or 100.0
+            state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr, stance), nil, nil, { look_object = nil }, FAST_SET_EXTRA)
+        end
     end
+    ord.was_already_moving = nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -739,20 +784,30 @@ end
 -- ---------------------------------------------------------------------------
 function set_npc_order(npc_id, order)
     if not npc_id then return end
+    local prev_ord = npc_orders[npc_id]
     npc_orders[npc_id] = order
     idle_anchors[npc_id] = nil
 
     if order then
+        local was_moving = prev_ord
+            and (prev_ord.mode == "move" or prev_ord.mode == "attack_move" or prev_ord.mode == "retreat" or prev_ord.mode == "patrol")
+            and (not prev_ord.arrived)
+            and (not prev_ord.direct_fire_active)
+            and (not prev_ord.siege_active)
+        local is_move_order = (order.mode == "move" or order.mode == "attack_move" or order.mode == "retreat")
+        order.was_already_moving = (was_moving and is_move_order) == true
         order.needs_kick = true
         order.stuck_tg   = time_global() + 3800
+
         local npc = level.object_by_id(npc_id)
         if npc and npc:alive() then
-            strip_all_npc_restrictions(npc, true)
+            strip_all_npc_restrictions(npc, not order.was_already_moving)
             order.last_check_pos = vector():set(npc:position())
-            if order.mode == "move" or order.mode == "retreat" then
+            if (order.mode == "move" or order.mode == "retreat") and (not order.was_already_moving) then
                 stop_firing_immediately(npc)
             end
             kick_npc_immediately(npc, order)
+            order.needs_kick = false
         end
     end
 end
@@ -806,10 +861,11 @@ end
 
 local function cleanup_npc_caches(npc_id)
     if npc_id then
-        npc_orders[npc_id]       = nil
-        idle_anchors[npc_id]     = nil
-        cleared_restr[npc_id]    = nil
-        target_vel_cache[npc_id] = nil
+        npc_orders[npc_id]        = nil
+        idle_anchors[npc_id]      = nil
+        cleared_restr[npc_id]     = nil
+        disabled_anom_det[npc_id] = nil
+        target_vel_cache[npc_id]  = nil
     end
 end
 
@@ -1069,10 +1125,11 @@ function force_unstick(npc_id, allow_nudge)
 end
 
 function clear_all_orders()
-    npc_orders       = {}
-    idle_anchors     = {}
-    cleared_restr    = {}
-    target_vel_cache = {}
+    npc_orders        = {}
+    idle_anchors      = {}
+    cleared_restr     = {}
+    disabled_anom_det = {}
+    target_vel_cache  = {}
 end
 
 function save_state(st)
@@ -1114,9 +1171,11 @@ function save_state(st)
 end
 
 function load_state(st)
-    npc_orders    = {}
-    idle_anchors  = {}
-    cleared_restr = {}
+    npc_orders        = {}
+    idle_anchors      = {}
+    cleared_restr     = {}
+    disabled_anom_det = {}
+    target_vel_cache  = {}
     if type(st) ~= "table" or type(st.orders) ~= "table" then return end
     for k, ord in pairs(st.orders) do
         local nid = tonumber(k)
@@ -1866,6 +1925,29 @@ function act_zftl_order:execute()
             nav_lvid = ord.detour_lvid
             nav_pos  = ord.detour_pos
         end
+    elseif (not ord.detour_lvid) and dest_pos and tg >= (ord.bldg_avoid_cd_tg or 0)
+        and zftl_building and zftl_building.get_blocking_building and zftl_building.find_building_bypass_waypoint then
+        local bb = zftl_building.get_blocking_building(cur_pos, dest_pos, 2.0, ord.target_bldg_uid)
+        if bb and bb.pos then
+            local b_rad = (tonumber(bb.avoidance_radius) or 2.8) + 5.0
+            local bdx = cur_pos.x - (bb.pos.x or 0)
+            local bdz = cur_pos.z - (bb.pos.z or 0)
+            if (bdx * bdx + bdz * bdz) <= (b_rad * b_rad) then
+                local bp = zftl_building.find_building_bypass_waypoint(cur_pos, dest_pos, 2.0, ord.target_bldg_uid)
+                if bp and bp.lvid and bp.lvid < INVALID_LVID and bp.pos
+                    and not (ord.failed_lvids and ord.failed_lvids[bp.lvid]) then
+                    local bvec = vector():set(bp.pos.x, bp.pos.y, bp.pos.z)
+                    if is_clear_open_vertex(cur_pos, bvec) then
+                        ord.detour_lvid      = bp.lvid
+                        ord.detour_pos       = bvec
+                        ord.bldg_avoid_cd_tg = tg + 3200
+                        nav_lvid             = bp.lvid
+                        nav_pos              = bvec
+                        self.next_repath_tg  = 0
+                    end
+                end
+            end
+        end
     end
 
     if npc:path_type() ~= game_object.level_path then
@@ -1942,7 +2024,20 @@ function act_zftl_order:execute()
             end
 
             if stage == 1 then
-                local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, 1, 2.2, ord.failed_lvids)
+                local dlvid, dpos = nil, nil
+                if dest_pos and zftl_building and zftl_building.find_building_bypass_waypoint then
+                    local bp = zftl_building.find_building_bypass_waypoint(cur_pos, dest_pos, 2.0, ord.target_bldg_uid)
+                    if bp and bp.lvid and bp.lvid < INVALID_LVID and bp.pos
+                        and not (ord.failed_lvids and ord.failed_lvids[bp.lvid]) then
+                        local bvec = vector():set(bp.pos.x, bp.pos.y, bp.pos.z)
+                        if is_clear_open_vertex(cur_pos, bvec) then
+                            dlvid, dpos = bp.lvid, bvec
+                        end
+                    end
+                end
+                if not (dlvid and dpos) then
+                    dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, 1, 2.2, ord.failed_lvids)
+                end
                 if dlvid and dpos then
                     ord.detour_lvid = dlvid
                     ord.detour_pos  = vector():set(dpos)

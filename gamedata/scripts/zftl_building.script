@@ -2388,6 +2388,87 @@ function find_hostile_building_for_click(hit_pos, hit_obj_id, ui_x, ui_y, factio
     return best_b
 end
 
+-- Check if 2D segment p1->p2 passes through any active major Tier A mod building
+function get_blocking_building(p1, p2, margin, ignore_uid)
+    if not (p1 and p2) then return nil end
+    local dx = (p2.x or 0) - (p1.x or 0)
+    local dz = (p2.z or 0) - (p1.z or 0)
+    local seg_len2 = dx * dx + dz * dz
+    if seg_len2 < 4.0 then return nil end
+
+    local m = tonumber(margin) or 2.0
+    local avg_y = ((p1.y or 0) + (p2.y or 0)) * 0.5
+    local best_b, best_t, best_cx, best_cz = nil, 2.0, 0, 0
+
+    for _, b in pairs(buildings_by_uid) do
+        if b and b.uid ~= ignore_uid and (b.hp or 0) > 0 and b.pos and MAJOR_ZONE_BLDG_TYPES[b.bldg_type] then
+            if math_abs((b.pos.y or 0) - avg_y) <= 6.5 then
+                local rad = (tonumber(b.avoidance_radius) or 2.8) + m
+                local t = (((b.pos.x or 0) - (p1.x or 0)) * dx + ((b.pos.z or 0) - (p1.z or 0)) * dz) / seg_len2
+                if t > 0.02 and t < 0.94 then
+                    local ex = (p2.x or 0) - (b.pos.x or 0)
+                    local ez = (p2.z or 0) - (b.pos.z or 0)
+                    if (ex * ex + ez * ez) > (rad * rad * 0.7) then
+                        local cx = (p1.x or 0) + dx * t
+                        local cz = (p1.z or 0) + dz * t
+                        local d2 = (b.pos.x - cx) * (b.pos.x - cx) + (b.pos.z - cz) * (b.pos.z - cz)
+                        if d2 <= (rad * rad) and t < best_t then
+                            best_t  = t
+                            best_b  = b
+                            best_cx = cx
+                            best_cz = cz
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not best_b then return nil end
+    return best_b, best_cx, best_cz, math.sqrt(seg_len2)
+end
+
+-- Compute an open-sky walkable tangent waypoint around the blocking building
+function find_building_bypass_waypoint(p1, p2, margin, ignore_uid)
+    local b, cx, cz, seg_len = get_blocking_building(p1, p2, margin, ignore_uid)
+    if not (b and b.pos and seg_len and seg_len > 0.5) then return nil end
+
+    local dx = (p2.x or 0) - (p1.x or 0)
+    local dz = (p2.z or 0) - (p1.z or 0)
+    local px, pz = -dz / seg_len, dx / seg_len
+    -- Pick the closer perpendicular side relative to where the segment passes b.pos
+    local side_dot = ((cx - b.pos.x) * px) + ((cz - b.pos.z) * pz)
+    if side_dot < 0 then
+        px, pz = -px, -pz
+    end
+
+    local offset_r = (tonumber(b.avoidance_radius) or 2.8) + 3.2
+    local by = b.pos.y or (p1.y or 0)
+    local sides = { { px, pz }, { -px, -pz } }
+    for si = 1, 2 do
+        local sx = b.pos.x + sides[si][1] * offset_r
+        local sz = b.pos.z + sides[si][2] * offset_r
+        local probe = vector():set(sx, by, sz)
+        local lvid, vp = nil, nil
+        if zftl_raycast and zftl_raycast.find_nearest_lvid then
+            lvid, vp = zftl_raycast.find_nearest_lvid(probe, 6.0)
+        end
+        if lvid and lvid < INVALID_LVID and vp and has_clear_sky(vp, 1.4) then
+            local dx_b = vp.x - b.pos.x
+            local dz_b = vp.z - b.pos.z
+            local min_clear = (tonumber(b.avoidance_radius) or 2.8) + 1.5
+            if (dx_b * dx_b + dz_b * dz_b) >= (min_clear * min_clear) then
+                return {
+                    lvid     = lvid,
+                    pos      = { x = vp.x, y = vp.y, z = vp.z },
+                    bldg_uid = b.uid,
+                }
+            end
+        end
+    end
+    return nil
+end
+
 -- ---------------------------------------------------------------------------
 -- Save / Load Serialization (Numeric IDs & Primitives ONLY)
 -- ---------------------------------------------------------------------------

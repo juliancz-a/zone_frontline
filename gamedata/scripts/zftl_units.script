@@ -775,17 +775,35 @@ local function pick_spread_spawn_slots(base_lvid, base_pos, count, min_r, max_r)
 
     local lo = tonumber(min_r) or 2.0
     local hi = tonumber(max_r) or 4.5
-    local lo2 = lo * lo
-    local hi2 = hi * hi
-    local raw = level.get_nearby_vertices(base_pos, hi)
-    local cands = {}
-    if type(raw) == "table" then
+    local bldgs = (zftl_building and zftl_building.get_all_buildings and zftl_building.get_all_buildings()) or {}
+
+    local function is_clear_of_all_buildings(vp)
+        for _, b in pairs(bldgs) do
+            if b and (b.hp or 0) > 0 and b.pos then
+                local br = (tonumber(b.avoidance_radius) or 2.8) + 2.5
+                local dx = (vp.x or 0) - (b.pos.x or 0)
+                local dz = (vp.z or 0) - (b.pos.z or 0)
+                local dy = (vp.y or 0) - (b.pos.y or 0)
+                if math_abs(dy) <= 6.0 and (dx * dx + dz * dz) < (br * br) then
+                    return false
+                end
+            end
+        end
+        return true
+    end
+
+    local function collect_candidates(search_lo, search_hi, enforce_bldg)
+        local lo2 = search_lo * search_lo
+        local hi2 = search_hi * search_hi
+        local raw = level.get_nearby_vertices(base_pos, search_hi)
+        local list = {}
+        if type(raw) ~= "table" then return list end
         for nv, _ in pairs(raw) do
             if nv and nv < INVALID_LVID then
                 local vp = level.vertex_position(nv)
                 if vp and math_abs(vp.y - base_pos.y) <= 2.2 then
                     local d2 = vp:distance_to_sqr(base_pos)
-                    if d2 >= lo2 and d2 <= hi2 then
+                    if d2 >= lo2 and d2 <= hi2 and ((not enforce_bldg) or is_clear_of_all_buildings(vp)) then
                         local clear = true
                         if zftl_building and zftl_building.is_clear_sky then
                             clear = zftl_building.is_clear_sky({ x = vp.x, y = vp.y, z = vp.z }, 1.2)
@@ -805,7 +823,7 @@ local function pick_spread_spawn_slots(base_lvid, base_pos, count, min_r, max_r)
                             end
                         end
                         if clear then
-                            cands[#cands + 1] = {
+                            list[#list + 1] = {
                                 lvid   = nv,
                                 pos    = vp,
                                 d2     = d2,
@@ -816,6 +834,16 @@ local function pick_spread_spawn_slots(base_lvid, base_pos, count, min_r, max_r)
                 end
             end
         end
+        return list
+    end
+
+    local cands = collect_candidates(lo, hi, true)
+    if #cands < (count or 1) then
+        -- Widen up to (hi + 3.5m) if spawning near an HQ/Barracks gap
+        cands = collect_candidates(lo, hi + 3.5, true)
+    end
+    if #cands == 0 then
+        cands = collect_candidates(lo, hi, false)
     end
 
     table_sort(cands, function(a, b)

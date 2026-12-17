@@ -50,19 +50,20 @@ local saved = {
 }
 
 local RTS_AIM_CVARS = {
-    ai_aim_inertia_time              = "120",
-    ai_aim_min_speed                 = "0.85",
-    ai_aim_use_smooth_aim            = "1",
-    ai_aim_queue_inertia_time        = "100",
-    ai_aim_predict_time              = "0.18",
-    ai_search_inertia_time           = "1500",
+    ai_aim_inertia_time               = "120",
+    ai_aim_min_speed                  = "0.85",
+    ai_aim_use_smooth_aim             = "1",
+    ai_aim_queue_inertia_time         = "100",
+    ai_aim_predict_time               = "0.18",
+    ai_search_inertia_time            = "1500",
     ai_enemy_inertia_time_to_somebody = "600",
-    ai_cover_search_far_radius       = "6",
-    ai_cover_search_near_radius      = "3",
-    ai_cover_default_max_dist        = "6",
-    ai_hold_position_inertia_base    = "200",
-    ai_hold_position_inertia_random  = "300",
-    ai_move_to_cover_run             = "0",
+    ai_cover_search_far_radius        = "6",
+    ai_cover_search_near_radius       = "3",
+    ai_cover_default_max_dist         = "6",
+    ai_hold_position_inertia_base     = "200",
+    ai_hold_position_inertia_random   = "300",
+    ai_move_to_cover_run              = "0",
+    g_restriction_rebuild_frames      = "1",
 }
 
 local function run_console_cmd(con, cmd)
