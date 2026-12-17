@@ -325,6 +325,25 @@ local function is_non_artifact_anomaly(se, sec, nm, clsid_val, clsid_mine, clsid
     pcall(function() is_zftl = (se.zftl_managed == true) end)
     if is_zftl then return false, false end
 
+    -- Never touch campfires (`bind_campfire.campfires_all`), radiation, torrid, teleports, or level changers
+    if bind_campfire and bind_campfire.campfires_all and bind_campfire.campfires_all[se.id] then
+        return false, false
+    end
+    local clsid_camp = clsid and clsid.zone_campfire or nil
+    local clsid_rad  = clsid and clsid.zone_radioactive or nil
+    if (clsid_camp and clsid_val == clsid_camp) or (clsid_rad and clsid_val == clsid_rad) then
+        return false, false
+    end
+    if string.find(sec, "campfire", 1, true)
+        or string.find(nm, "campfire", 1, true)
+        or string.find(sec, "zone_flame", 1, true)
+        or string.find(nm, "zone_flame", 1, true)
+        or string.find(sec, "zone_radioactive", 1, true)
+        or string.find(sec, "zone_teleport", 1, true)
+        or string.find(sec, "torrid_zone", 1, true) then
+        return false, false
+    end
+
     local is_mine = string.find(sec, "zone_mine_field", 1, true)
         or string.find(nm, "zone_mine_field", 1, true)
         or (clsid_mine and clsid_val == clsid_mine)
@@ -333,8 +352,8 @@ local function is_non_artifact_anomaly(se, sec, nm, clsid_val, clsid_mine, clsid
         return true, true
     end
 
-    local is_anom = (IsAnomaly and IsAnomaly(nil, clsid_val))
-        or string.find(sec, "zone_mine_", 1, true)
+    -- Explicit anomaly hazard families (never blanket IsAnomaly, which matches campfires & story zones)
+    local is_anom = string.find(sec, "zone_mine_", 1, true)
         or string.find(nm, "zone_mine_", 1, true)
         or string.find(sec, "zone_witches_galantine", 1, true)
         or string.find(nm, "zone_witches_galantine", 1, true)
