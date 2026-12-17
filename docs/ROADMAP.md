@@ -164,6 +164,26 @@ Each task below is designed to be **atomic and verifiable in-game** via MO2 with
   - Wired building-origin spawning + automatic `move`/`attack_move` rally orders and a projected `[RALLY]` flag marker when production buildings are selected.
   - Added persistent per-stalker medical charges (`medkits = 2/2`, `6s` cooldown, slow-tick `14m` resupply near HQ/Barracks/Supply Crate, `"Heal [T]"` command card button, single `<95%` & multi `<75%` heal, green `+HP%` popups).
 
+---
 
+## Phase 11: Polish & AI Refinement
 
+- [x] **11.1 — HUD Debug Quick-Bar, Custom AI Telemetry Logger & Military South Outpost Fix:**
+  - Exposed compact top-center `dbg_bar` directly below `[DEBUG MODE - F8]` on `ZFTL_HudWnd` (`ui_zftl_hud[_16].xml` + `zftl_ui.script`) with one-click `Freeze AI`, `FoW`, `Clear Hostiles`, and `AI Trace` toggles, removing the duplicate ImGui sandbox checkbox from `zftl_debug_ui.script`.
+  - Created `zftl_ai_trace.script` writing 15s per-faction snapshots and immediate `[AI_DEATH]`, `[BUILD_FAIL]`, `[UNWEDGE_S3]` events to `zftl_events.log` and `gamedata/configs/zftl/_sdk_exports/zftl_ai_trace.log` (truncated on `zftl_on_match_start`).
+  - Purged vanilla Cordon minefields (`zone_mine_field_soc*`), `esc_btr`, and `esc_smart_terrain_3_16_minigun` during `zftl_core.purge_vanilla_alife`, repositioned `node_sc_rations` away from hazard approaches, and added `worker_death_cd` threat dispatch in `zftl_factions.script`.
+- [x] **11.2 — Rally Spawning Separation, Collision/Pathing Fixes & AoM-Style Buildable HQ:**
+  - Exported `zftl_building.resolve_clear_rally_point` and persisted immutable `spawn_pos`/`spawn_lvid` separately from mutable `rally_pos`/`rally_lvid` so trained units spawn beside the structure and march (`move`/`attack_move`) to player-set rally points.
+  - Disabled physics collision shells (`ps:disable_collision()`) on permanent building props via `freeze_prop_id`, upgraded `zftl_workers` to target exterior perimeter slots (`avoidance_radius + 1.4..4.0m`), and cleared dynamic vanilla anomaly `in_restrictions` (`xr_anomaly_evader.disabled = true`) on `zftl_managed` stalkers for direct cross-map routing.
+  - Enabled AoM-style buildable Town Centers (`hq`) on dedicated `sock_*_hq` sockets (`allowed_types = hq`), added `sock_cp_hq` and `sock_fm_hq` on Cordon, expanded HUD Worker Build slots (`MAX_BUILD_BTNS = 10`), and wired AI HQ rebuild priority.
+- [x] **11.3 — Watchtower Rebalance, Building Target Priority & Tier B Siege Rules:**
+  - Rebalanced `watchtower` (`turret_range = 42`, `turret_fire_interval = 0.85`, `turret_shot_damage = 0.18`) and `turret_post` (`48`, `0.45`, `0.14`) in `zftl_buildings.ltx` + `zftl_building.script` using discrete fire intervals, `ray_pick` `rqtStatic` LOS checks (`has_turret_los`), muzzle (`amik\weapons\btr\muzzle6ways1`) & hit (`hit_fx\blood\blood`) particles, and `zftl_audio.play_turret_shot`.
+  - Removed passive proximity drain on `tier == "defense"` structures in `tick_proximity_siege`, added & exported `BUILDING_TARGET_PRIORITY` (`get_target_priority`: `hq=100`, `barracks=85`, `turret_post=80`, `watchtower=75`, `workshop=65`, `trader_post=60`, `supply_crate=40`, `sandbag_wall=20`, `barbed_wire=15`), and scored AI targets accordingly.
+- [x] **11.4 — LOS-Gated Combat AI, Anti-Distraction, Debug Telemetry & No-Panic Mutants:**
+  - Added 120ms cached `has_los(npc, target)`, tightened `EVAL_FORCE_RANGE_SQR` (`45^2`) and `EVAL_MUTANT_RANGE_SQR` (`28^2`), stopped wall-firing after `LOS_STOP_FIRE_MS = 1500`, suppressed mutant distractions beyond `20m` while assaulting/engaging stalkers (`is_mutant_distraction`), kept strict player `move`/`retreat` GOAP priority, tightened `npc_dispersion_mult = 0.28` / `vs_mutant_dispersion_mult = 0.20`, and added live combat labels (`[FIRE -> #id]`, `[NATIVE_COMBAT -> #id]`, `[STUCK:Sn]`).
+  - Removed invalid `CBaseMonster` calls to `make_object_visible_somewhen` in `zftl_mutants.script`, added `GUARDIAN_LEASH_SQR = 35^2` leashing, and added zero-overwrite DLTX RTS mutant variants (`zftl_dog_*`, `zftl_boar_*`, `zftl_flesh_*`, `zftl_bloodsucker_*`, `zftl_sim_squad_*` in `mod_system_zftl.ltx`) with `panic_threshold = 0.0` and scaled speeds (~70–75%).
+- [x] **11.5 — Priority AI Build Order, Reliable Tier B Defenses & Organic Scouting Tempo:**
+  - Reordered `BUILD_PRIORITY` to `{ "barracks", "trader_post", "workshop", "watchtower" }` and paused Pass 1 (`saving_for:<btype>`) instead of spending down on watchtowers before core structures are completed.
+  - Enabled reliable AI Tier B defenses (`sandbag_wall`, `barbed_wire`, `turret_post`) once a faction has a completed `barracks` and `>= 2` combat squads (`28s` interval, `fort_cap` 3/4/6, `rubles >= 900`, `supplies >= 60`) sampling up to 6 candidates across base perimeter (`12–20m`, ±24°) and captured central zones (`10–18m`).
+  - Added persistent `explored_zones` and `spotted_enemy_bases` intel memory (`65m` sight detection + `zftl_on_building_attacked`), accelerated match pacing (Early `0–3.5m`, Mid `3.5–9m`, Late `9m+`; `wave_interval` 65s/44s/30s), and drove Early/Mid recon patrols (`find_unexplored_scout_zone`) before coordinated Late/scouted assaults.
 
