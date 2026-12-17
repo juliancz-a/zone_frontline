@@ -393,6 +393,10 @@ function enter()
 
     apply_switch_distance()
     apply_rts_aim_cvars()
+    if xrs_facer and xrs_facer.Enabled ~= nil then
+        saved.xrs_facer_enabled = xrs_facer.Enabled
+        xrs_facer.Enabled = false
+    end
     active = true
     clear_actor_visual_effects()
     zftl_events.debug_log("anchor", "Anchor active (strategy=%s, saved switch_dist=%s, rts_min=%.0f).",
@@ -434,6 +438,10 @@ function exit()
         sim:set_switch_distance(saved.switch_distance)
     end
     restore_rts_aim_cvars()
+    if saved.xrs_facer_enabled ~= nil and xrs_facer then
+        xrs_facer.Enabled = saved.xrs_facer_enabled
+    end
+    saved.xrs_facer_enabled = nil
 
     saved.actor_pos       = nil
     saved.switch_distance = nil

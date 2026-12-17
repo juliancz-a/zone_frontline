@@ -195,138 +195,210 @@ zftl_tag            = true
 visual              = dynamics\workshop_room\hatch_01.ogf
 zftl_tag            = true
 
-; --- Zero-Overwrite RTS-Tuned Mutant Variants (No Panic Flee, ~65% Velocity) ---
+; --- Zero-Overwrite RTS-Tuned Mutant Variants (No Panic Flee, No Leap, ~42-45% Velocity) ---
 [zftl_dog_weak]:dog_weak_red
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.4, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.4, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.6, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.1, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 0.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.2, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 2.9, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.6, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_dog_strong]:dog_strong_red
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.6, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.6, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.8, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.2, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.3, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.0, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.7, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_boar_weak]:boar_01a_weak
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 3.8, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.0, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.0, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.1, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 0.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 3.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.4, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.1, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_boar_normal]:boar_normal
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.0, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.1, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.2, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.2, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 3.2, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.5, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.3, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.9, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_flesh_normal]:flesh_01a_normal
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 3.5, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 2.8, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 3.7, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.0, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 0.8, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.5, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.0, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 2.7, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.4, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_flesh_strong]:flesh_01a_strong
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 3.7, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.0, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 3.9, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.1, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 0.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.7, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.1, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.5, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_pseudodog_weak]:pseudodog_grey_weak
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.6, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.6, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.8, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.2, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.3, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.1, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.7, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_pseudodog_normal]:pseudodog_normal
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.8, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.8, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 5.0, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.3, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.1, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 3.1, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.4, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.2, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_cat_weak]:cat_weak_a
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.6, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.6, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.8, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.2, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.3, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.0, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.6, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_cat_normal]:cat_normal_b
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.8, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.8, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 5.0, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.3, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.1, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 3.1, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.4, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.2, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_snork_strong]:snork_strong4
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.2, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.4, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.5, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 0.9, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.0, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.1, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 0.9, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.2, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 2.9, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.5, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.6, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.7, 1.5, 1.5, 0.8, 0.8
 
 [zftl_bloodsucker_weak]:bloodsucker_red_weak
 panic_threshold          = 0.0
 DamagedThreshold         = 0.0
 Morale_Hit_Quant         = 0.0
 Morale_Despondent_Speed  = 0.0
-Velocity_RunFwdNormal    = 4.6, 1.8, 1.8, 0.22, 1.8
-Velocity_RunFwdDamaged   = 3.7, 1.8, 1.8, 0.22, 1.8
-Velocity_Run_Attack      = 4.9, 1.8, 1.8, 0.22, 1.8
-Velocity_Drag            = 1.0, 1.8, 1.8, 0.9, 0.9
-Velocity_Steal           = 1.2, 1.8, 1.8, 0.9, 0.9
+jump_max_distance        = 0.0
+jump_delay               = 99999
+jump_factor              = 0.0
+Velocity_WalkFwdNormal   = 1.2, 1.5, 1.5, 0.2, 1.5
+Velocity_WalkFwdDamaged  = 1.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdNormal    = 3.0, 1.5, 1.5, 0.2, 1.5
+Velocity_RunFwdDamaged   = 2.4, 1.5, 1.5, 0.2, 1.5
+Velocity_Run_Attack      = 3.2, 1.5, 1.5, 0.2, 1.5
+Velocity_JumpGround      = 2.8, 1.5, 1.5, 0.2, 1.5
+Velocity_Drag            = 0.7, 1.5, 1.5, 0.8, 0.8
+Velocity_Steal           = 0.8, 1.5, 1.5, 0.8, 0.8
 
 ; RTS Mutant Squad Wrappers (override BOTH npc and npc_random so 0 vanilla mutants leak!)
 [zftl_sim_squad_dog]:simulation_dog
