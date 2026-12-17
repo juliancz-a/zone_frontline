@@ -70,7 +70,7 @@ local SAFE_PROP_CATALOG = {
 }
 
 local ALL_BLDG_TYPES = { "hq", "barracks", "workshop", "trader_post", "watchtower" }
-local ALL_NODE_TYPES = { "salvage", "anomaly_field", "hunting_ground" }
+local ALL_NODE_TYPES = { "salvage", "ration_cache", "anomaly_field", "hunting_ground" }
 local ALL_FACTIONS   = { "stalker", "bandit", "army", "dolg", "freedom", "killer", "ecolog", "csky" }
 
 -- SDK UI State (never persisted across saves)

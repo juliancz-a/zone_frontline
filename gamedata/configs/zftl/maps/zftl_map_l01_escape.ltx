@@ -11,7 +11,7 @@ minimap_texture     = map\map_escape
 minimap_bound_rect  = -317.164, -633.718, 404.880, 811.627
 default_cam_pos     = -195, 45, -135
 zones               = zone_rookie_village, zone_car_park, zone_grain_mill, zone_rail_bridge, zone_farmstead, zone_north_outpost, zone_south_checkpoint
-nodes               = node_rv_salvage, node_rv_west_salvage, node_sc_salvage, node_sc_depot_salvage, node_no_salvage, node_no_depot_salvage, node_cp_salvage, node_underpass_salvage, node_abandoned_salvage, node_sc_anom, node_anom_trash, node_anom_crusher, node_anom_eater
+nodes               = node_rv_salvage, node_rv_west_salvage, node_rv_rations, node_sc_salvage, node_sc_depot_salvage, node_sc_rations, node_no_salvage, node_no_depot_salvage, node_no_rations, node_cp_salvage, node_gm_rations, node_fm_rations, node_underpass_salvage, node_abandoned_salvage, node_sc_anom, node_anom_trash, node_anom_crusher, node_anom_eater
 faction_starts      = stalker:zone_rookie_village, bandit:zone_north_outpost, army:zone_south_checkpoint
 
 ; -----------------------------------------------------------------------------
@@ -304,4 +304,29 @@ display_name        = st_zftl_node_anom_eater
 smart_terrain       = esc_smart_terrain_5_4
 node_type           = anomaly_field
 center              = 35.0, 12.0, 470.0
+
+[node_rv_rations]
+display_name        = st_zftl_node_rv_rations
+node_type           = ration_cache
+center              = -190.0, -20.0, -165.0
+
+[node_sc_rations]
+display_name        = st_zftl_node_sc_rations
+node_type           = ration_cache
+center              = -140.0, -28.0, -372.0
+
+[node_no_rations]
+display_name        = st_zftl_node_no_rations
+node_type           = ration_cache
+center              = -8.0, 15.0, 622.0
+
+[node_gm_rations]
+display_name        = st_zftl_node_gm_rations
+node_type           = ration_cache
+center              = 18.0, 1.5, 88.0
+
+[node_fm_rations]
+display_name        = st_zftl_node_fm_rations
+node_type           = ration_cache
+center              = -8.0, 4.0, 268.0
 

@@ -378,7 +378,7 @@ local function parse_economy_ini(ini)
         end
     end
 
-    local node_types = { "salvage", "anomaly_field", "hunting_ground" }
+    local node_types = { "salvage", "anomaly_field", "hunting_ground", "ration_cache" }
     for i = 1, #node_types do
         local nt = node_types[i]
         local sec = "zftl_node_" .. nt

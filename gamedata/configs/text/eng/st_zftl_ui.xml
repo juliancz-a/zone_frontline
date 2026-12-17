@@ -294,6 +294,21 @@
 	<string id="st_zftl_node_anom_eater">
 		<text>Eater Anomaly</text>
 	</string>
+	<string id="st_zftl_node_rv_rations">
+		<text>Village Ration Cache</text>
+	</string>
+	<string id="st_zftl_node_sc_rations">
+		<text>Checkpoint Ration Cache</text>
+	</string>
+	<string id="st_zftl_node_no_rations">
+		<text>Outpost Ration Cache</text>
+	</string>
+	<string id="st_zftl_node_gm_rations">
+		<text>Mill Ration Cache</text>
+	</string>
+	<string id="st_zftl_node_fm_rations">
+		<text>Farm Ration Cache</text>
+	</string>
 	<string id="st_zftl_unit_worker_general">
 		<text>Worker</text>
 	</string>

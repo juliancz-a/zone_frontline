@@ -89,12 +89,14 @@ local CLR_DBG_SLOT_BUSY  = GetARGB(235, 255, 165, 65)
 -- Resource node colors (Supplies = Amber, Food = Green, Carcass = Salmon-Red, Artifacts = Cyan)
 local NODE_COLORS        = {
     salvage        = GetARGB(245, 245, 185, 65),
+    ration_cache   = GetARGB(245, 110, 230, 115),
     hunting_ground = GetARGB(245, 110, 230, 115),
     carcass        = GetARGB(245, 255, 130, 95),
     anomaly_field  = GetARGB(245, 85, 230, 250),
 }
 local NODE_TAGS          = {
     salvage        = "SUP",
+    ration_cache   = "FOOD",
     hunting_ground = "FOOD",
     carcass        = "MEAT",
     anomaly_field  = "ART",

@@ -77,6 +77,13 @@ local DEFAULT_NODE_STATS        = {
         initial_stock   = 160,
         regen_per_min   = 6,
     },
+    ration_cache = {
+        resource        = "food",
+        yield_per_trip  = 12,
+        gather_time_sec = 8,
+        initial_stock   = 320,
+        regen_per_min   = 10,
+    },
 }
 
 -- Runtime state (serializable)
@@ -91,6 +98,7 @@ local dropoff_slots_cache       = {} -- { [key] = { { lvid=..., pos=..., claimed
 local NODE_PROP_SECTIONS        = {
     salvage        = { "zftl_node_prop_salvage", "box_wood_02", "box_metall_01" },
     hunting_ground = { "zftl_node_prop_food", "box_wood_01", "box_1a" },
+    ration_cache   = { "zftl_node_prop_food", "zftl_node_prop_ration", "box_wood_01" },
     anomaly_field  = { "zftl_node_prop_artifact", "jup_b209_ph_scanner", "box_metall_01" },
 }
 
@@ -142,9 +150,9 @@ local function spawn_node_props(node_type, pos, lvid)
         place_one("zftl_sub_barrel", 1.3, 0.6)
         place_one("zftl_sub_crate_metal", -1.2, -0.5)
         place_one("zftl_sub_crate_wood", 0.5, -1.3)
-    elseif node_type == "hunting_ground" then
+    elseif node_type == "hunting_ground" or node_type == "ration_cache" then
         place_one("zftl_sub_crate_wood", 1.1, -0.6)
-        place_one("zftl_sub_barrel", -1.1, 0.7)
+        place_one("zftl_sub_crate_metal", -1.1, 0.7)
     elseif node_type == "anomaly_field" then
         place_one("zftl_sub_crate_metal", 1.3, 0.0)
     end
@@ -436,14 +444,14 @@ end
 local function compute_mutant_food_yield(sec)
     local s = string.lower(tostring(sec or ""))
     if string.find(s, "boar", 1, true) or string.find(s, "flesh", 1, true) then
-        return 18
+        return 24
     elseif string.find(s, "snork", 1, true) or string.find(s, "bloodsucker", 1, true)
         or string.find(s, "chimera", 1, true) or string.find(s, "gigant", 1, true) then
-        return 26
+        return 32
     elseif string.find(s, "pseudodog", 1, true) or string.find(s, "psy_dog", 1, true) then
-        return 14
+        return 20
     end
-    return 10
+    return 16
 end
 
 local function spawn_carcass_node(victim)
@@ -776,19 +784,23 @@ local function find_best_node_for_role(role, from_pos, preferred_type)
     end
 
     if role == "food_hunter" then
-        return find_node_near(p, nil, "hunting_ground", true)
+        return find_node_near(p, nil, "ration_cache", true)
+            or find_node_near(p, nil, "hunting_ground", true)
+            or find_node_near(p, nil, "ration_cache", false)
             or find_node_near(p, nil, "hunting_ground", false)
     elseif role == "artifact_hunter" then
         return find_node_near(p, nil, "anomaly_field", true)
             or find_node_near(p, nil, "anomaly_field", false)
     end
 
-    -- Unified worker: nearby carcass first, then salvage, then anomaly_field
+    -- Unified worker: nearby carcass first, then salvage / ration_cache, then anomaly_field
     return find_node_near(p, 55.0, "carcass", true)
         or find_node_near(p, nil, "salvage", true)
+        or find_node_near(p, nil, "ration_cache", true)
         or find_node_near(p, nil, "anomaly_field", true)
         or find_node_near(p, nil, "carcass", true)
         or find_node_near(p, nil, "salvage", false)
+        or find_node_near(p, nil, "ration_cache", false)
         or find_node_near(p, nil, "anomaly_field", false)
 end
 
@@ -1224,7 +1236,7 @@ local function tick_gather_task(npc, npc_id, task, dt)
         return
     end
 
-    local is_food_hunter     = (role == "food_hunter")
+    local is_food_hunter     = (role == "food_hunter" and node.node_type == "hunting_ground")
     local is_artifact_hunter = (role == "artifact_hunter")
     local npc_pos            = npc:position()
 
@@ -1403,7 +1415,12 @@ local function tick_gather_task(npc, npc_id, task, dt)
 
             task.carry_resource = node.resource or "supplies"
             task.carry_amount   = math_max(1, math_floor(base_take * yield_mult + 0.5))
-            carried_cargo[npc_id] = { resource = task.carry_resource, amount = task.carry_amount }
+            task.carry_bonus_rubles = (node.node_type == "carcass") and math_min(140, math_max(50, base_take * 4)) or 0
+            carried_cargo[npc_id] = {
+                resource     = task.carry_resource,
+                amount       = task.carry_amount,
+                bonus_rubles = task.carry_bonus_rubles,
+            }
             task.state          = "RETURN_DROPOFF"
         end
         return
@@ -1415,20 +1432,25 @@ local function tick_gather_task(npc, npc_id, task, dt)
         local c = carried_cargo[npc_id]
         local res = task.carry_resource or (c and c.resource) or node.resource
         local amt = math_max(task.carry_amount or 0, (c and c.amount) or 0)
+        local bonus_r = math_max(task.carry_bonus_rubles or 0, (c and c.bonus_rubles) or 0)
 
         if not (dpos and dlvid) then
             if amt > 0 and zftl_economy and zftl_economy.add_resource then
                 zftl_economy.add_resource(faction_id, res, amt, "worker_gather")
+                if bonus_r > 0 then
+                    zftl_economy.add_resource(faction_id, "rubles", bonus_r, "carcass_bonus")
+                end
             end
             zftl_events.emit("zftl_on_worker_task_completed",
                 make_event_handle(npc_id, handle, role, faction_id),
                 "gather",
                 { node_id = task.node_id, resource = res, amount = amt }
             )
-            task.carry_amount   = 0
-            task.carry_resource = nil
-            carried_cargo[npc_id] = nil
-            task.state          = "IDLE"
+            task.carry_amount       = 0
+            task.carry_bonus_rubles = 0
+            task.carry_resource     = nil
+            carried_cargo[npc_id]   = nil
+            task.state              = "IDLE"
             return
         end
 
@@ -1448,16 +1470,20 @@ local function tick_gather_task(npc, npc_id, task, dt)
             reset_worker_stall(task, npc_pos)
             if amt > 0 and zftl_economy and zftl_economy.add_resource then
                 zftl_economy.add_resource(faction_id, res, amt, "worker_gather")
+                if bonus_r > 0 then
+                    zftl_economy.add_resource(faction_id, "rubles", bonus_r, "carcass_bonus")
+                end
             end
             zftl_events.emit("zftl_on_worker_task_completed",
                 make_event_handle(npc_id, handle, role, faction_id),
                 "gather",
                 { node_id = task.node_id, resource = res, amount = amt }
             )
-            task.carry_amount   = 0
-            task.carry_resource = nil
-            carried_cargo[npc_id] = nil
-            task.state          = "IDLE"
+            task.carry_amount       = 0
+            task.carry_bonus_rubles = 0
+            task.carry_resource     = nil
+            carried_cargo[npc_id]   = nil
+            task.state              = "IDLE"
             return
         end
 
@@ -1761,7 +1787,7 @@ function assign_gather(npc_id, node_id)
     end
 
     local init_state = "MOVE_TO_NODE"
-    if role == "food_hunter" then
+    if role == "food_hunter" and node.node_type == "hunting_ground" then
         init_state = "SEEK_PREY"
     elseif role == "artifact_hunter" then
         init_state = "MOVE_TO_ANOMALY"
