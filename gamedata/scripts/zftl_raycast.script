@@ -31,10 +31,44 @@ function is_valid_lvid(lvid)
     return lvid ~= nil and lvid < INVALID_LVID
 end
 
-function find_nearest_lvid(pos, search_radius)
-    if not pos then return nil, nil end
+function is_within_level_bounds(pos)
+    if not pos then return false end
+    local x = tonumber(pos.x)
+    local y = tonumber(pos.y)
+    local z = tonumber(pos.z)
+    if not (x and y and z) then return false end
+    if y < -120.0 or y > 350.0 or math.abs(x) > 1500.0 or math.abs(z) > 1500.0 then
+        return false
+    end
+    if zftl_registry and zftl_registry.get_map_config and level and level.name then
+        local mc = zftl_registry.get_map_config(tostring(level.name() or ""))
+        if mc and mc.bounds_min and mc.bounds_max then
+            local bmin, bmax = mc.bounds_min, mc.bounds_max
+            if x < (bmin.x - 45.0) or x > (bmax.x + 45.0)
+                or z < (bmin.z - 45.0) or z > (bmax.z + 45.0)
+                or y < (bmin.y - 40.0) or y > (bmax.y + 40.0) then
+                return false
+            end
+        end
+    end
+    return true
+end
 
-    local direct = level.vertex_id(pos)
+function safe_vertex_id(pos)
+    if not (level and level.vertex_id and is_within_level_bounds(pos)) then
+        return INVALID_LVID
+    end
+    local vid = level.vertex_id(pos)
+    if is_valid_lvid(vid) then
+        return vid
+    end
+    return INVALID_LVID
+end
+
+function find_nearest_lvid(pos, search_radius)
+    if not is_within_level_bounds(pos) then return nil, nil end
+
+    local direct = safe_vertex_id(pos)
     if is_valid_lvid(direct) then
         return direct, level.vertex_position(direct)
     end

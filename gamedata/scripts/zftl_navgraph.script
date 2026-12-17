@@ -25,17 +25,19 @@ local FINAL_SNAP_SKIP_SQR = 14.0 * 14.0
 local LEVEL_GRAPHS = {
     l01_escape = {
         hubs = {
-            sc_gate        = { x = -135.8, y = -30.3, z = -320.0, edges = { "road_south" } },
-            rv_east        = { x = -154.7, y = -15.1, z = -110.0, edges = { "road_south", "road_mid_south" } },
-            road_south     = { x = -98.0,  y = -19.5, z = -220.0, edges = { "sc_gate", "rv_east", "road_mid_south" } },
+            sc_gate        = { x = -135.8, y = -30.3, z = -320.0, edges = { "road_south", "rv_south_gate" } },
+            rv_south_gate  = { x = -195.0, y = -20.0, z = -182.0, edges = { "sc_gate", "road_south", "rv_east" } },
+            rv_east        = { x = -162.0, y = -18.2, z = -140.0, edges = { "rv_south_gate", "road_south", "road_mid_south" } },
+            road_south     = { x = -98.0,  y = -19.5, z = -220.0, edges = { "sc_gate", "rv_south_gate", "rv_east", "road_mid_south" } },
             road_mid_south = { x = -62.0,  y = -13.0, z = -90.0,  edges = { "rv_east", "road_south", "cp_west", "gm_road", "underpass" } },
             cp_west        = { x = 45.0,   y = -9.5,  z = -45.0,  edges = { "road_mid_south", "rb_south" } },
-            underpass      = { x = -81.2,  y = -1.5,  z = 113.4,  edges = { "road_mid_south", "gm_road", "fm_gate" } },
+            underpass      = { x = -81.2,  y = -1.5,  z = 113.4,  edges = { "road_mid_south", "gm_road", "fm_west_road" } },
             gm_road        = { x = 14.0,   y = 2.6,   z = 86.0,   edges = { "road_mid_south", "underpass", "rb_south", "fm_gate" } },
             rb_south       = { x = 48.0,   y = 1.3,   z = 130.0,  edges = { "cp_west", "gm_road", "rb_north" } },
             rb_north       = { x = 55.0,   y = 1.3,   z = 185.0,  edges = { "rb_south", "fm_gate", "road_north" } },
-            fm_gate        = { x = -14.5,  y = 0.7,   z = 245.0,  edges = { "gm_road", "underpass", "rb_north", "road_north" } },
-            road_north     = { x = 12.0,   y = 10.0,  z = 410.0,  edges = { "fm_gate", "rb_north", "no_approach" } },
+            fm_gate        = { x = -14.5,  y = 0.7,   z = 238.0,  edges = { "gm_road", "fm_west_road", "rb_north", "road_north" } },
+            fm_west_road   = { x = -46.0,  y = 1.0,   z = 265.0,  edges = { "underpass", "fm_gate", "road_north" } },
+            road_north     = { x = 12.0,   y = 10.0,  z = 410.0,  edges = { "fm_gate", "fm_west_road", "rb_north", "no_approach" } },
             no_approach    = { x = 18.0,   y = 6.0,   z = 555.0,  edges = { "road_north", "no_gate" } },
             no_gate        = { x = 10.0,   y = 16.1,  z = 635.0,  edges = { "no_approach" } },
         },
@@ -55,6 +57,11 @@ local function dist_2d(a, b)
 end
 
 local function has_open_road_clearance(vpos)
+    if zftl_building and zftl_building.is_clear_sky then
+        if not zftl_building.is_clear_sky({ x = vpos.x, y = vpos.y, z = vpos.z }, 2.0) then
+            return false
+        end
+    end
     if not (ray_pick and rq_target and rq_target.rqtStatic and vector) then
         return true
     end

@@ -562,7 +562,48 @@ local function cleanup_npc_caches(npc_id)
     end
 end
 
-local function find_detour_vertex(cur_pos, dest_pos, side, lateral_dist)
+local function is_clear_open_vertex(from_pos, vp)
+    if not vp then return false end
+    if zftl_building and zftl_building.is_clear_sky then
+        if not zftl_building.is_clear_sky({ x = vp.x, y = vp.y, z = vp.z }, 1.5) then
+            return false
+        end
+    end
+    if from_pos and ray_pick and rq_target and rq_target.rqtStatic then
+        local dx = vp.x - from_pos.x
+        local dy = vp.y - from_pos.y
+        local dz = vp.z - from_pos.z
+        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist > 0.45 then
+            local orig = vector():set(from_pos.x, from_pos.y + 1.0, from_pos.z)
+            local dir  = vector():set(dx / dist, dy / dist, dz / dist)
+            local rp   = ray_pick(orig, dir, dist - 0.15, rq_target.rqtStatic, db and db.actor or nil)
+            if rp and rp:query() then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function has_hostile_within_radius(npc, radius_m)
+    if not (npc and zftl_units and zftl_units.get_tracked_units) then return false end
+    local r2 = (radius_m or 15.0) * (radius_m or 15.0)
+    local npos = npc:position()
+    local units = zftl_units.get_tracked_units() or {}
+    for i = 1, #units do
+        local u = units[i]
+        if u and u.pos and npos:distance_to_sqr(u.pos) <= r2 then
+            local obj = level and level.object_by_id and level.object_by_id(u.id) or nil
+            if obj and is_stalker_hostile_to_npc(npc, obj) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function find_detour_vertex(cur_pos, dest_pos, side, lateral_dist, failed_lvids)
     if not (cur_pos and dest_pos and level and level.get_nearby_vertices) then return nil, nil end
     local dx = dest_pos.x - cur_pos.x
     local dz = dest_pos.z - cur_pos.z
@@ -583,11 +624,11 @@ local function find_detour_vertex(cur_pos, dest_pos, side, lateral_dist)
 
     local best_lvid, best_pos, best_d2 = nil, nil, math.huge
     for nv, _ in pairs(nverts) do
-        if nv and nv < INVALID_LVID then
+        if nv and nv < INVALID_LVID and not (failed_lvids and failed_lvids[nv]) then
             local vp = level.vertex_position(nv)
             if vp and math.abs(vp.y - cur_pos.y) <= 2.5 then
                 local move_d2 = vp:distance_to_sqr(cur_pos)
-                if move_d2 >= (1.4 * 1.4) then
+                if move_d2 >= (1.4 * 1.4) and is_clear_open_vertex(cur_pos, vp) then
                     local d2 = vp:distance_to_sqr(probe)
                     if d2 < best_d2 then
                         best_d2   = d2
@@ -601,7 +642,7 @@ local function find_detour_vertex(cur_pos, dest_pos, side, lateral_dist)
     return best_lvid, best_pos
 end
 
-local function find_unwedge_vertex(cur_pos, dest_pos, cur_lvid)
+local function find_unwedge_vertex(cur_pos, dest_pos, cur_lvid, failed_lvids)
     if not (cur_pos and level and level.get_nearby_vertices) then return nil, nil end
     local ref = dest_pos or cur_pos
     local dx = ref.x - cur_pos.x
@@ -618,12 +659,44 @@ local function find_unwedge_vertex(cur_pos, dest_pos, cur_lvid)
 
     local best_lvid, best_pos, best_d2 = nil, nil, math.huge
     for nv, _ in pairs(nverts) do
-        if nv and nv < INVALID_LVID and nv ~= cur_lvid then
+        if nv and nv < INVALID_LVID and nv ~= cur_lvid and not (failed_lvids and failed_lvids[nv]) then
             local vp = level.vertex_position(nv)
             if vp and math.abs(vp.y - cur_pos.y) <= 2.5 then
                 local cd2 = vp:distance_to_sqr(cur_pos)
-                if cd2 >= (1.5 * 1.5) and cd2 <= (6.0 * 6.0) then
+                if cd2 >= (1.5 * 1.5) and cd2 <= (6.0 * 6.0) and is_clear_open_vertex(cur_pos, vp) then
                     local d2 = vp:distance_to_sqr(ref)
+                    if d2 < best_d2 then
+                        best_d2   = d2
+                        best_lvid = nv
+                        best_pos  = vp
+                    end
+                end
+            end
+        end
+    end
+    return best_lvid, best_pos
+end
+
+local function find_escape_open_vertex(cur_pos, dest_pos, cur_lvid, failed_lvids)
+    if not (cur_pos and dest_pos and level and level.get_nearby_vertices) then return nil, nil end
+    local dx = dest_pos.x - cur_pos.x
+    local dz = dest_pos.z - cur_pos.z
+    local len = math.sqrt(dx * dx + dz * dz)
+    if len < 1.0 then return nil, nil end
+    local step = math.min(7.5, len * 0.65)
+    local probe = vector():set(cur_pos.x + (dx / len) * step, cur_pos.y, cur_pos.z + (dz / len) * step)
+    local nverts = level.get_nearby_vertices(probe, 5.5)
+    if type(nverts) ~= "table" then return nil, nil end
+
+    local best_lvid, best_pos, best_d2 = nil, nil, math.huge
+    for nv, _ in pairs(nverts) do
+        if nv and nv < INVALID_LVID and nv ~= cur_lvid and not (failed_lvids and failed_lvids[nv]) then
+            local vp = level.vertex_position(nv)
+            if vp and math.abs(vp.y - cur_pos.y) <= 3.0 then
+                local cd2 = vp:distance_to_sqr(cur_pos)
+                if cd2 >= (4.5 * 4.5) and cd2 <= (11.0 * 11.0)
+                    and (not zftl_building or not zftl_building.is_clear_sky or zftl_building.is_clear_sky({ x = vp.x, y = vp.y, z = vp.z }, 1.5)) then
+                    local d2 = vp:distance_to_sqr(dest_pos)
                     if d2 < best_d2 then
                         best_d2   = d2
                         best_lvid = nv
@@ -1307,27 +1380,46 @@ function act_zftl_order:execute()
         if ord.last_check_pos and cur_pos:distance_to_sqr(ord.last_check_pos) < (0.65 * 0.65) then
             local stage = math.min(3, (ord.stuck_stage or 0) + 1)
             ord.stuck_stage = stage
+            ord.failed_lvids = ord.failed_lvids or {}
             pcall(function() npc:clear_animations() end)
             npc:set_desired_position()
             npc:set_desired_direction()
             npc:set_path_type(game_object.level_path)
 
+            -- If stuck on an intermediate macro waypoint at Stage 2/3, skip ahead to the next hub
+            if stage >= 2 and ord.waypoints and (ord.wp_index or 1) < #ord.waypoints then
+                ord.failed_lvids[dest_lvid] = true
+                local next_idx = (ord.wp_index or 1) + 1
+                local next_wp = ord.waypoints[next_idx]
+                if next_wp and next_wp.lvid and next_wp.lvid < INVALID_LVID and next_wp.pos then
+                    ord.wp_index    = next_idx
+                    ord.target_lvid = next_wp.lvid
+                    ord.target_pos  = vector():set(next_wp.pos.x, next_wp.pos.y, next_wp.pos.z)
+                    ord.detour_lvid = nil
+                    ord.detour_pos  = nil
+                    ord.stuck_stage = 0
+                    ord.needs_kick  = true
+                    self.next_repath_tg = 0
+                    return
+                end
+            end
+
             if stage == 1 then
-                local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, 1, 3.5)
+                local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, 1, 3.5, ord.failed_lvids)
                 if dlvid and dpos then
                     ord.detour_lvid = dlvid
                     ord.detour_pos  = vector():set(dpos)
-                    utils_obj.send_to_nearest_accessible_vertex(npc, dlvid, "zftl_order")
+                    send_npc_to_dest(npc, dlvid, dpos)
                 end
             elseif stage == 2 then
-                local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, -1, 6.5)
+                local dlvid, dpos = find_detour_vertex(cur_pos, dest_pos, -1, 6.5, ord.failed_lvids)
                 if dlvid and dpos then
                     ord.detour_lvid = dlvid
                     ord.detour_pos  = vector():set(dpos)
-                    utils_obj.send_to_nearest_accessible_vertex(npc, dlvid, "zftl_order")
+                    send_npc_to_dest(npc, dlvid, dpos)
                 end
             else
-                -- Stage 3: clear stale detour and micro-unwedge onto a clean walkable vertex
+                -- Stage 3: clear stale detour and break baked-obstacle ping-pong via failed_lvids
                 ord.detour_lvid = nil
                 ord.detour_pos  = nil
                 if ord.stage3_lvid == dest_lvid then
@@ -1338,19 +1430,51 @@ function act_zftl_order:execute()
                 end
 
                 if ord.stage3_count >= 2 then
-                    -- After 2 consecutive Stage-3 unwedges toward the same target_lvid,
-                    -- pick an alternative reachable lvid within 8-14m of dest_pos or report failure.
+                    ord.failed_lvids[dest_lvid] = true
+                    ord.stage3_reroutes = (ord.stage3_reroutes or 0) + 1
+
+                    if (ord.stage3_reroutes or 0) >= 2 then
+                        -- Escape-step onto an open-sky vertex 5-10m toward destination (if clear of enemies within 15m)
+                        local esc_lvid, esc_pos = nil, nil
+                        if not has_hostile_within_radius(npc, 15.0) then
+                            esc_lvid, esc_pos = find_escape_open_vertex(cur_pos, dest_pos, npc:level_vertex_id(), ord.failed_lvids)
+                        end
+                        if esc_lvid and esc_pos and npc.set_npc_position and (not ord.escape_teleported) then
+                            ord.escape_teleported = true
+                            ord.stuck_stage       = 0
+                            ord.stage3_count      = 0
+                            ord.stage3_lvid       = nil
+                            pcall(function() npc:set_npc_position(esc_pos) end)
+                            send_npc_to_dest(npc, dest_lvid, dest_pos)
+                            if zftl_ai_trace and zftl_ai_trace.record_unwedge_s3 then
+                                zftl_ai_trace.record_unwedge_s3(id, dest_lvid, esc_lvid, "escape_step")
+                            end
+                            return
+                        end
+                        if zftl_ai_trace and zftl_ai_trace.record_unwedge_s3 then
+                            zftl_ai_trace.record_unwedge_s3(id, dest_lvid, nil, "failed")
+                        end
+                        zftl_events.debug_log("ai_scheme", "Order failed for stuck npc=%d toward lvid=%s; clearing.",
+                            id, tostring(dest_lvid))
+                        zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "failed")
+                        clear_npc_order(id)
+                        return
+                    end
+
+                    -- Pick an open-sky reachable alt_lvid within 8-14m (never revisiting failed_lvids!)
                     local alt_lvid, alt_pos = nil, nil
                     if dest_pos and level and level.get_nearby_vertices then
                         local nverts = level.get_nearby_vertices(dest_pos, 14.0)
                         if type(nverts) == "table" then
                             local best_score = math.huge
                             for nv, _ in pairs(nverts) do
-                                if nv and nv < INVALID_LVID and nv ~= dest_lvid then
+                                if nv and nv < INVALID_LVID and nv ~= dest_lvid and not ord.failed_lvids[nv] then
                                     local vp = level.vertex_position(nv)
                                     if vp and math.abs(vp.y - dest_pos.y) <= 3.5 then
                                         local d2 = vp:distance_to_sqr(dest_pos)
-                                        if d2 >= (8.0 * 8.0) and d2 <= (14.0 * 14.0) and d2 < best_score then
+                                        if d2 >= (8.0 * 8.0) and d2 <= (14.0 * 14.0)
+                                            and (not zftl_building or not zftl_building.is_clear_sky or zftl_building.is_clear_sky({ x = vp.x, y = vp.y, z = vp.z }, 1.5))
+                                            and d2 < best_score then
                                             best_score = d2
                                             alt_lvid = nv
                                             alt_pos = vp
@@ -1366,7 +1490,7 @@ function act_zftl_order:execute()
                         ord.stuck_stage  = 0
                         ord.stage3_count = 0
                         ord.stage3_lvid  = nil
-                        utils_obj.send_to_nearest_accessible_vertex(npc, alt_lvid, "zftl_order")
+                        send_npc_to_dest(npc, alt_lvid, alt_pos)
                         if zftl_ai_trace and zftl_ai_trace.record_unwedge_s3 then
                             zftl_ai_trace.record_unwedge_s3(id, dest_lvid, alt_lvid, "rerouted")
                         end
@@ -1383,12 +1507,12 @@ function act_zftl_order:execute()
                         return
                     end
                 else
-                    local ulvid, upos = find_unwedge_vertex(cur_pos, dest_pos, npc:level_vertex_id())
+                    local ulvid, upos = find_unwedge_vertex(cur_pos, dest_pos, npc:level_vertex_id(), ord.failed_lvids)
                     if ulvid and upos then
                         if npc.set_npc_position then
                             pcall(function() npc:set_npc_position(upos) end)
                         end
-                        utils_obj.send_to_nearest_accessible_vertex(npc, ulvid, "zftl_order")
+                        send_npc_to_dest(npc, dest_lvid, dest_pos)
                     end
                     zftl_events.debug_log("ai_scheme", "Stage-3 unwedge (%d/2) for npc=%d toward lvid=%s.",
                         ord.stage3_count, id, tostring(dest_lvid))

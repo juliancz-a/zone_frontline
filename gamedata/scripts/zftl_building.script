@@ -1659,7 +1659,13 @@ function validate_free_placement(faction_id, bldg_type, world_pos)
     -- 1. Walkable AI-mesh lvid check
     local lvid = nil
     local snapped = nil
-    if level and level.vertex_id then
+    if zftl_raycast and zftl_raycast.safe_vertex_id then
+        local direct = zftl_raycast.safe_vertex_id(vec_in)
+        if direct and direct < INVALID_LVID then
+            lvid = direct
+            snapped = level.vertex_position(direct)
+        end
+    elseif level and level.vertex_id then
         local direct = level.vertex_id(vec_in)
         if direct and direct < INVALID_LVID then
             lvid = direct
