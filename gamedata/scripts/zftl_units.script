@@ -780,7 +780,7 @@ local function pick_spread_spawn_slots(base_lvid, base_pos, count, min_r, max_r)
     local function is_clear_of_all_buildings(vp)
         for _, b in pairs(bldgs) do
             if b and (b.hp or 0) > 0 and b.pos then
-                local br = (tonumber(b.avoidance_radius) or 2.8) + 2.5
+                local br = math_max(5.0, (tonumber(b.avoidance_radius) or 2.8) + 2.5)
                 local dx = (vp.x or 0) - (b.pos.x or 0)
                 local dz = (vp.z or 0) - (b.pos.z or 0)
                 local dy = (vp.y or 0) - (b.pos.y or 0)

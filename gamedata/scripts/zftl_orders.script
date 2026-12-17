@@ -431,9 +431,19 @@ function issue_order(unit_ids, mode, dest_lvid, dest_pos, target_id, facing_dir,
                 local mv_t  = npc_d.movement_type and tonumber(npc_d:movement_type()) or -1
                 local bp_c  = npc_d.path_completed and tostring(npc_d:path_completed()) or "?"
                 local cpos  = npc_d.position and npc_d:position() or nil
+                local act_id = -1
+                if npc_d.motivation_action_manager then
+                    local ok_a, mgr = pcall(function() return npc_d:motivation_action_manager() end)
+                    if ok_a and mgr and mgr.initialized and mgr:initialized() then
+                        act_id = tonumber(mgr:current_action_id()) or -1
+                    end
+                end
+                local ord_d = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(id) or nil
+                local dest_eq = tostring((ord_d and ord_d.applied_dest_lvid) == init_lvid)
                 zftl_events.log("orders",
-                    "[PATH_DIAG] id=%d cur_lvid=%d dest=%d acc=%s out_r='%s' in_r='%s' wp=%d mv=%d bp=%s cur=(%.1f,%.1f) dst=(%.1f,%.1f)",
+                    "[PATH_DIAG] id=%d cur_lvid=%d dest=%d acc=%s out_r='%s' in_r='%s' wp=%d mv=%d bp=%s act=%d dest_eq=%s cur=(%.1f,%.1f) dst=(%.1f,%.1f)",
                     id, tonumber(cur_lvid) or -1, tonumber(init_lvid) or -1, acc, out_r, in_r, wp_n, mv_t, bp_c,
+                    act_id, dest_eq,
                     cpos and (cpos.x or 0) or 0, cpos and (cpos.z or 0) or 0,
                     init_pos and (init_pos.x or 0) or 0, init_pos and (init_pos.z or 0) or 0)
             end

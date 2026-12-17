@@ -305,15 +305,24 @@ local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq, zone_
     return lvid, final_pos, snapped, true
 end
 
--- Pick an unobstructed rally/spawn vertex 5.5m outside a building's props so units never wedge!
-function resolve_clear_rally_point(bldg_pos, fallback_lvid)
+-- Pick an unobstructed rally/spawn vertex >= 5.0m outside a building's props on its road/exit side!
+function resolve_clear_rally_point(bldg_pos, fallback_lvid, exit_dir)
     if not (bldg_pos and level and level.get_nearby_vertices) then
         return fallback_lvid, bldg_pos
     end
-    local verts = level.get_nearby_vertices(vector():set(bldg_pos.x, bldg_pos.y, bldg_pos.z), 9.0)
+    local verts = level.get_nearby_vertices(vector():set(bldg_pos.x, bldg_pos.y, bldg_pos.z), 9.5)
     if type(verts) ~= "table" then
         return fallback_lvid, bldg_pos
     end
+    local ex, ez = 0, 0
+    if exit_dir and (exit_dir.x or exit_dir.z) then
+        local lx, lz = tonumber(exit_dir.x) or 0, tonumber(exit_dir.z) or 0
+        local len = math.sqrt(lx * lx + lz * lz)
+        if len > 0.05 then
+            ex, ez = lx / len, lz / len
+        end
+    end
+
     local best_lvid, best_pos, best_score = nil, nil, math_huge
     for v_id, _ in pairs(verts) do
         if v_id and v_id < INVALID_LVID then
@@ -321,11 +330,32 @@ function resolve_clear_rally_point(bldg_pos, fallback_lvid)
             if vp then
                 local plain = { x = vp.x, y = vp.y, z = vp.z }
                 local d2 = dist_2d_sqr(plain, bldg_pos)
-                -- Ideal ring: 4.8m to 8.0m away from building center props
-                if d2 >= (4.8 * 4.8) and d2 <= (8.5 * 8.5) and math_abs(plain.y - bldg_pos.y) <= 2.5 then
-                    local score = math_abs(math.sqrt(d2) - 6.0)
+                -- Ideal ring: 5.0m to 9.0m away from building center props
+                if d2 >= (5.0 * 5.0) and d2 <= (9.0 * 9.0) and math_abs(plain.y - bldg_pos.y) <= 2.5 then
+                    local dist = math.sqrt(d2)
+                    local score = math_abs(dist - 6.2)
+                    if ex ~= 0 or ez ~= 0 then
+                        local dot = ((plain.x - bldg_pos.x) * ex + (plain.z - bldg_pos.z) * ez) / dist
+                        if dot < 0 then
+                            score = score + 14.0
+                        else
+                            score = score - dot * 2.5
+                        end
+                    end
                     if not has_clear_sky(plain) then
                         score = score + 10.0
+                    end
+                    if ray_pick and rq_target and rq_target.rqtStatic then
+                        local dx = plain.x - bldg_pos.x
+                        local dz = plain.z - bldg_pos.z
+                        local rp = ray_pick(
+                            vector():set(bldg_pos.x, bldg_pos.y + 1.0, bldg_pos.z),
+                            vector():set(dx / dist, 0, dz / dist),
+                            dist - 0.25, rq_target.rqtStatic, db and db.actor or nil
+                        )
+                        if rp and rp:query() then
+                            score = score + 8.0
+                        end
                     end
                     if score < best_score then
                         best_score = score
@@ -342,10 +372,13 @@ function resolve_clear_rally_point(bldg_pos, fallback_lvid)
     return fallback_lvid, bldg_pos
 end
 
-local function freeze_prop_id(pid, disable_coll)
+local function freeze_prop_id(pid, disable_coll, deactivate_shell)
     if not (pid and level and level.object_by_id) then return false end
     local obj = level.object_by_id(pid)
     if not obj then return false end
+    if disable_coll and obj.set_collision then
+        pcall(function() obj:set_collision(false) end)
+    end
     if obj.get_physics_shell then
         local ok_p, ps = pcall(function() return obj:get_physics_shell() end)
         if ok_p and ps then
@@ -354,10 +387,13 @@ local function freeze_prop_id(pid, disable_coll)
             if disable_coll then
                 pcall(function() ps:disable_collision() end)
             end
+            if deactivate_shell and ps.deactivate then
+                pcall(function() ps:deactivate() end)
+            end
             return true
         end
     end
-    return false
+    return deactivate_shell == true
 end
 
 function get_socket_yaw_deg(sock)
@@ -680,9 +716,12 @@ local function sync_socket_pads()
             if sock.pad_prop_id then
                 local obj = level.object_by_id(sock.pad_prop_id)
                 if obj then
+                    if not sock.pad_phys_disabled then
+                        sock.pad_phys_disabled = freeze_prop_id(sock.pad_prop_id, true, true)
+                    end
                     local want_sh = (sock.occupied_uid ~= nil) and "models\\zftl_socket_built" or "models\\zftl_socket_empty"
                     if sock.pad_shader_key ~= want_sh then
-                        freeze_prop_id(sock.pad_prop_id, true)
+                        freeze_prop_id(sock.pad_prop_id, true, true)
                         if obj.set_shader then
                             local applied = false
                             if obj.get_default_shaders then
@@ -1190,7 +1229,15 @@ function init_level(level_name)
             end
         end
         local base_lvid, final_pos, snapped, portal_warn = resolve_clear_socket_spot(raw_pos, sockets_by_id, is_hq_sock, sock.zone_id, sid)
-        local rally_lvid, rally_pos = resolve_clear_rally_point(final_pos or raw_pos, base_lvid)
+        local exit_dir = to_plain_pos(sock.dir)
+        if sock.zone_id == "zone_rookie_village" then
+            exit_dir = { x = 1.0, y = 0.0, z = 0.2 }
+        elseif sock.zone_id == "zone_south_checkpoint" then
+            exit_dir = { x = 0.0, y = 0.0, z = 1.0 }
+        elseif sock.zone_id == "zone_north_outpost" then
+            exit_dir = { x = 0.0, y = 0.0, z = -1.0 }
+        end
+        local rally_lvid, rally_pos = resolve_clear_rally_point(final_pos or raw_pos, base_lvid, exit_dir)
         local allowed_types                    = {}
         local allowed_map                      = {}
         if type(sock.allowed_types) == "table" then
