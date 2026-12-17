@@ -1,332 +1,323 @@
 ; =============================================================================
-; Zone Frontline — Cordon Map Definition (gamedata/configs/zftl/maps/zftl_map_l01_escape.ltx)
-; Zones and nodes anchor dynamically to SIMBOARD.smarts_by_names[smart_terrain]
-; at runtime, falling back to `center` if offline/unavailable.
+; Zone Frontline — Map Definition (gamedata/configs/zftl/maps/zftl_map_l01_escape.ltx)
+; Saved from in-game ZFTL 3D SDK Studio.
 ; =============================================================================
 
 [zftl_map_l01_escape]
-bounds_min          = -320, -25, -420
-bounds_max          = 360, 120, 680
+bounds_min          = -320.00, -25.00, -420.00
+bounds_max          = 360.00, 120.00, 680.00
 minimap_texture     = map\map_escape
 minimap_bound_rect  = -317.164, -633.718, 404.880, 811.627
-default_cam_pos     = -195, 45, -135
-zones               = zone_rookie_village, zone_car_park, zone_grain_mill, zone_rail_bridge, zone_farmstead, zone_north_outpost, zone_south_checkpoint
-nodes               = node_rv_salvage, node_rv_west_salvage, node_rv_rations, node_sc_salvage, node_sc_depot_salvage, node_sc_rations, node_no_salvage, node_no_depot_salvage, node_no_rations, node_cp_salvage, node_gm_rations, node_fm_rations, node_underpass_salvage, node_abandoned_salvage, node_sc_anom, node_anom_trash, node_anom_crusher, node_anom_eater
-faction_starts      = stalker:zone_rookie_village, bandit:zone_north_outpost, army:zone_south_checkpoint
+default_cam_pos     = -195.00, 45.00, -135.00
+zones               = zone_car_park, zone_farmstead, zone_grain_mill, zone_north_outpost, zone_rail_bridge, zone_rookie_village, zone_south_checkpoint
+nodes               = node_abandoned_salvage, node_anom_crusher, node_anom_eater, node_anom_trash, node_cp_salvage, node_fm_rations, node_gm_rations, node_no_depot_salvage, node_no_rations, node_no_salvage, node_rv_rations, node_rv_salvage, node_rv_west_salvage, node_sc_anom, node_sc_depot_salvage, node_sc_rations, node_sc_salvage, node_underpass_salvage
+faction_starts      = army:zone_south_checkpoint, bandit:zone_north_outpost, stalker:zone_rookie_village
 
 ; -----------------------------------------------------------------------------
 ; Strategic Zones
 ; -----------------------------------------------------------------------------
-[zone_rookie_village]
-display_name        = st_zftl_zone_rookie_village
-smart_terrain       = esc_smart_terrain_2_12
-center              = -210.5, -20.0, -142.3
-capture_radius      = 35
-income_rubles       = 160
-income_supplies     = 15
-income_food         = 4
-sockets             = sock_rv_hq, sock_rv_01, sock_rv_02, sock_rv_03, sock_rv_04, sock_rv_05, sock_rv_06
-
 [zone_car_park]
 display_name        = st_zftl_zone_car_park
 smart_terrain       = esc_smart_terrain_7_11
-center              = 55.0, 2.5, -55.0
+center              = 115.99, -7.61, -16.58
 capture_radius      = 32
 income_rubles       = 140
 income_supplies     = 20
 income_food         = 2
 sockets             = sock_cp_01, sock_cp_02, sock_cp_03
 
-[zone_grain_mill]
-display_name        = st_zftl_zone_grain_mill
-smart_terrain       = esc_smart_terrain_5_9
-center              = 25.0, 1.5, 95.0
-capture_radius      = 28
-income_rubles       = 120
-income_supplies     = 12
-income_food         = 5
-sockets             = sock_gm_01, sock_gm_02
-
-[zone_rail_bridge]
-display_name        = st_zftl_zone_rail_bridge
-smart_terrain       = esc_smart_terrain_6_8
-center              = 45.0, 16.5, 165.0
-capture_radius      = 30
-income_rubles       = 150
-income_supplies     = 18
-income_food         = 2
-sockets             = sock_rb_01, sock_rb_02
-
 [zone_farmstead]
 display_name        = st_zftl_zone_farmstead
 smart_terrain       = esc_smart_terrain_5_7
-center              = -15.0, 4.0, 275.0
+center              = -14.53, 0.66, 274.74
 capture_radius      = 32
 income_rubles       = 140
 income_supplies     = 15
 income_food         = 4
 sockets             = sock_fm_01, sock_fm_02, sock_fm_03
 
+[zone_grain_mill]
+display_name        = st_zftl_zone_grain_mill
+smart_terrain       = esc_smart_terrain_5_9
+center              = -2.81, 2.55, 82.70
+capture_radius      = 28
+income_rubles       = 120
+income_supplies     = 12
+income_food         = 5
+sockets             = sock_gm_01, sock_gm_02
+
 [zone_north_outpost]
 display_name        = st_zftl_zone_north_outpost
 smart_terrain       = esc_smart_terrain_5_2
-center              = -25.0, 15.0, 615.0
+center              = 10.00, 16.18, 673.30
 capture_radius      = 35
 income_rubles       = 160
 income_supplies     = 15
 income_food         = 4
-sockets             = sock_no_hq, sock_no_01, sock_no_02, sock_no_03, sock_no_04
+sockets             = sock_no_01, sock_no_02, sock_no_03, sock_no_04, sock_no_hq
+
+[zone_rail_bridge]
+display_name        = st_zftl_zone_rail_bridge
+smart_terrain       = esc_smart_terrain_6_8
+center              = 54.95, 1.31, 157.11
+capture_radius      = 30
+income_rubles       = 150
+income_supplies     = 18
+income_food         = 2
+sockets             = sock_rb_01, sock_rb_02
+
+[zone_rookie_village]
+display_name        = st_zftl_zone_rookie_village
+smart_terrain       = esc_smart_terrain_2_12
+center              = -193.95, -20.09, -146.82
+capture_radius      = 35
+income_rubles       = 160
+income_supplies     = 15
+income_food         = 4
+sockets             = sock_rv_01, sock_rv_02, sock_rv_03, sock_rv_04, sock_rv_05, sock_rv_06, sock_rv_hq
 
 [zone_south_checkpoint]
 display_name        = st_zftl_zone_south_checkpoint
 smart_terrain       = esc_smart_terrain_3_16
-center              = -155.0, -28.0, -355.0
+center              = -134.24, -30.14, -377.17
 capture_radius      = 35
 income_rubles       = 160
 income_supplies     = 18
 income_food         = 3
-sockets             = sock_sc_hq, sock_sc_01, sock_sc_02, sock_sc_03, sock_sc_04
+sockets             = sock_sc_01, sock_sc_02, sock_sc_03, sock_sc_04, sock_sc_hq
 
 ; -----------------------------------------------------------------------------
 ; Building Sockets (offsets relative to parent zone center)
 ; -----------------------------------------------------------------------------
-[sock_rv_hq]
-; Rookie Village HQ plot (village core)
-offset              = 0.0, 0.0, 0.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = hq
-
-[sock_rv_01]
-; Rookie Village — West-North yard
-offset              = -12.0, 0.0, 13.0
-dir                 = 1.0, 0.0, 0.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rv_02]
-; Rookie Village — East-North yard
-offset              = 11.5, 0.0, 14.0
-dir                 = -1.0, 0.0, 0.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rv_03]
-; Rookie Village — West-Mid open yard
-offset              = -6.0, 0.0, -7.5
-dir                 = 1.0, 0.0, 0.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rv_04]
-; Rookie Village — East-Mid yard
-offset              = 11.5, 0.0, -2.5
-dir                 = -1.0, 0.0, 0.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rv_05]
-; Rookie Village — West-South yard
-offset              = -12.0, 0.0, -17.5
-dir                 = 1.0, 0.0, 0.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rv_06]
-; Rookie Village — East-South yard
-offset              = 11.5, 0.0, -17.5
-dir                 = -1.0, 0.0, 0.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
 [sock_cp_01]
-offset              = -6.0, 0.0, 4.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = -6.00, -0.04, 4.00
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_cp_02]
-offset              = 6.0, 0.0, 4.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 4.41, -0.02, 3.28
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_cp_03]
-offset              = 0.0, 0.0, -7.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_gm_01]
-offset              = -5.0, 0.0, 4.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_gm_02]
-offset              = 5.0, 0.0, -4.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rb_01]
-offset              = -6.0, 0.0, 0.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
-
-[sock_rb_02]
-offset              = 6.0, 0.0, 0.0
-dir                 = 0.0, 0.0, -1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 2.31, 0.02, -6.52
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_fm_01]
-offset              = -6.0, 0.0, 5.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = -2.97, 0.08, 1.76
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_fm_02]
-offset              = 6.0, 0.0, 5.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 4.73, -0.07, 3.86
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_fm_03]
-offset              = 0.0, 0.0, -6.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 0.53, -0.01, -5.94
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
-[sock_no_hq]
-offset              = 0.0, 0.0, 0.0
-dir                 = 0.0, 0.0, -1.0
-allowed_types       = hq
+[sock_gm_01]
+offset              = -4.89, -0.03, 2.70
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_gm_02]
+offset              = 5.00, 0.06, -4.00
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_no_01]
-offset              = -8.0, 0.0, -6.0
-dir                 = 0.0, 0.0, -1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 3.30, -0.11, -4.80
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_no_02]
-offset              = 8.0, 0.0, -6.0
-dir                 = 0.0, 0.0, -1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 8.00, -0.18, -6.00
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_no_03]
-offset              = -6.0, 0.0, 7.0
-dir                 = 0.0, 0.0, -1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = -0.20, 0.29, 11.30
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_no_04]
-offset              = 7.0, 0.0, 7.0
-dir                 = 0.0, 0.0, -1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 7.00, 0.18, 7.00
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
-[sock_sc_hq]
-offset              = 0.0, 0.0, 0.0
-dir                 = 0.0, 0.0, 1.0
+[sock_no_hq]
+offset              = 0.00, 0.00, 0.00
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = hq
+
+[sock_rb_01]
+offset              = -5.25, 0.59, -0.31
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rb_02]
+offset              = 4.55, -0.93, 2.49
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_01]
+offset              = -12.55, 0.23, 9.02
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_02]
+offset              = 17.15, 0.18, 7.52
+dir                 = 1.0000, 0.0000, 0.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_03]
+offset              = -30.50, -0.16, -3.50
+dir                 = 1.0000, 0.0000, 0.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_04]
+offset              = 25.25, -0.42, -3.28
+dir                 = -1.0000, 0.0000, -0.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_05]
+offset              = -14.45, 0.27, -11.78
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_06]
+offset              = 8.15, -0.13, -15.58
+dir                 = 0.0000, 0.0000, -1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_rv_hq]
+offset              = 0.00, -0.00, 0.00
+dir                 = 0.0000, 0.0000, 1.0000
 allowed_types       = hq
 
 [sock_sc_01]
-offset              = -8.0, 0.0, 6.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = -5.06, 0.02, 4.77
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_sc_02]
-offset              = 8.0, 0.0, 6.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 5.44, 0.01, 6.87
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_sc_03]
-offset              = -6.0, 0.0, -7.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = -7.16, 0.21, -9.93
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
 
 [sock_sc_04]
-offset              = 7.0, 0.0, -7.0
-dir                 = 0.0, 0.0, 1.0
-allowed_types       = barracks, workshop, trader_post, watchtower
+offset              = 3.34, 0.02, -7.13
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = barracks, trader_post, watchtower, workshop
+
+[sock_sc_hq]
+offset              = 0.00, 0.00, 0.00
+dir                 = 0.0000, 0.0000, 1.0000
+allowed_types       = hq
 
 ; -----------------------------------------------------------------------------
 ; Resource Nodes
 ; -----------------------------------------------------------------------------
-[node_rv_salvage]
-display_name        = st_zftl_node_rv_salvage
-node_type           = salvage
-center              = -155.0, -19.5, -110.0
-
-[node_rv_west_salvage]
-display_name        = st_zftl_node_rv_west_salvage
-node_type           = salvage
-center              = -255.0, -20.0, -185.0
-
-[node_sc_salvage]
-display_name        = st_zftl_node_sc_salvage
-node_type           = salvage
-center              = -135.0, -28.0, -320.0
-
-[node_sc_depot_salvage]
-display_name        = st_zftl_node_sc_depot_salvage
-node_type           = salvage
-center              = -170.0, -28.0, -325.0
-
-[node_no_salvage]
-display_name        = st_zftl_node_no_salvage
-node_type           = salvage
-center              = 15.0, 14.5, 585.0
-
-[node_no_depot_salvage]
-display_name        = st_zftl_node_no_depot_salvage
-node_type           = salvage
-center              = -10.0, 15.0, 565.0
-
-[node_cp_salvage]
-display_name        = st_zftl_node_cp_salvage
-node_type           = salvage
-center              = 75.0, 2.5, -70.0
-
-[node_underpass_salvage]
-display_name        = st_zftl_node_underpass_salvage
-smart_terrain       = esc_smart_terrain_4_9
-node_type           = salvage
-center              = -55.0, -7.0, 125.0
-
 [node_abandoned_salvage]
 display_name        = st_zftl_node_abandoned_salvage
 smart_terrain       = esc_smart_terrain_6_6
 node_type           = salvage
-center              = 105.0, 6.0, 310.0
-
-[node_sc_anom]
-display_name        = st_zftl_node_sc_anom
-node_type           = anomaly_field
-center              = -65.0, -24.0, -280.0
-
-[node_anom_trash]
-display_name        = st_zftl_node_anom_trash
-smart_terrain       = esc_smart_terrain_1_11
-node_type           = anomaly_field
-center              = -245.0, -14.0, 20.0
+center              = 130.90, -0.87, 326.90
 
 [node_anom_crusher]
 display_name        = st_zftl_node_anom_crusher
 smart_terrain       = esc_smart_terrain_8_9
 node_type           = anomaly_field
-center              = 175.0, 8.0, 80.0
+center              = 315.00, 3.78, 127.40
 
 [node_anom_eater]
 display_name        = st_zftl_node_anom_eater
 smart_terrain       = esc_smart_terrain_5_4
 node_type           = anomaly_field
-center              = 35.0, 12.0, 470.0
+center              = 52.50, 3.04, 472.50
 
-[node_rv_rations]
-display_name        = st_zftl_node_rv_rations
-node_type           = ration_cache
-center              = -190.0, -20.0, -165.0
+[node_anom_trash]
+display_name        = st_zftl_node_anom_trash
+smart_terrain       = esc_smart_terrain_1_11
+node_type           = anomaly_field
+center              = -214.90, -9.52, -40.60
 
-[node_sc_rations]
-display_name        = st_zftl_node_sc_rations
-node_type           = ration_cache
-center              = -140.0, -28.0, -372.0
-
-[node_no_rations]
-display_name        = st_zftl_node_no_rations
-node_type           = ration_cache
-center              = -8.0, 15.0, 622.0
-
-[node_gm_rations]
-display_name        = st_zftl_node_gm_rations
-node_type           = ration_cache
-center              = 18.0, 1.5, 88.0
+[node_cp_salvage]
+display_name        = st_zftl_node_cp_salvage
+node_type           = salvage
+center              = 76.30, -8.58, -62.30
 
 [node_fm_rations]
 display_name        = st_zftl_node_fm_rations
 node_type           = ration_cache
-center              = -8.0, 4.0, 268.0
+center              = -10.50, 2.40, 266.00
 
+[node_gm_rations]
+display_name        = st_zftl_node_gm_rations
+node_type           = ration_cache
+center              = 17.50, 2.62, 87.50
+
+[node_no_depot_salvage]
+display_name        = st_zftl_node_no_depot_salvage
+node_type           = salvage
+center              = -9.80, 34.52, 564.90
+
+[node_no_rations]
+display_name        = st_zftl_node_no_rations
+node_type           = ration_cache
+center              = -7.70, 31.42, 622.30
+
+[node_no_salvage]
+display_name        = st_zftl_node_no_salvage
+node_type           = salvage
+center              = 25.90, 5.04, 592.90
+
+[node_rv_rations]
+display_name        = st_zftl_node_rv_rations
+node_type           = ration_cache
+center              = -189.70, -20.18, -165.20
+
+[node_rv_salvage]
+display_name        = st_zftl_node_rv_salvage
+node_type           = salvage
+center              = -154.70, -15.12, -109.90
+
+[node_rv_west_salvage]
+display_name        = st_zftl_node_rv_west_salvage
+node_type           = salvage
+center              = -254.80, -14.02, -184.80
+
+[node_sc_anom]
+display_name        = st_zftl_node_sc_anom
+node_type           = anomaly_field
+center              = -65.10, -25.34, -280.00
+
+[node_sc_depot_salvage]
+display_name        = st_zftl_node_sc_depot_salvage
+node_type           = salvage
+center              = -170.10, -29.87, -324.80
+
+[node_sc_rations]
+display_name        = st_zftl_node_sc_rations
+node_type           = ration_cache
+center              = -140.00, -30.12, -371.70
+
+[node_sc_salvage]
+display_name        = st_zftl_node_sc_salvage
+node_type           = salvage
+center              = -135.80, -30.30, -319.20
+
+[node_underpass_salvage]
+display_name        = st_zftl_node_underpass_salvage
+smart_terrain       = esc_smart_terrain_4_9
+node_type           = salvage
+center              = -81.20, -1.54, 113.40

@@ -173,7 +173,8 @@ function on_key_event(dik, is_pressed, is_over_hud)
                         if zftl_selection and zftl_workers and zftl_workers.assign_build then
                             local sel = zftl_selection.get_selected_ids() or {}
                             for i = 1, #sel do
-                                local h = zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(sel[i]) or nil
+                                local h = zftl_units and zftl_units.get_handle_by_npc and
+                                zftl_units.get_handle_by_npc(sel[i]) or nil
                                 if h and zftl_workers.is_worker_role and zftl_workers.is_worker_role(h.role) then
                                     zftl_workers.assign_build(sel[i], placed_handle.uid)
                                 end
@@ -245,7 +246,8 @@ function on_key_event(dik, is_pressed, is_over_hud)
         end
         if is_pressed then
             if not is_over_hud then
-                local pstate = zftl_building and zftl_building.get_placement_state and zftl_building.get_placement_state()
+                local pstate = zftl_building and zftl_building.get_placement_state and
+                zftl_building.get_placement_state()
                 if pstate and pstate.active and zftl_building.cancel_free_placement then
                     zftl_building.cancel_free_placement()
                     return
