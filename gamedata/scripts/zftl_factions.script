@@ -102,6 +102,9 @@ local worker_death_cd        = {} -- { [fac] = remaining_cooldown_sec }
 local worker_threat_pos      = {} -- { [fac] = { x, y, z } }
 local explored_zones         = {} -- { [fac] = { [zone_id] = true } }
 local spotted_enemy_bases    = {} -- { [fac] = { [enemy_fac] = { pos = {x,y,z}, lvid = num } } }
+local ai_next_goal           = {} -- { [fac] = bldg_type }
+local ai_market_cd           = {} -- { [fac] = tg_ms }
+local squad_retreat_until    = {} -- { [uid] = tg_ms }
 
 -- ---------------------------------------------------------------------------
 -- Normalization & Registry Helpers
@@ -236,6 +239,9 @@ local function reset_state()
     worker_threat_pos   = {}
     explored_zones      = {}
     spotted_enemy_bases = {}
+    ai_next_goal        = {}
+    ai_market_cd        = {}
+    squad_retreat_until = {}
 end
 
 function get_ai_factions()
@@ -781,6 +787,142 @@ local function get_faction_anchor_pos(fac)
     return nil
 end
 
+local function get_squad_avg_hp(member_ids)
+    local sum_hp, cnt = 0, 0
+    if level and level.object_by_id and type(member_ids) == "table" then
+        for i = 1, #member_ids do
+            local obj = level.object_by_id(member_ids[i])
+            if obj and ((IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj)))
+                and type(obj.alive) == "function" and obj:alive() then
+                sum_hp = sum_hp + (tonumber(obj.health) or 1.0)
+                cnt = cnt + 1
+            end
+        end
+    end
+    if cnt == 0 then return 1.0 end
+    return sum_hp / cnt
+end
+
+local function try_ai_market_trades(fac)
+    if not (zftl_economy and zftl_economy.execute_trade and zftl_economy.get_ledger) then return end
+    if not (zftl_economy.has_trader_access and zftl_economy.has_trader_access(fac)) then return end
+
+    local tg = time_global and time_global() or 0
+    if tg < (ai_market_cd[fac] or 0) then return end
+    ai_market_cd[fac] = tg + 12000
+
+    local led = zftl_economy.get_ledger(fac)
+    if type(led) ~= "table" then return end
+    local r = tonumber(led.rubles) or 0
+    local s = tonumber(led.supplies) or 0
+    local f = tonumber(led.food) or 0
+    local a = tonumber(led.artifacts) or 0
+
+    if a >= 1 and r < 800 then
+        if zftl_economy.execute_trade(fac, "sell_artifacts") then
+            zftl_events.debug_log("factions", "AI '%s' traded artifact for rubles.", fac)
+        end
+    elseif s > 260 and r < 600 then
+        if zftl_economy.execute_trade(fac, "sell_supplies") then
+            zftl_events.debug_log("factions", "AI '%s' sold excess supplies (%d) for rubles.", fac, s)
+        end
+    elseif f < 12 and r > 900 then
+        if zftl_economy.execute_trade(fac, "buy_food") then
+            zftl_events.debug_log("factions", "AI '%s' bought emergency rations.", fac)
+        end
+    end
+end
+
+local function try_ai_forward_dropoff(fac, worker_id, node)
+    if not (node and node.pos and zftl_building and zftl_building.validate_free_placement and zftl_building.confirm_free_placement) then
+        return false
+    end
+    if zftl_economy and zftl_economy.get_ledger then
+        local led = zftl_economy.get_ledger(fac)
+        if not led or (tonumber(led.rubles) or 0) < 550 or (tonumber(led.supplies) or 0) < 40 then
+            return false
+        end
+    end
+
+    local node_p = to_plain_pos(node.pos)
+    if not node_p then return false end
+
+    -- Check distance to nearest completed or in-progress dropoff (HQ, Market, Supply Crate)
+    local drop_dist2 = math_huge
+    if zftl_workers and zftl_workers.get_nearest_dropoff_pos then
+        local dp = zftl_workers.get_nearest_dropoff_pos(fac, node_p)
+        if dp then
+            drop_dist2 = math.min(drop_dist2, dist_sqr_3d(node_p, dp))
+        end
+    end
+    local crate_count = 0
+    if zftl_building.get_faction_buildings then
+        local bldgs = zftl_building.get_faction_buildings(fac) or {}
+        for i = 1, #bldgs do
+            local b = bldgs[i]
+            if b and (b.hp or 0) > 0 and b.pos then
+                if b.bldg_type == "supply_crate" then
+                    crate_count = crate_count + 1
+                    drop_dist2 = math.min(drop_dist2, dist_sqr_3d(node_p, b.pos))
+                elseif b.completed and (b.bldg_type == "hq" or b.bldg_type == "trader_post") then
+                    drop_dist2 = math.min(drop_dist2, dist_sqr_3d(node_p, b.pos))
+                end
+            end
+        end
+    end
+    if crate_count >= 3 or drop_dist2 <= (45.0 * 45.0) then
+        return false
+    end
+
+    local angles = { 0, 60, 120, 180, 240, 300 }
+    for ai = 1, #angles do
+        local rad = math.rad(angles[ai])
+        local cand_p = {
+            x = node_p.x + math.cos(rad) * 10.5,
+            y = node_p.y,
+            z = node_p.z + math.sin(rad) * 10.5,
+        }
+        local ok, _, valid_pos = zftl_building.validate_free_placement(fac, "supply_crate", cand_p)
+        if ok and valid_pos then
+            local handle = zftl_building.confirm_free_placement(fac, valid_pos, "supply_crate", 0)
+            if handle and zftl_workers and zftl_workers.assign_build then
+                zftl_workers.assign_build(worker_id, handle.uid)
+                zftl_events.debug_log("factions", "AI '%s' placed forward supply_crate (%s) near node '%s'.",
+                    fac, tostring(handle.uid), tostring(node.id))
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function compute_bottleneck_node_order(fac)
+    local led = (zftl_economy and zftl_economy.get_ledger) and (zftl_economy.get_ledger(fac) or {}) or {}
+    local r = tonumber(led.rubles) or 0
+    local s = tonumber(led.supplies) or 0
+    local f = tonumber(led.food) or 0
+
+    if f < 18 then
+        return { "ration_cache", "carcass", "salvage", "anomaly_field" }
+    end
+
+    local goal_id = ai_next_goal[fac] or BUILD_PRIORITY[1]
+    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(goal_id) or nil
+    local need_r = tpl and (tonumber(tpl.cost_rubles) or 900) or 900
+    local need_s = tpl and (tonumber(tpl.cost_supplies) or 80) or 80
+
+    local s_ratio = s / math_max(1.0, need_s)
+    local r_ratio = r / math_max(1.0, need_r)
+    local has_mkt = zftl_building and zftl_building.has_building and zftl_building.has_building(fac, "trader_post")
+
+    if s_ratio <= r_ratio or s < 120 then
+        return { "salvage", "carcass", "ration_cache", "anomaly_field" }
+    elseif has_mkt then
+        return { "anomaly_field", "carcass", "salvage", "ration_cache" }
+    end
+    return { "carcass", "salvage", "ration_cache", "anomaly_field" }
+end
+
 -- ---------------------------------------------------------------------------
 -- AI Step 1: Economy & Workers
 -- ---------------------------------------------------------------------------
@@ -788,6 +930,8 @@ local function ai_step_economy(fac, preset)
     if not (zftl_units and zftl_units.get_faction_handles) then
         return
     end
+
+    try_ai_market_trades(fac)
 
     local handles = zftl_units.get_faction_handles(fac)
     local econ_workers = 0
@@ -850,14 +994,11 @@ local function ai_step_economy(fac, preset)
         end
     end
 
-    -- Assign idle AI workers: assist unfinished/damaged buildings first, then balance resource gathering
+    -- Assign idle AI workers: assist unfinished/damaged buildings first, then bottleneck-driven resource gathering
     if zftl_workers then
         local idle = zftl_workers.get_idle_workers and zftl_workers.get_idle_workers(fac) or {}
         if #idle > 0 then
-            local cur_food = (zftl_economy and zftl_economy.get_resource and zftl_economy.get_resource(fac, "food")) or 30
-            local node_pref = (cur_food < 22)
-                and { "ration_cache", "carcass", "salvage", "anomaly_field" }
-                or  { "carcass", "salvage", "ration_cache", "anomaly_field" }
+            local node_pref = compute_bottleneck_node_order(fac)
             for i = 1, #idle do
                 local nid = idle[i]
                 local assigned = false
@@ -866,16 +1007,29 @@ local function ai_step_economy(fac, preset)
                 end
                 if not assigned and zftl_workers.assign_gather and zftl_workers.find_node_near then
                     local anchor = get_faction_anchor_pos(fac)
-                    local ntype = node_pref[((i - 1) % #node_pref) + 1]
-                    local node = anchor and zftl_workers.find_node_near(anchor, nil, ntype, true) or nil
-                    local near_threat = false
-                    if node and node.pos and (worker_death_cd[fac] or 0) > 0 and worker_threat_pos[fac] then
-                        if dist_sqr_3d(node.pos, worker_threat_pos[fac]) <= (42.0 * 42.0) then
-                            near_threat = true
+                    -- Try prioritized bottleneck resource first; fall back down node_pref if unavailable
+                    local picked_node = nil
+                    for pi = 1, #node_pref do
+                        local ntype = node_pref[((i - 1 + pi - 1) % #node_pref) + 1]
+                        if pi == 1 then
+                            ntype = (i == 1) and node_pref[1] or node_pref[((i - 1) % #node_pref) + 1]
+                        end
+                        local cand = anchor and zftl_workers.find_node_near(anchor, nil, ntype, true) or nil
+                        if cand and cand.pos then
+                            local near_threat = (worker_death_cd[fac] or 0) > 0 and worker_threat_pos[fac]
+                                and dist_sqr_3d(cand.pos, worker_threat_pos[fac]) <= (42.0 * 42.0)
+                            if not near_threat then
+                                picked_node = cand
+                                break
+                            end
                         end
                     end
-                    if node and not near_threat then
-                        assigned = zftl_workers.assign_gather(nid, node.id)
+                    if picked_node then
+                        if try_ai_forward_dropoff(fac, nid, picked_node) then
+                            assigned = true
+                        else
+                            assigned = zftl_workers.assign_gather(nid, picked_node.id)
+                        end
                     end
                 end
                 if not assigned and zftl_workers.assign_auto_task then
@@ -1005,6 +1159,7 @@ local function ai_step_building_and_tech(fac, timer, preset)
                     end
                 end
 
+                ai_next_goal[fac] = next_goal
                 if zftl_ai_trace and zftl_ai_trace.set_build_telemetry then
                     zftl_ai_trace.set_build_telemetry(fac, next_goal, build_status)
                 end
@@ -1750,12 +1905,54 @@ local function find_nearest_hostile_target(fac, ref_pos, phase)
     return best_tgt
 end
 
+local function get_forward_muster_point(fac, anchor_pos)
+    local ref_enemy = nil
+    local best_hd2 = math_huge
+    if zftl_building and zftl_building.get_hq then
+        for i = 1, #active_factions do
+            local other = active_factions[i]
+            if other ~= fac and is_hostile(fac, other) then
+                local ohq = zftl_building.get_hq(other)
+                if ohq and ohq.pos and anchor_pos then
+                    local d2 = dist_sqr_3d(anchor_pos, ohq.pos)
+                    if d2 < best_hd2 then
+                        best_hd2 = d2
+                        ref_enemy = to_plain_pos(ohq.pos)
+                    end
+                end
+            end
+        end
+    end
+    ref_enemy = ref_enemy or { x = 0, y = 0, z = 120 }
+
+    local best_pos = anchor_pos
+    local best_ed2 = anchor_pos and dist_sqr_3d(anchor_pos, ref_enemy) or math_huge
+    if zftl_territory and zftl_territory.get_owned_zones then
+        local owned = zftl_territory.get_owned_zones(fac) or {}
+        for i = 1, #owned do
+            local z = owned[i]
+            if z and z.pos then
+                local ed2 = dist_sqr_3d(z.pos, ref_enemy)
+                if ed2 < best_ed2 then
+                    best_ed2 = ed2
+                    best_pos = to_plain_pos(z.pos)
+                end
+            end
+        end
+    end
+    if not best_pos then return nil, nil, nil end
+    local lvid, vec = resolve_dest_lvid_and_vec(best_pos, nil)
+    return best_pos, lvid, vec
+end
+
 local function ai_step_tactical(fac, timer, preset, phase)
     if not (zftl_units and zftl_units.get_faction_handles and zftl_orders and zftl_orders.issue_order) then
         return
     end
 
     local handles       = zftl_units.get_faction_handles(fac)
+    local anchor_pos    = get_faction_anchor_pos(fac)
+    local tg            = time_global and time_global() or 0
     local combat_squads = {}
     local idle_squads   = {}
 
@@ -1765,17 +1962,39 @@ local function ai_step_tactical(fac, timer, preset, phase)
             local mids, centroid = collect_online_alive_members(h)
             if #mids > 0 and centroid then
                 local active_move, in_combat, ord_pos = get_squad_order_state(mids)
-                local sq = {
-                    uid         = h.uid,
-                    member_ids  = mids,
-                    pos         = centroid,
-                    active_move = active_move,
-                    in_combat   = in_combat,
-                    ord_pos     = ord_pos,
-                }
-                combat_squads[#combat_squads + 1] = sq
-                if not active_move and not in_combat then
-                    idle_squads[#idle_squads + 1] = sq
+                local avg_hp = get_squad_avg_hp(mids)
+                local retreating = tg < (squad_retreat_until[h.uid] or 0)
+
+                -- CoH-style tactical retreat: battered squads fall back to HQ/Barracks to regroup
+                local away_from_home = anchor_pos and (dist_sqr_3d(centroid, anchor_pos) > (28.0 * 28.0))
+                if retreating and anchor_pos and (not away_from_home) and (not in_combat) then
+                    squad_retreat_until[h.uid] = nil
+                    retreating = false
+                end
+                if (not retreating) and away_from_home and (avg_hp < 0.35 or (#mids == 1 and avg_hp < 0.55 and in_combat)) then
+                    local hlvid, hvec = resolve_dest_lvid_and_vec(anchor_pos, nil)
+                    if hlvid and hvec then
+                        zftl_orders.issue_order(mids, "retreat", hlvid, hvec)
+                        squad_retreat_until[h.uid] = tg + 16000
+                        retreating = true
+                        zftl_events.debug_log("factions", "AI '%s' retreated battered squad '%s' (hp=%.2f).",
+                            fac, tostring(h.uid), avg_hp)
+                    end
+                end
+
+                if not retreating then
+                    local sq = {
+                        uid         = h.uid,
+                        member_ids  = mids,
+                        pos         = centroid,
+                        active_move = active_move,
+                        in_combat   = in_combat,
+                        ord_pos     = ord_pos,
+                    }
+                    combat_squads[#combat_squads + 1] = sq
+                    if not active_move and not in_combat then
+                        idle_squads[#idle_squads + 1] = sq
+                    end
                 end
             end
         end
@@ -1785,29 +2004,52 @@ local function ai_step_tactical(fac, timer, preset, phase)
         return
     end
 
-    -- 1. Defense priority: contested owned zone or damaged/besieged owned building
+    -- 1. Defense priority: contested owned zone / damaged building, OR single closest squad to escort worker_threat_pos
     local def_target = find_defense_target(fac)
     if def_target then
-        local nearby_sqr = 140.0 * 140.0
-        local on_site_sqr = 22.0 * 22.0
-        local same_ord_sqr = 12.0 * 12.0
-
-        for i = 1, #combat_squads do
-            local sq = combat_squads[i]
-            local d2 = dist_sqr_3d(sq.pos, def_target.pos)
-            local eligible = (not sq.active_move and not sq.in_combat) or (d2 <= nearby_sqr and not sq.in_combat)
-            if eligible and d2 > on_site_sqr then
-                local already_heading_there = sq.ord_pos and (dist_sqr_3d(sq.ord_pos, def_target.pos) <= same_ord_sqr)
-                if not already_heading_there then
-                    zftl_orders.issue_order(sq.member_ids, "attack_move", def_target.lvid, def_target.vec)
+        if def_target.label == "worker_threat" then
+            -- Active threat escort: dispatch closest eligible combat squad to clear the hazard site
+            local best_sq, best_d2 = nil, math_huge
+            local on_site_sqr = 22.0 * 22.0
+            local same_ord_sqr = 12.0 * 12.0
+            for i = 1, #combat_squads do
+                local sq = combat_squads[i]
+                if not sq.active_move and not sq.in_combat then
+                    local d2 = dist_sqr_3d(sq.pos, def_target.pos)
+                    if d2 < best_d2 then
+                        best_d2 = d2
+                        best_sq = sq
+                    end
                 end
             end
+            if best_sq and best_d2 > on_site_sqr then
+                local already = best_sq.ord_pos and (dist_sqr_3d(best_sq.ord_pos, def_target.pos) <= same_ord_sqr)
+                if not already then
+                    zftl_orders.issue_order(best_sq.member_ids, "attack_move", def_target.lvid, def_target.vec)
+                end
+            end
+        else
+            local nearby_sqr = 140.0 * 140.0
+            local on_site_sqr = 22.0 * 22.0
+            local same_ord_sqr = 12.0 * 12.0
+
+            for i = 1, #combat_squads do
+                local sq = combat_squads[i]
+                local d2 = dist_sqr_3d(sq.pos, def_target.pos)
+                local eligible = (not sq.active_move and not sq.in_combat) or (d2 <= nearby_sqr and not sq.in_combat)
+                if eligible and d2 > on_site_sqr then
+                    local already_heading_there = sq.ord_pos and (dist_sqr_3d(sq.ord_pos, def_target.pos) <= same_ord_sqr)
+                    if not already_heading_there then
+                        zftl_orders.issue_order(sq.member_ids, "attack_move", def_target.lvid, def_target.vec)
+                    end
+                end
+            end
+            return
         end
-        return
     end
 
     -- 2. Expansion & Organic Scouting: assign 1 idle squad to capture nearest neutral zone (or scout unexplored central zone)
-    local anchor_pos = get_faction_anchor_pos(fac) or combat_squads[1].pos
+    anchor_pos = anchor_pos or combat_squads[1].pos
     local expand_used_uid = nil
     if #idle_squads >= 1 then
         local neutral_zone = find_nearest_neutral_zone(fac, anchor_pos, phase)
@@ -1847,7 +2089,7 @@ local function ai_step_tactical(fac, timer, preset, phase)
         end
     end
 
-    -- 3. Coordinated Attack Wave / Phased Aggression
+    -- 3. Forward Wave Staging & Coordinated Attack Waves
     local wave_req = (phase == "late" or has_spotted_rival) and math_max(2, (preset.wave_size or 2)) or (preset.wave_size or 2)
     local wave_iv  = tonumber(preset.wave_interval) or 44
     local wave_cd  = (phase == "late") and math_max(24, wave_iv * 0.75) or wave_iv
@@ -1859,23 +2101,47 @@ local function ai_step_tactical(fac, timer, preset, phase)
         end
     end
 
+    local muster_pos, muster_lvid, muster_vec = get_forward_muster_point(fac, anchor_pos)
+    local muster_r2 = 25.0 * 25.0
+    local assembled = {}
+    if muster_pos then
+        for i = 1, #ready_squads do
+            if dist_sqr_3d(ready_squads[i].pos, muster_pos) <= muster_r2 then
+                assembled[#assembled + 1] = ready_squads[i]
+            end
+        end
+    else
+        assembled = ready_squads
+    end
+
     if timer.wave_timer >= wave_cd and #ready_squads >= wave_req then
-        local hostile_tgt = find_nearest_hostile_target(fac, anchor_pos, phase)
+        local hostile_tgt = find_nearest_hostile_target(fac, muster_pos or anchor_pos, phase)
         if hostile_tgt then
-            local wmode = hostile_tgt.bldg_uid and "attack_building" or "attack_move"
-            for i = 1, #ready_squads do
-                zftl_orders.issue_order(ready_squads[i].member_ids, wmode, hostile_tgt.lvid, hostile_tgt.vec)
-                if hostile_tgt.bldg_uid and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
-                    for _, mid in ipairs(ready_squads[i].member_ids) do
-                        local o = zftl_ai_scheme.get_npc_order(mid)
-                        if o then o.target_bldg_uid = hostile_tgt.bldg_uid end
+            if #assembled >= wave_req then
+                local wmode = hostile_tgt.bldg_uid and "attack_building" or "attack_move"
+                for i = 1, #assembled do
+                    zftl_orders.issue_order(assembled[i].member_ids, wmode, hostile_tgt.lvid, hostile_tgt.vec)
+                    if hostile_tgt.bldg_uid and zftl_ai_scheme and zftl_ai_scheme.get_npc_order then
+                        for _, mid in ipairs(assembled[i].member_ids) do
+                            local o = zftl_ai_scheme.get_npc_order(mid)
+                            if o then o.target_bldg_uid = hostile_tgt.bldg_uid end
+                        end
                     end
                 end
+                timer.wave_timer = 0
+                zftl_events.debug_log("factions", "AI '%s' (%s) launched cohesive wave (%d squads) -> %s.",
+                    fac, tostring(phase), #assembled, tostring(hostile_tgt.label))
+                return
+            elseif muster_lvid and muster_vec then
+                -- Pull stragglers to forward muster point before simultaneous launch
+                for i = 1, #ready_squads do
+                    local sq = ready_squads[i]
+                    if dist_sqr_3d(sq.pos, muster_pos) > muster_r2 then
+                        zftl_orders.issue_order(sq.member_ids, "attack_move", muster_lvid, muster_vec)
+                    end
+                end
+                return
             end
-            timer.wave_timer = 0
-            zftl_events.debug_log("factions", "AI '%s' (%s) launched attack wave (%d squads) -> %s.",
-                fac, tostring(phase), #ready_squads, tostring(hostile_tgt.label))
-            return
         end
     elseif phase ~= "early" and #ready_squads >= 1 and timer.wave_timer >= (wave_cd * 0.5) then
         -- Mid/Late skirmish probe: scout closest unexplored zone or probe known rival territory
@@ -1894,18 +2160,15 @@ local function ai_step_tactical(fac, timer, preset, phase)
                 fac, tostring(phase), tostring(probe_tgt.label))
         end
     else
-        -- Stage/muster waiting combat squads near HQ/Barracks while building up army!
+        -- Stage/muster waiting combat squads at the most forward owned zone (25m cohesion)!
         if timer.wave_timer >= wave_cd then
             timer.wave_timer = wave_cd
         end
-        if anchor_pos and #ready_squads > 0 then
-            local muster_lvid, muster_vec = resolve_dest_lvid_and_vec(anchor_pos, nil)
-            if muster_lvid and muster_vec then
-                for i = 1, #ready_squads do
-                    local sq = ready_squads[i]
-                    if dist_sqr_3d(sq.pos, anchor_pos) > (30.0 * 30.0) then
-                        zftl_orders.issue_order(sq.member_ids, "attack_move", muster_lvid, muster_vec)
-                    end
+        if muster_pos and muster_lvid and muster_vec and #ready_squads > 0 then
+            for i = 1, #ready_squads do
+                local sq = ready_squads[i]
+                if dist_sqr_3d(sq.pos, muster_pos) > muster_r2 then
+                    zftl_orders.issue_order(sq.member_ids, "attack_move", muster_lvid, muster_vec)
                 end
             end
         end

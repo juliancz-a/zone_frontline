@@ -811,61 +811,59 @@ end
 -- ---------------------------------------------------------------------------
 local function resolve_dropoff(faction_id, from_pos)
     local ref = to_plain_pos(from_pos) or { x = 0, y = 0, z = 0 }
+    local best_pos, best_lvid = nil, nil
+    local best_d2 = math_huge
 
-    -- 1. Territory dropoff resolver
+    -- 1. Territory dropoff baseline candidate
     if zftl_territory and zftl_territory.get_nearest_dropoff then
         local ok, a, b = pcall(zftl_territory.get_nearest_dropoff, faction_id, to_vector(ref))
         if ok and a then
+            local p, lvid
             if type(a) == "table" and (a.pos or a.x) then
-                local p = to_plain_pos(a.rally_pos or a.pos or a)
-                local lvid = tonumber(a.rally_lvid or a.lvid)
-                if not (lvid and lvid < INVALID_LVID) then
-                    lvid, p = resolve_walkable_lvid(p, 16.0)
-                end
-                if p and lvid and lvid < INVALID_LVID then
-                    return p, lvid
-                end
+                p = to_plain_pos(a.rally_pos or a.pos or a)
+                lvid = tonumber(a.rally_lvid or a.lvid)
             else
-                local p = to_plain_pos(a)
-                local lvid = tonumber(b)
-                if not (lvid and lvid < INVALID_LVID) then
-                    lvid, p = resolve_walkable_lvid(p, 16.0)
-                end
-                if p and lvid and lvid < INVALID_LVID then
-                    return p, lvid
-                end
+                p = to_plain_pos(a)
+                lvid = tonumber(b)
+            end
+            if p and not (lvid and lvid < INVALID_LVID) then
+                lvid, p = resolve_walkable_lvid(p, 16.0)
+            end
+            if p and lvid and lvid < INVALID_LVID then
+                best_pos  = p
+                best_lvid = lvid
+                best_d2   = dist_sqr_pos(ref, p)
             end
         end
     end
 
-    -- 2. Friendly dropoff buildings (HQ, trader_post, supply_crate)
+    -- 2. Friendly dropoff buildings (HQ, trader_post, supply_crate) - pick truly closest (beats distant HQ)
     if zftl_building then
-        local best_pos, best_lvid = nil, nil
-        local best_d2 = math_huge
-
         if zftl_building.get_faction_buildings then
             local bldgs = zftl_building.get_faction_buildings(faction_id)
             if type(bldgs) == "table" then
                 for _, b in pairs(bldgs) do
-                    local done = (b.completed == true) or (b.state == "completed") or
-                        (b.progress == nil or b.progress >= 1.0)
-                    local btype = b.building_type or b.type or b.template_id
-                    local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or nil
-                    local is_drop = b.is_dropoff or (tpl and tpl.is_dropoff) or (btype == "hq") or
-                        (btype == "trader_post") or (btype == "supply_crate")
-                    if done and is_drop then
-                        local bp = to_plain_pos(b.rally_pos or b.pos)
-                        if bp then
-                            local d2 = dist_sqr_pos(ref, bp)
-                            if d2 < best_d2 then
-                                local lvid = tonumber(b.rally_lvid or b.lvid)
-                                if not (lvid and lvid < INVALID_LVID) then
-                                    lvid, bp = resolve_walkable_lvid(bp, 16.0)
-                                end
-                                if lvid and lvid < INVALID_LVID then
-                                    best_d2   = d2
-                                    best_pos  = bp
-                                    best_lvid = lvid
+                    if b and (b.hp or 0) > 0 then
+                        local done = (b.completed == true) or (b.state == "completed") or
+                            (b.progress == nil or b.progress >= 1.0)
+                        local btype = b.bldg_type or b.building_type or b.type or b.template_id
+                        local tpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building(btype) or nil
+                        local is_drop = b.is_dropoff or (tpl and tpl.is_dropoff) or (btype == "hq") or
+                            (btype == "trader_post") or (btype == "supply_crate")
+                        if done and is_drop then
+                            local bp = to_plain_pos(b.rally_pos or b.pos)
+                            if bp then
+                                local d2 = dist_sqr_pos(ref, bp)
+                                if d2 < best_d2 then
+                                    local lvid = tonumber(b.rally_lvid or b.lvid)
+                                    if not (lvid and lvid < INVALID_LVID) then
+                                        lvid, bp = resolve_walkable_lvid(bp, 16.0)
+                                    end
+                                    if lvid and lvid < INVALID_LVID then
+                                        best_d2   = d2
+                                        best_pos  = bp
+                                        best_lvid = lvid
+                                    end
                                 end
                             end
                         end
@@ -918,6 +916,10 @@ local function resolve_dropoff(faction_id, from_pos)
     end
 
     return nil, nil
+end
+
+function get_nearest_dropoff_pos(faction_id, from_pos)
+    return resolve_dropoff(faction_id, from_pos)
 end
 
 local function is_building_unfinished_or_damaged(b)

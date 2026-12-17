@@ -1717,7 +1717,7 @@ function validate_free_placement(faction_id, bldg_type, world_pos)
         end
     end
 
-    -- 4. Friendly territory or within 45m of a friendly building
+    -- 4. Friendly territory or within 45m of a friendly building (supply_crate also allowed at neutral/remote nodes)
     local in_friendly = false
     if zftl_territory and zftl_territory.is_in_friendly_territory then
         local ok_t, res_t = pcall(zftl_territory.is_in_friendly_territory, faction_id, check_pos)
@@ -1732,6 +1732,12 @@ function validate_free_placement(faction_id, bldg_type, world_pos)
                 in_friendly = true
                 break
             end
+        end
+    end
+    if (not in_friendly) and bldg_type == "supply_crate" then
+        local z = zftl_territory and zftl_territory.get_zone_at_pos and zftl_territory.get_zone_at_pos(check_pos) or nil
+        if (not z) or (not z.owner) or z.owner == "" or z.owner == faction_id then
+            in_friendly = true
         end
     end
     if not in_friendly then
