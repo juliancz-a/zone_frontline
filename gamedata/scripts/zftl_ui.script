@@ -2196,10 +2196,13 @@ function ZFTL_HudWnd:UpdateDebugOverlays()
                     local obj = level and level.object_by_id and level.object_by_id(u.id) or nil
                     local be = (obj and obj.best_enemy) and obj:best_enemy() or nil
                     local be_id = be and be:id() or nil
-                    if ord and ord.direct_fire_active and (ord.target_id or be_id) then
-                        text_lbl = string_format("#%d [FIRE -> #%s]", u.id, tostring(ord.target_id or be_id))
+                    local is_cmd = obj and zftl_units and zftl_units.is_commandable_npc and zftl_units.is_commandable_npc(obj) or false
+                    local fire_tid = zftl_ai_scheme and zftl_ai_scheme.get_firing_target_id and zftl_ai_scheme.get_firing_target_id(u.id) or nil
+                    if fire_tid or (ord and ord.direct_fire_active and (ord.firing_target_id or ord.target_id or be_id)) then
+                        local tid = fire_tid or (ord and (ord.firing_target_id or ord.target_id)) or be_id
+                        text_lbl = string_format("#%d [FIRE -> #%s]", u.id, tostring(tid))
                         clr_lbl  = CLR_DBG_ATTACK
-                    elseif be_id then
+                    elseif be_id and not is_cmd then
                         text_lbl = string_format("#%d [NATIVE_COMBAT -> #%d]", u.id, be_id)
                         clr_lbl  = CLR_DBG_ATTACK
                     elseif stg > 0 then
