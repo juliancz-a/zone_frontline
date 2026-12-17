@@ -542,11 +542,19 @@ local function issue_worker_move(npc, npc_id, dest_lvid, dest_pos)
 
     local ord = zftl_ai_scheme and zftl_ai_scheme.get_npc_order and zftl_ai_scheme.get_npc_order(npc_id) or nil
     local tg = time_global()
-    if ord and ord.mode == "move" and ord.target_lvid == dest_lvid and not ord.arrived then
-        return true
-    end
-    if ord and ord.mode == "move" and ord.target_pos and vec:distance_to_sqr(ord.target_pos) <= 4.0 and not ord.arrived then
-        return true
+    if ord and ord.mode == "move" and (not ord.arrived) and (ord.stuck_stage or 0) == 0 then
+        local final_wp = ord.waypoints and ord.waypoints[#ord.waypoints] or nil
+        local final_lvid = (final_wp and final_wp.lvid) or ord.target_lvid
+        local final_pos  = (final_wp and final_wp.pos) or ord.target_pos
+        if final_lvid == dest_lvid then
+            return true
+        end
+        if final_pos and final_pos.x and final_pos.y and final_pos.z then
+            local fvec = vector():set(final_pos.x, final_pos.y, final_pos.z)
+            if vec:distance_to_sqr(fvec) <= (6.0 * 6.0) then
+                return true
+            end
+        end
     end
 
     local task = tasks_by_npc[npc_id]

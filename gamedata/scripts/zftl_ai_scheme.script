@@ -37,6 +37,8 @@ actid = 198401
 local npc_orders   = {}
 -- Idle stance anchors (for defensive / stand_ground when no active order exists)
 local idle_anchors = {}
+-- One-time space-restrictor cleanup cache for online zftl_managed stalkers
+local cleared_restr = {}
 
 local INVALID_LVID             = 4294967295
 local ARRIVAL_DIST_SQR         = 2.25 * 2.25
@@ -58,6 +60,52 @@ local COVER_SNAP_CD_MS       = 9000          -- CoH-style cover-snap cooldown to
 local REPATH_INTERVAL_MS     = 1800
 
 local FAST_SET_EXTRA = { fast_set = true }
+
+local function ensure_restrictions_cleared(npc, force)
+    if not (npc and IsStalker and IsStalker(npc) and type(npc.alive) == "function" and npc:alive()) then
+        return
+    end
+    local id = npc:id()
+    if (not force) and cleared_restr[id] then
+        return
+    end
+    cleared_restr[id] = true
+    if db and db.storage and db.storage[id] and db.storage[id].anomaly_evader then
+        db.storage[id].anomaly_evader.disabled = true
+    end
+    pcall(function()
+        if npc.remove_all_restrictions then
+            npc:remove_all_restrictions()
+        elseif npc.in_restrictions and npc.remove_restrictions then
+            local inr = npc:in_restrictions()
+            if type(inr) == "string" and inr ~= "" then
+                npc:remove_restrictions("", inr)
+            end
+        end
+    end)
+end
+
+local function send_npc_to_dest(npc, nav_lvid, nav_pos)
+    if not (npc and nav_lvid and nav_lvid < INVALID_LVID) then return nil, nil end
+    ensure_restrictions_cleared(npc, false)
+
+    local target_vec = nav_pos or level.vertex_position(nav_lvid)
+    local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, nav_lvid, "zftl_order")
+    if resolved and resolved < INVALID_LVID and resolved ~= npc:level_vertex_id() and target_vec then
+        local rpos = level.vertex_position(resolved)
+        if rpos and rpos:distance_to_sqr(target_vec) <= (3.5 * 3.5) then
+            return resolved, rpos
+        end
+    end
+
+    -- Resolved collapsed back near npc:position() (> 3.5m from intended target).
+    -- Preserve intended destination and command direct AI-mesh navigation after stripping restrictions.
+    ensure_restrictions_cleared(npc, true)
+    pcall(function()
+        npc:set_dest_level_vertex_id(nav_lvid)
+    end)
+    return nil, nil
+end
 
 local function get_stance(npc_id)
     if zftl_units and zftl_units.get_unit_stance then
@@ -377,23 +425,8 @@ local function kick_npc_immediately(npc, ord)
         npc:clear_animations()
     end)
 
-    -- Clear dynamic anomaly in_restrictions added by vanilla anomaly_evader so RTS
-    -- squads take direct AI-Mesh routes instead of huge cross-map detours (ai_die_in_anomaly = 0)
-    if not ord.anom_restr_cleared then
-        ord.anom_restr_cleared = true
-        local id = npc:id()
-        if db and db.storage and db.storage[id] and db.storage[id].anomaly_evader then
-            db.storage[id].anomaly_evader.disabled = true
-        end
-        pcall(function()
-            if npc.in_restrictions and npc.remove_restrictions then
-                local inr = npc:in_restrictions()
-                if type(inr) == "string" and inr ~= "" then
-                    npc:remove_restrictions("", inr)
-                end
-            end
-        end)
-    end
+    -- Clear vanilla Anomaly space restrictors & anomaly_evader on zftl_managed stalkers
+    ensure_restrictions_cleared(npc, false)
 
     -- ATTACK TARGET: reveal target so native C++ action_combat_planner engages cleanly
     if ord.mode == "attack_target" and ord.target_id then
@@ -457,10 +490,10 @@ local function kick_npc_immediately(npc, ord)
         npc:set_desired_position()
         npc:set_desired_direction()
         npc:set_path_type(game_object.level_path)
-        local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, dest_lvid, "zftl_order")
-        if resolved and resolved < INVALID_LVID then
+        local resolved, rpos = send_npc_to_dest(npc, dest_lvid, ord.target_pos)
+        if resolved and rpos then
             ord.target_lvid = resolved
-            ord.target_pos  = level.vertex_position(resolved)
+            ord.target_pos  = rpos
         end
         local dist_sqr = ord.target_pos and npc:position():distance_to_sqr(ord.target_pos) or 100.0
         state_mgr.set_state(npc, pick_move_state(ord.mode, dist_sqr, stance), nil, nil, { look_object = nil }, FAST_SET_EXTRA)
@@ -519,6 +552,14 @@ end
 function clear_npc_order(npc_id)
     npc_orders[npc_id] = nil
     idle_anchors[npc_id] = nil
+end
+
+local function cleanup_npc_caches(npc_id)
+    if npc_id then
+        npc_orders[npc_id] = nil
+        idle_anchors[npc_id] = nil
+        cleared_restr[npc_id] = nil
+    end
 end
 
 local function find_detour_vertex(cur_pos, dest_pos, side, lateral_dist)
@@ -635,8 +676,9 @@ function force_unstick(npc_id, allow_nudge)
 end
 
 function clear_all_orders()
-    npc_orders = {}
-    idle_anchors = {}
+    npc_orders    = {}
+    idle_anchors  = {}
+    cleared_restr = {}
 end
 
 function save_state(st)
@@ -678,8 +720,9 @@ function save_state(st)
 end
 
 function load_state(st)
-    npc_orders = {}
-    idle_anchors = {}
+    npc_orders    = {}
+    idle_anchors  = {}
+    cleared_restr = {}
     if type(st) ~= "table" or type(st.orders) ~= "table" then return end
     for k, ord in pairs(st.orders) do
         local nid = tonumber(k)
@@ -714,6 +757,23 @@ end
 -- Periodic awareness tick (10 Hz from zftl_core): ensures RTS units actively
 -- notice flanking dogs/bandits according to stance and complete queued attack_targets.
 function on_fast_tick()
+    -- Strip vanilla space restrictors once per online zftl_managed stalker as soon as they enter world
+    if zftl_units and zftl_units.get_all_handles and level and level.object_by_id then
+        for _, h in pairs(zftl_units.get_all_handles()) do
+            if h and type(h.member_ids) == "table" then
+                for i = 1, #h.member_ids do
+                    local nid = h.member_ids[i]
+                    if nid and not cleared_restr[nid] then
+                        local obj = level.object_by_id(nid)
+                        if obj then
+                            ensure_restrictions_cleared(obj, false)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     for id, ord in pairs(npc_orders) do
         local npc = level.object_by_id(id)
         if not (npc and npc:alive()) then
@@ -1226,14 +1286,14 @@ function act_zftl_order:execute()
 
     if tg >= (self.next_repath_tg or 0) then
         self.next_repath_tg = tg + REPATH_INTERVAL_MS
-        local resolved = utils_obj.send_to_nearest_accessible_vertex(npc, nav_lvid, "zftl_order")
-        if resolved and resolved < INVALID_LVID then
+        local resolved, rpos = send_npc_to_dest(npc, nav_lvid, nav_pos)
+        if resolved and rpos then
             if nav_lvid == ord.detour_lvid then
                 ord.detour_lvid = resolved
-                ord.detour_pos  = level.vertex_position(resolved)
+                ord.detour_pos  = rpos
             else
                 ord.target_lvid = resolved
-                ord.target_pos  = level.vertex_position(resolved)
+                ord.target_pos  = rpos
             end
         end
     end
@@ -1565,11 +1625,11 @@ local function register_scheme()
 end
 
 local function on_npc_death(npc)
-    if npc then clear_npc_order(npc:id()) end
+    if npc then cleanup_npc_caches(npc:id()) end
 end
 
 local function on_npc_destroy(npc)
-    if npc then clear_npc_order(npc:id()) end
+    if npc then cleanup_npc_caches(npc:id()) end
 end
 
 register_scheme()
