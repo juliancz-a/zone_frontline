@@ -1043,22 +1043,24 @@ function dispatch_active_squad_to_level(npc_id, target_level)
     local hp_ratio = (alive_cnt > 0) and math_max(0.1, math_min(1.0, hp_sum / alive_cnt)) or 1.0
 
     -- Cleanly remove online squad via alife_release and purge runtime handle
-    if squad_id and alife_object and alife_release then
-        local se_squad = alife_object(squad_id)
-        if se_squad then
-            pcall(alife_release, se_squad)
-        end
-    elseif type(member_ids) == "table" and alife_object and alife_release then
-        for i = 1, #member_ids do
-            local se_npc = alife_object(member_ids[i])
+    if not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+        if squad_id and alife_object and alife_release then
+            local se_squad = alife_object(squad_id)
+            if se_squad then
+                pcall(alife_release, se_squad)
+            end
+        elseif type(member_ids) == "table" and alife_object and alife_release then
+            for i = 1, #member_ids do
+                local se_npc = alife_object(member_ids[i])
+                if se_npc then
+                    pcall(alife_release, se_npc)
+                end
+            end
+        elseif tonumber(npc_id) and alife_object and alife_release then
+            local se_npc = alife_object(tonumber(npc_id))
             if se_npc then
                 pcall(alife_release, se_npc)
             end
-        end
-    elseif tonumber(npc_id) and alife_object and alife_release then
-        local se_npc = alife_object(tonumber(npc_id))
-        if se_npc then
-            pcall(alife_release, se_npc)
         end
     end
 

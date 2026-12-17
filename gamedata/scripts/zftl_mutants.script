@@ -455,7 +455,9 @@ local function spawn_mutant_squad_at(candidates, pos, opts)
     end
 
     if #member_ids == 0 then
-        pcall(alife_release, se_squad)
+        if not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+            pcall(alife_release, se_squad)
+        end
         return nil
     end
 

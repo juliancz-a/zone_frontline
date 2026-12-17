@@ -226,10 +226,12 @@ end
 -- Live Prefab Preview Management (Tab 2)
 -- ---------------------------------------------------------------------------
 function clear_prefab_preview()
-    if alife_object and alife_release then
-        for i = 1, #prefab_preview_ids do
-            local se = alife_object(prefab_preview_ids[i])
-            if se then pcall(alife_release, se) end
+    if not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+        if alife_object and alife_release then
+            for i = 1, #prefab_preview_ids do
+                local se = alife_object(prefab_preview_ids[i])
+                if se then pcall(alife_release, se) end
+            end
         end
     end
     prefab_preview_ids = {}

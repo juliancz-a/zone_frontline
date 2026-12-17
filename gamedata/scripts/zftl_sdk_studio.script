@@ -259,6 +259,10 @@ end
 -- Live 3D Prefab Stage Management
 -- ---------------------------------------------------------------------------
 local function flush_pending_releases(force_now)
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        pending_release = {}
+        return
+    end
     local tg = time_global and time_global() or 0
     local keep = {}
     for i = 1, #pending_release do

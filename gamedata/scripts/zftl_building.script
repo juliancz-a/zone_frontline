@@ -200,40 +200,57 @@ local function resolve_lvid_and_ground(pos)
     return (lvid and lvid < INVALID_LVID) and lvid or nil, final_pos, to_plain_pos(snapped)
 end
 
--- Check if a spot has clear open sky (not under a tree trunk/canopy or house roof)
-local function has_clear_sky(pos)
+-- Check if a spot has clear open sky and horizontal clearance (not under a roof/portal ceiling or flush against tall walls)
+local function has_clear_sky(pos, horiz_radius)
     if not (pos and ray_pick and db and db.actor) then return true end
     local flags = (rq_target and rq_target.rqtStatic) or 2
+    local hr = tonumber(horiz_radius) or 2.6
     local up = vector():set(0, 1, 0)
-    local orig = vector():set(pos.x, pos.y + 0.8, pos.z)
-    local rp = ray_pick(orig, up, 12.0, flags, db.actor)
+    local orig = vector():set(pos.x, pos.y + 0.5, pos.z)
+    local rp = ray_pick(orig, up, 18.0, flags, db.actor)
     if rp and rp:query() then
         return false
     end
-    -- Also check 1.2m ring horizontally for tree trunks/fences
+    -- Check 8 compass directions at two elevations (0.6m and 2.2m) so structures never clip into walls/portals
+    local diag = 0.70710678
     local dirs = {
-        vector():set(1, 0, 0), vector():set(-1, 0, 0),
-        vector():set(0, 0, 1), vector():set(0, 0, -1),
+        vector():set(1, 0, 0),    vector():set(-1, 0, 0),
+        vector():set(0, 0, 1),    vector():set(0, 0, -1),
+        vector():set(diag, 0, diag),  vector():set(-diag, 0, diag),
+        vector():set(diag, 0, -diag), vector():set(-diag, 0, -diag),
     }
-    local mid = vector():set(pos.x, pos.y + 1.1, pos.z)
-    for i = 1, 4 do
-        local r = ray_pick(mid, dirs[i], 1.6, flags, db.actor)
-        if r and r:query() then
-            return false
+    local heights = { 0.6, 2.2 }
+    for hi = 1, #heights do
+        local mid = vector():set(pos.x, pos.y + heights[hi], pos.z)
+        for i = 1, #dirs do
+            local r = ray_pick(mid, dirs[i], hr, flags, db.actor)
+            if r and r:query() then
+                return false
+            end
         end
     end
     return true
 end
 
--- Find a clear, tree-free walkable spot near raw_pos (and >= min_sep from existing sockets)
-local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq)
+-- Find a clear, tree/wall/portal-free walkable spot near raw_pos (and >= min_sep from existing sockets)
+local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq, zone_id, socket_id)
     local lvid, final_pos, snapped = resolve_lvid_and_ground(raw_pos)
-    if is_hq or (final_pos and has_clear_sky(final_pos)) then
-        return lvid, final_pos, snapped
+    local clear_ok = final_pos and has_clear_sky(final_pos, is_hq and 2.2 or 2.6)
+    if clear_ok then
+        return lvid, final_pos, snapped, false
+    end
+
+    if is_hq then
+        if final_pos then
+            zftl_events.log("building",
+                "WARNING: HQ socket '%s' (zone='%s') failed portal/wall clearance at (%.2f, %.2f, %.2f); flag for Phase 2 reposition.",
+                tostring(socket_id), tostring(zone_id), final_pos.x, final_pos.y, final_pos.z)
+        end
+        return lvid, final_pos, snapped, true
     end
 
     if level and level.get_nearby_vertices and final_pos then
-        local verts = level.get_nearby_vertices(vector():set(final_pos.x, final_pos.y, final_pos.z), 11.0)
+        local verts = level.get_nearby_vertices(vector():set(final_pos.x, final_pos.y, final_pos.z), 14.0)
         if type(verts) == "table" then
             local best_lvid, best_pos, best_d2 = nil, nil, math_huge
             local ref = to_plain_pos(raw_pos)
@@ -249,7 +266,7 @@ local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq)
                                 break
                             end
                         end
-                        if far_enough and has_clear_sky(plain) then
+                        if far_enough and has_clear_sky(plain, 2.6) then
                             local d2 = dist_2d_sqr(plain, ref)
                             if d2 < best_d2 then
                                 best_d2 = d2
@@ -261,11 +278,16 @@ local function resolve_clear_socket_spot(raw_pos, existing_sockets, is_hq)
                 end
             end
             if best_lvid and best_pos then
-                return best_lvid, best_pos, best_pos
+                return best_lvid, best_pos, best_pos, false
             end
         end
     end
-    return lvid, final_pos, snapped
+    if final_pos then
+        zftl_events.log("building",
+            "WARNING: Socket '%s' (zone='%s') failed portal/wall clearance at (%.2f, %.2f, %.2f); flag for reposition.",
+            tostring(socket_id), tostring(zone_id), final_pos.x, final_pos.y, final_pos.z)
+    end
+    return lvid, final_pos, snapped, true
 end
 
 -- Pick an unobstructed rally/spawn vertex 5.5m outside a building's props so units never wedge!
@@ -415,12 +437,18 @@ local function spawn_prop_object(tpl, pos, rally_lvid, base_yaw_deg)
 end
 
 local function flush_pending_ghost_releases(force_now)
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        ghost_state.pending_release = {}
+        return
+    end
     local tg = time_global()
     local keep = {}
     for i = 1, #ghost_state.pending_release do
         local rec = ghost_state.pending_release[i]
         if rec and (force_now or tg >= (rec.release_tg or 0)) then
-            if alife_object and alife_release then
+            if zftl_core and zftl_core.safe_release_id then
+                zftl_core.safe_release_id(rec.id)
+            elseif alife_object and alife_release then
                 local se = alife_object(rec.id)
                 if se then pcall(alife_release, se) end
             end
@@ -566,7 +594,12 @@ end
 local function release_prop_object(prop_id)
     if not prop_id then return end
     prop_to_uid[prop_id] = nil
-    if alife_object and alife_release then
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then
+        return
+    end
+    if zftl_core and zftl_core.safe_release_id then
+        zftl_core.safe_release_id(prop_id)
+    elseif alife_object and alife_release then
         local se_obj = alife_object(prop_id)
         if se_obj then
             pcall(alife_release, se_obj)
@@ -607,7 +640,8 @@ local function sync_socket_pads()
             if not sock.pad_prop_id then
                 local lvid = (sock.rally_lvid and sock.rally_lvid < INVALID_LVID) and sock.rally_lvid or fallback_lvid
                 local yaw_rad = math_rad(get_socket_yaw_deg(sock))
-                local sp = vector():set(sock.pos.x, sock.pos.y, sock.pos.z)
+                -- Slight +0.12m origin lift keeps the proxy's spatial sphere clear of ground/floor portal slabs
+                local sp = vector():set(sock.pos.x, sock.pos.y + 0.12, sock.pos.z)
                 sock.pad_prop_id    = spawn_single_prop("zftl_socket_pad_proxy", sp, lvid, gvid, yaw_rad)
                 sock.pad_shader_key = nil
             end
@@ -909,7 +943,7 @@ function init_level(level_name)
                 if sock.allowed_types[i] == "hq" then is_hq_sock = true; break end
             end
         end
-        local base_lvid, final_pos, snapped = resolve_clear_socket_spot(raw_pos, sockets_by_id, is_hq_sock)
+        local base_lvid, final_pos, snapped, portal_warn = resolve_clear_socket_spot(raw_pos, sockets_by_id, is_hq_sock, sock.zone_id, sid)
         local rally_lvid, rally_pos = resolve_clear_rally_point(final_pos or raw_pos, base_lvid)
         local allowed_types                    = {}
         local allowed_map                      = {}
@@ -922,16 +956,17 @@ function init_level(level_name)
         end
 
         sockets_by_id[sid] = {
-            id            = sid,
-            zone_id       = sock.zone_id,
-            offset        = offset,
-            pos           = final_pos or raw_pos,
-            rally_pos     = rally_pos or final_pos or raw_pos,
-            rally_lvid    = rally_lvid,
-            dir           = to_plain_pos(sock.dir) or { x = 0, y = 0, z = 1 },
-            allowed_types = allowed_types,
-            allowed_map   = allowed_map,
-            occupied_uid  = nil,
+            id             = sid,
+            zone_id        = sock.zone_id,
+            offset         = offset,
+            pos            = final_pos or raw_pos,
+            rally_pos      = rally_pos or final_pos or raw_pos,
+            rally_lvid     = rally_lvid,
+            dir            = to_plain_pos(sock.dir) or { x = 0, y = 0, z = 1 },
+            allowed_types  = allowed_types,
+            allowed_map    = allowed_map,
+            occupied_uid   = nil,
+            portal_warning = portal_warn == true,
         }
         count = count + 1
     end
@@ -1998,5 +2033,6 @@ end
 function on_game_start()
     zftl_events.register("zftl_on_save_state", save_state)
     zftl_events.register("zftl_on_load_state", load_state)
+    zftl_events.register("zftl_on_mode_exit", cancel_free_placement)
     zftl_events.debug_log("building", "Hybrid base building & defenses registered.")
 end

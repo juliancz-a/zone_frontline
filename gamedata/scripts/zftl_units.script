@@ -75,9 +75,10 @@ end
 
 function is_commandable_npc(npc)
     if not npc then return false end
+    if type(npc.id) ~= "function" then return false end
     if npc:id() == AC_ID then return false end
-    if not npc:alive() then return false end
-    if not IsStalker(npc) then return false end
+    if not (IsStalker and IsStalker(npc)) then return false end
+    if type(npc.alive) ~= "function" or not npc:alive() then return false end
     if clsid and npc:clsid() == clsid.script_trader then return false end
 
     local p_fac = get_player_faction()
@@ -87,8 +88,10 @@ end
 
 function is_hostile_entity(obj)
     if not obj then return false end
+    if type(obj.id) ~= "function" then return false end
     if obj:id() == AC_ID then return false end
-    if not obj:alive() then return false end
+    if not ((IsStalker and IsStalker(obj)) or (IsMonster and IsMonster(obj))) then return false end
+    if type(obj.alive) ~= "function" or not obj:alive() then return false end
 
     if IsMonster(obj) then
         return true
@@ -119,7 +122,7 @@ end
 -- ---------------------------------------------------------------------------
 function get_squad_member_ids(npc_id)
     local npc = level.object_by_id(npc_id)
-    if not (npc and npc:alive()) then return {} end
+    if not (npc and (IsStalker(npc) or IsMonster(npc)) and type(npc.alive) == "function" and npc:alive()) then return {} end
 
     local sq = get_object_squad and get_object_squad(npc) or nil
     if not sq then
@@ -129,7 +132,7 @@ function get_squad_member_ids(npc_id)
     local ids = {}
     for k in sq:squad_members() do
         local m = level.object_by_id(k.id)
-        if m and m:alive() and is_commandable_npc(m) then
+        if m and (IsStalker(m) or IsMonster(m)) and type(m.alive) == "function" and m:alive() and is_commandable_npc(m) then
             ids[#ids + 1] = k.id
         end
     end
@@ -258,7 +261,8 @@ local WORKER_ROLE_SET = {
 }
 
 local function enforce_worker_loadout(obj, handle)
-    if not (obj and obj:alive() and handle and not handle.worker_geared) then return end
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then return end
+    if not (obj and (IsStalker(obj) or IsMonster(obj)) and type(obj.alive) == "function" and obj:alive() and handle and not handle.worker_geared) then return end
     if not WORKER_ROLE_SET[handle.role] then return end
     handle.worker_geared = true
 
@@ -285,11 +289,15 @@ local function enforce_worker_loadout(obj, handle)
     end)
 
     for i = 1, #to_strip do
-        if alife_release_id then
-            pcall(alife_release_id, to_strip[i])
-        elseif alife_object and alife_release then
-            local se = alife_object(to_strip[i])
-            if se then pcall(alife_release, se) end
+        if zftl_core and zftl_core.safe_release_id then
+            zftl_core.safe_release_id(to_strip[i])
+        elseif not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+            if alife_release_id then
+                pcall(alife_release_id, to_strip[i])
+            elseif alife_object and alife_release then
+                local se = alife_object(to_strip[i])
+                if se then pcall(alife_release, se) end
+            end
         end
     end
 
@@ -526,7 +534,11 @@ function spawn_unit_template(template_id, faction_id, pos, rally_lvid)
         for i = 2, #raw_ids do
             local extra_se = sim:object(raw_ids[i])
             if extra_se then
-                alife_release(extra_se)
+                if zftl_core and zftl_core.safe_release then
+                    zftl_core.safe_release(extra_se)
+                elseif not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+                    pcall(alife_release, extra_se)
+                end
             end
         end
         raw_ids = { raw_ids[1] }

@@ -95,10 +95,12 @@ local NODE_PROP_SECTIONS        = {
 }
 
 local function release_all_node_props()
-    if alife_object and alife_release then
-        for i = 1, #node_prop_ids do
-            local se = alife_object(node_prop_ids[i])
-            if se then pcall(alife_release, se) end
+    if not (zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down()) then
+        if alife_object and alife_release then
+            for i = 1, #node_prop_ids do
+                local se = alife_object(node_prop_ids[i])
+                if se then pcall(alife_release, se) end
+            end
         end
     end
     node_prop_ids = {}
@@ -162,6 +164,7 @@ local function sync_node_depletion_props(node)
         want_alive = math_max(1, math.ceil(ratio * total_orig))
     end
 
+    if zftl_core and zftl_core.is_shutting_down and zftl_core.is_shutting_down() then return end
     while #node.prop_ids > want_alive do
         local pid = node.prop_ids[#node.prop_ids]
         node.prop_ids[#node.prop_ids] = nil

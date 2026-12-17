@@ -45,6 +45,7 @@ local saved = {
     actor_pos       = nil,
     switch_distance = nil,
     was_invuln      = false,
+    invuln_time     = nil,
 }
 
 local target_switch_distance = 1200.0
@@ -111,25 +112,24 @@ function set_strategy(new_strategy)
     end
 
     -- Handle live strategy switch cleanly if already active
+    -- Note: CActor does not expose CAI_Bloodsucker:set_invisible() or CCustomMonster:invulnerable();
+    -- invisibility and invulnerability are enforced cleanly via on_enemy_eval, actor_on_before_hit,
+    -- actor_on_feeling_anomaly, and bind_stalker_ext.invulnerable_time.
     if active and db.actor then
         if new_strategy == STRATEGY_PHYSICAL then
-            pcall(function()
-                db.actor:set_invisible(false)
-            end)
-            pcall(function()
-                db.actor:invulnerable(saved.was_invuln == true)
-            end)
-            saved.actor_pos  = nil
-            saved.was_invuln = false
+            if bind_stalker_ext then
+                bind_stalker_ext.invulnerable_time = saved.invuln_time
+            end
+            saved.actor_pos   = nil
+            saved.was_invuln  = false
+            saved.invuln_time = nil
         else
             saved.actor_pos = vector():set(db.actor:position())
-            pcall(function()
-                db.actor:set_invisible(true)
-            end)
-            pcall(function()
-                saved.was_invuln = db.actor:invulnerable() == true
-                db.actor:invulnerable(true)
-            end)
+            if bind_stalker_ext then
+                saved.invuln_time = bind_stalker_ext.invulnerable_time
+                bind_stalker_ext.invulnerable_time = time_global() + 86400000
+            end
+            saved.was_invuln = true
         end
     end
 
@@ -325,6 +325,7 @@ function enter()
     saved.actor_pos       = nil
     saved.switch_distance = nil
     saved.was_invuln      = false
+    saved.invuln_time     = nil
     safe_anchor_pos       = nil
 
     local sim = alife()
@@ -344,13 +345,11 @@ function enter()
     if strategy == STRATEGY_INVISIBLE then
         saved.actor_pos = vector():set(db.actor:position())
         safe_anchor_pos = vector():set(saved.actor_pos.x, saved.actor_pos.y, saved.actor_pos.z)
-        pcall(function()
-            db.actor:set_invisible(true)
-        end)
-        pcall(function()
-            saved.was_invuln = db.actor:invulnerable() == true
-            db.actor:invulnerable(true)
-        end)
+        if bind_stalker_ext then
+            saved.invuln_time = bind_stalker_ext.invulnerable_time
+            bind_stalker_ext.invulnerable_time = time_global() + 86400000
+        end
+        saved.was_invuln = true
     end
 
     apply_switch_distance()
@@ -374,16 +373,15 @@ function exit()
                     db.actor:set_actor_position(saved.actor_pos)
                 end)
             end
-            pcall(function()
-                db.actor:set_invisible(false)
-            end)
-            pcall(function()
-                db.actor:invulnerable(saved.was_invuln == true)
-            end)
+            if bind_stalker_ext then
+                bind_stalker_ext.invulnerable_time = saved.invuln_time
+            end
         end
         pcall(function()
             db.actor:restore_weapon()
         end)
+    elseif bind_stalker_ext and strategy == STRATEGY_INVISIBLE then
+        bind_stalker_ext.invulnerable_time = saved.invuln_time
     end
 
     pcall(function()
@@ -399,6 +397,7 @@ function exit()
     saved.actor_pos       = nil
     saved.switch_distance = nil
     saved.was_invuln      = false
+    saved.invuln_time     = nil
 
     zftl_events.debug_log("anchor", "Anchor restored (strategy=%s).", strategy)
 end
@@ -473,6 +472,9 @@ function on_slow_tick()
     if not active then return end
     -- Guard against vanilla xr_patch.script resetting switch_distance
     apply_switch_distance()
+    if strategy == STRATEGY_INVISIBLE and bind_stalker_ext then
+        bind_stalker_ext.invulnerable_time = time_global() + 86400000
+    end
 
     -- Keep basic survival meters topped off & clear any stray PP effectors
     clear_actor_visual_effects()

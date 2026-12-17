@@ -19,8 +19,19 @@ WHAT IT DOES AUTOMATICALLY:
   (or select multiple Armatures to batch-export them all at once!).
 """
 
-import bpy
-from mathutils import Matrix, Vector
+import math
+import struct
+import sys
+
+try:
+    import bpy
+    from mathutils import Matrix, Vector
+    HAS_BPY = True
+except ImportError:
+    bpy = None
+    Matrix = None
+    Vector = None
+    HAS_BPY = False
 
 # --- Configurable defaults ---
 DEFAULT_MASS = 500.0
@@ -29,6 +40,42 @@ DEFAULT_SHADER = "models\\model"
 DEFAULT_CSHADER = "default"
 DEFAULT_GAMEMTL = "default"
 BONE_NAME = "Bone"
+
+
+def pad_ogf_bounds(ogf_path, min_half_xz=8.0, min_y=-2.0, max_y=11.0, min_radius=12.5):
+    """Pad an exported OGF's root header bbox & bsphere so steep RTS camera angles / HOM never cull it."""
+    with open(ogf_path, "rb") as f:
+        data = bytearray(f.read())
+
+    pos = 0
+    while pos + 8 <= len(data):
+        cid, csz = struct.unpack_from("<II", data, pos)
+        cid_clean = cid & 0x7FFFFFFF
+        if cid_clean == 1 and csz >= 44:
+            bbox = list(struct.unpack_from("<6f", data, pos + 12))
+            bbox[0] = min(bbox[0], -float(min_half_xz))
+            bbox[1] = min(bbox[1], float(min_y))
+            bbox[2] = min(bbox[2], -float(min_half_xz))
+            bbox[3] = max(bbox[3], float(min_half_xz))
+            bbox[4] = max(bbox[4], float(max_y))
+            bbox[5] = max(bbox[5], float(min_half_xz))
+
+            cx = (bbox[0] + bbox[3]) * 0.5
+            cy = (bbox[1] + bbox[4]) * 0.5
+            cz = (bbox[2] + bbox[5]) * 0.5
+            hx = (bbox[3] - bbox[0]) * 0.5
+            hy = (bbox[4] - bbox[1]) * 0.5
+            hz = (bbox[5] - bbox[2]) * 0.5
+            box_rad = math.sqrt(hx * hx + hy * hy + hz * hz)
+            rad = max(float(min_radius), box_rad)
+
+            struct.pack_into("<6f", data, pos + 12, *bbox)
+            struct.pack_into("<4f", data, pos + 36, cx, cy, cz, rad)
+            with open(ogf_path, "wb") as f:
+                f.write(data)
+            return bbox, (cx, cy, cz, rad)
+        pos += 8 + csz
+    raise RuntimeError(f"OGF header chunk not found in {ogf_path}")
 
 
 def prep_selected_for_ogf():
@@ -201,5 +248,49 @@ def prep_selected_for_ogf():
     )
 
 
-prep_selected_for_ogf()
+def pad_ogf_bounds(ogf_path, min_half_xz=8.0, min_y=-2.0, max_y=11.0, min_radius=12.5):
+    """Pad an exported OGF's root header bbox & bsphere so steep RTS camera angles / HOM never cull it."""
+    with open(ogf_path, "rb") as f:
+        data = bytearray(f.read())
+
+    pos = 0
+    while pos + 8 <= len(data):
+        cid, csz = struct.unpack_from("<II", data, pos)
+        cid_clean = cid & 0x7FFFFFFF
+        if cid_clean == 1 and csz >= 44:
+            bbox = list(struct.unpack_from("<6f", data, pos + 12))
+            bbox[0] = min(bbox[0], -float(min_half_xz))
+            bbox[1] = min(bbox[1], float(min_y))
+            bbox[2] = min(bbox[2], -float(min_half_xz))
+            bbox[3] = max(bbox[3], float(min_half_xz))
+            bbox[4] = max(bbox[4], float(max_y))
+            bbox[5] = max(bbox[5], float(min_half_xz))
+
+            cx = (bbox[0] + bbox[3]) * 0.5
+            cy = (bbox[1] + bbox[4]) * 0.5
+            cz = (bbox[2] + bbox[5]) * 0.5
+            hx = (bbox[3] - bbox[0]) * 0.5
+            hy = (bbox[4] - bbox[1]) * 0.5
+            hz = (bbox[5] - bbox[2]) * 0.5
+            box_rad = math.sqrt(hx * hx + hy * hy + hz * hz)
+            rad = max(float(min_radius), box_rad)
+
+            struct.pack_into("<6f", data, pos + 12, *bbox)
+            struct.pack_into("<4f", data, pos + 36, cx, cy, cz, rad)
+            with open(ogf_path, "wb") as f:
+                f.write(data)
+            return bbox, (cx, cy, cz, rad)
+        pos += 8 + csz
+    raise RuntimeError(f"OGF header chunk not found in {ogf_path}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--pad-bounds":
+        for path in sys.argv[2:]:
+            bbox, bsph = pad_ogf_bounds(path)
+            print(f"[ZFTL OGF] Padded {path}: bbox={tuple(round(x, 2) for x in bbox)} bsphere={tuple(round(x, 2) for x in bsph)}")
+    elif HAS_BPY:
+        prep_selected_for_ogf()
+    else:
+        print("Usage inside Blender: Run Script. CLI usage: python blender_zftl_prep_ogf.py --pad-bounds <file.ogf> ...")
 

@@ -62,6 +62,30 @@ function is_shutting_down()
     return shutting_down == true
 end
 
+function safe_release(se_obj)
+    if shutting_down then return false end
+    if not se_obj then return false end
+    if alife_release then
+        return pcall(alife_release, se_obj)
+    end
+    return false
+end
+
+function safe_release_id(obj_id)
+    if shutting_down then return false end
+    local id = tonumber(obj_id)
+    if not id then return false end
+    if alife_release_id then
+        return pcall(alife_release_id, id)
+    elseif alife_object and alife_release then
+        local se = alife_object(id)
+        if se then
+            return pcall(alife_release, se)
+        end
+    end
+    return false
+end
+
 function get_state()
     return state
 end
@@ -123,6 +147,7 @@ end
 -- Vanilla A-Life Purge (Full Purge for Accurate RTS Population)
 -- ---------------------------------------------------------------------------
 function purge_vanilla_alife(target_level)
+    if shutting_down then return 0 end
     local sim = alife()
     if not sim then return 0 end
 
@@ -163,12 +188,13 @@ function purge_vanilla_alife(target_level)
             end
         end
         for i = 1, #to_remove do
+            if shutting_down then break end
             local se_sq = to_remove[i]
             pcall(function()
                 if SIMBOARD.remove_squad then
                     SIMBOARD:remove_squad(se_sq)
                 else
-                    alife_release(se_sq)
+                    safe_release(se_sq)
                 end
             end)
             released = released + 1
@@ -194,7 +220,8 @@ function purge_vanilla_alife(target_level)
             end
         end
         for i = 1, #npc_to_release do
-            pcall(alife_release, npc_to_release[i])
+            if shutting_down then break end
+            safe_release(npc_to_release[i])
             released = released + 1
         end
     end
@@ -616,7 +643,7 @@ end
 -- Deduplicated by time_global / frame guard so subsystems tick smoothly once per frame.
 -- ---------------------------------------------------------------------------
 function update_frame(dt_override)
-    if state ~= STATE_ACTIVE then return end
+    if shutting_down or state ~= STATE_ACTIVE then return end
     if device():is_paused() then return end
 
     local tg = time_global()
@@ -775,6 +802,10 @@ local function on_try_respawn(smart, flags)
 end
 
 local function on_console_execute(cmd, arg1)
+    if cmd == "disconnect" or cmd == "quit" then
+        shutting_down = true
+        return
+    end
     if cmd == "zftl_skirmish" then
         start_skirmish({ player_faction = arg1 })
     elseif cmd == "zftl_hybrid" then
@@ -794,6 +825,7 @@ local function actor_on_first_update()
     if cur_lvl == "" or cur_lvl == "fake_start" then
         return
     end
+    shutting_down = false
 
     if not initialized then
         initialized = true
@@ -840,18 +872,51 @@ local function actor_on_update()
     end
 end
 
-local function on_before_level_changing()
+local function begin_teardown()
+    shutting_down = true
     if is_active() then
         exit_rts()
     end
 end
 
+local function on_before_level_changing()
+    begin_teardown()
+end
+
 local function actor_on_net_destroy()
-    shutting_down = true
-    if is_active() then
-        exit_rts()
-    end
+    begin_teardown()
     initialized = false
+end
+
+local function on_game_load()
+    shutting_down = false
+end
+
+local mm_disconnect_patched = false
+local function patch_main_menu_disconnect()
+    if mm_disconnect_patched then return end
+    if not (ui_main_menu and ui_main_menu.main_menu) then return end
+    mm_disconnect_patched = true
+
+    local cls = ui_main_menu.main_menu
+    local methods = { "OnMessageQuitGame", "OnMessageQuitWin", "StartGame" }
+    for i = 1, #methods do
+        local m = methods[i]
+        local orig = cls[m]
+        if type(orig) == "function" then
+            cls[m] = function(self, ...)
+                -- Only flag teardown when disconnecting/quitting an active level (or StartGame with alife loaded)
+                if m ~= "StartGame" or (alife and alife() ~= nil) then
+                    begin_teardown()
+                end
+                return orig(self, ...)
+            end
+        end
+    end
+end
+
+local function main_menu_on_init()
+    patch_main_menu_disconnect()
 end
 
 function on_game_start()
@@ -859,10 +924,13 @@ function on_game_start()
     RegisterScriptCallback("on_console_execute", on_console_execute)
     RegisterScriptCallback("save_state", on_save_state)
     RegisterScriptCallback("load_state", on_load_state)
+    RegisterScriptCallback("on_game_load", on_game_load)
     RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
     RegisterScriptCallback("actor_on_update", actor_on_update)
     RegisterScriptCallback("on_before_level_changing", on_before_level_changing)
     RegisterScriptCallback("actor_on_net_destroy", actor_on_net_destroy)
+    RegisterScriptCallback("main_menu_on_init", main_menu_on_init)
+    patch_main_menu_disconnect()
     zftl_events.log("core", "Zone Frontline core registered.")
 end
 
