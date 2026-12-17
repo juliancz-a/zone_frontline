@@ -1259,6 +1259,7 @@ local function create_building_handle(params)
         state            = completed and "completed" or "constructing",
         is_dropoff       = tpl.is_dropoff == true,
         avoidance_radius = tonumber(tpl.avoidance_radius) or 2.0,
+        yaw_deg          = tonumber(params.yaw_deg) or 0,
         last_fire_tg     = 0,
     }
 
@@ -1745,7 +1746,7 @@ function update_placement_preview(world_pos, faction_id, ui_x, ui_y)
     return placement_state
 end
 
-function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
+function confirm_free_placement(faction_id, world_pos, maybe_bldg_type, yaw_deg)
     ensure_level_initialized()
     local fac = faction_id or get_player_faction()
     local bldg_type = maybe_bldg_type or placement_state.bldg_type
@@ -1779,6 +1780,7 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
     end
 
     local prop_id, prop_ids = spawn_construction_site_props(valid_pos, valid_lvid)
+    local use_yaw = tonumber(yaw_deg) or (not maybe_bldg_type and tonumber(placement_state.yaw_deg)) or 0
     local handle = create_building_handle({
         tpl        = tpl,
         tier       = "defense",
@@ -1793,6 +1795,7 @@ function confirm_free_placement(faction_id, world_pos, maybe_bldg_type)
         prop_ids   = prop_ids,
         progress   = 0,
         completed  = false,
+        yaw_deg    = use_yaw,
     })
     handle.full_props_spawned = false
 
@@ -1842,7 +1845,8 @@ local function complete_building(b)
         if tpl and b.pos then
             release_building_props(b)
             local sock = b.socket_id and sockets_by_id[b.socket_id] or nil
-            local byaw = ((sock and get_socket_yaw_deg(sock) or 0) + (tonumber(tpl.root_yaw) or 0)) % 360
+            local base_yaw = sock and get_socket_yaw_deg(sock) or (tonumber(b.yaw_deg) or 0)
+            local byaw = (base_yaw + (tonumber(tpl.root_yaw) or 0)) % 360
             local prop_id, prop_ids = spawn_prop_object(tpl, b.pos, b.rally_lvid, byaw)
             b.prop_id     = prop_id
             b.prop_ids    = prop_ids or {}
@@ -2193,6 +2197,7 @@ function save_state(st)
             completed        = b.completed == true,
             is_dropoff       = b.is_dropoff == true,
             avoidance_radius = tonumber(b.avoidance_radius) or 2.0,
+            yaw_deg          = tonumber(b.yaw_deg) or 0,
             last_fire_tg     = tonumber(b.last_fire_tg) or 0,
         }
     end
@@ -2249,6 +2254,7 @@ function load_state(st)
                     state            = completed and "completed" or "constructing",
                     is_dropoff       = b.is_dropoff == true,
                     avoidance_radius = tonumber(b.avoidance_radius) or 2.0,
+                    yaw_deg          = tonumber(b.yaw_deg) or 0,
                     last_fire_tg     = tonumber(b.last_fire_tg) or 0,
                 }
                 buildings_by_uid[tostring(uid)] = handle

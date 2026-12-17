@@ -46,7 +46,46 @@ local saved = {
     switch_distance = nil,
     was_invuln      = false,
     invuln_time     = nil,
+    aim_cvars       = nil,
 }
+
+local RTS_AIM_CVARS = {
+    ai_aim_inertia_time       = "120",
+    ai_aim_queue_inertia_time = "100",
+    ai_aim_predict_time       = "0.18",
+}
+
+local function apply_rts_aim_cvars()
+    if not get_console then return end
+    local con = get_console()
+    if not con then return end
+    if not saved.aim_cvars then
+        saved.aim_cvars = {}
+        for k, _ in pairs(RTS_AIM_CVARS) do
+            local ok, val = pcall(function() return con:get_string(k) end)
+            if ok and val ~= nil and val ~= "" then
+                saved.aim_cvars[k] = val
+            end
+        end
+    end
+    for k, v in pairs(RTS_AIM_CVARS) do
+        pcall(function() con:execute(k .. " " .. tostring(v)) end)
+    end
+end
+
+local function restore_rts_aim_cvars()
+    if not (get_console and saved.aim_cvars) then
+        saved.aim_cvars = nil
+        return
+    end
+    local con = get_console()
+    if con then
+        for k, v in pairs(saved.aim_cvars) do
+            pcall(function() con:execute(k .. " " .. tostring(v)) end)
+        end
+    end
+    saved.aim_cvars = nil
+end
 
 local target_switch_distance = 1200.0
 local follow_deadzone_sqr    = 280.0 * 280.0
@@ -353,6 +392,7 @@ function enter()
     end
 
     apply_switch_distance()
+    apply_rts_aim_cvars()
     active = true
     clear_actor_visual_effects()
     zftl_events.debug_log("anchor", "Anchor active (strategy=%s, saved switch_dist=%s, rts_min=%.0f).",
@@ -393,6 +433,7 @@ function exit()
     if sim and sim.set_switch_distance and saved.switch_distance then
         sim:set_switch_distance(saved.switch_distance)
     end
+    restore_rts_aim_cvars()
 
     saved.actor_pos       = nil
     saved.switch_distance = nil

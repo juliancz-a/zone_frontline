@@ -217,7 +217,7 @@ local function resolve_walkable_lvid(pos, radius)
     if not vec then return nil, nil end
 
     if zftl_raycast and zftl_raycast.find_nearest_lvid then
-        local lvid, vpos = zftl_raycast.find_nearest_lvid(vec, radius or 20.0)
+        local lvid, vpos = zftl_raycast.find_nearest_lvid(vec, radius or 28.0)
         if lvid and lvid < INVALID_LVID then
             return lvid, to_plain_pos(vpos or vec)
         end

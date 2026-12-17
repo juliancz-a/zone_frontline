@@ -45,9 +45,16 @@ local RELATION_COMMUNITY_NUM = {
 }
 
 local DIFFICULTY_PRESETS     = {
-    easy   = { target_squads = 3, wave_size = 2, wave_interval = 100, build_interval = 26, target_workers = 3 },
-    normal = { target_squads = 4, wave_size = 2, wave_interval = 70, build_interval = 18, target_workers = 4 },
-    hard   = { target_squads = 6, wave_size = 3, wave_interval = 48, build_interval = 12, target_workers = 5 },
+    easy   = { target_squads = 3, wave_size = 2, wave_interval = 100, build_interval = 26, target_workers = 3, phase_scale = 1.25, fort_cap = 4 },
+    normal = { target_squads = 4, wave_size = 2, wave_interval = 70, build_interval = 18, target_workers = 4, phase_scale = 1.00, fort_cap = 6 },
+    hard   = { target_squads = 6, wave_size = 3, wave_interval = 48, build_interval = 12, target_workers = 5, phase_scale = 0.75, fort_cap = 8 },
+}
+
+local CENTRAL_CONTESTED_ZONES = {
+    zone_car_park   = true,
+    zone_grain_mill = true,
+    zone_rail_bridge = true,
+    zone_farmstead  = true,
 }
 
 local BUILD_PRIORITY         = {
@@ -298,6 +305,7 @@ function init_skirmish(player_fac, ai_fac_list)
         ai_timers[fac] = {
             build_timer = preset.build_interval * 0.5,
             wave_timer  = 0,
+            fort_timer  = 10,
         }
     end
 
@@ -807,8 +815,17 @@ local function ai_step_economy(fac, preset)
     end
 
     local desired = preset.target_workers or 4
+    local worker_recovery = (econ_workers == 0 and queued_workers == 0)
     if (econ_workers + queued_workers) < desired and zftl_units.enqueue_production then
-        zftl_units.enqueue_production(fac, "worker_general")
+        local wtpl = zftl_registry and zftl_registry.get_unit and zftl_registry.get_unit("worker_general") or nil
+        local pop_cost = wtpl and tonumber(wtpl.pop_cost) or 1
+        local pop_ok = (not zftl_economy or not zftl_economy.can_add_pop or zftl_economy.can_add_pop(fac, pop_cost))
+        local res_ok = wtpl and ((not zftl_economy) or (not zftl_economy.can_afford) or zftl_economy.can_afford(fac, wtpl))
+        if pop_ok and res_ok then
+            if zftl_units.enqueue_production(fac, "worker_general") then
+                worker_recovery = false
+            end
+        end
     end
 
     -- Assign idle AI workers: assist unfinished/damaged buildings first, then balance resource gathering
@@ -836,6 +853,8 @@ local function ai_step_economy(fac, preset)
             end
         end
     end
+
+    return worker_recovery
 end
 
 -- ---------------------------------------------------------------------------
@@ -1041,7 +1060,24 @@ local function pick_best_combat_template(fac)
     return candidates[1]
 end
 
-local function ai_step_recruitment(fac, preset)
+local function get_match_phase(preset)
+    local elapsed = 0
+    if zftl_core and zftl_core.get_match_state then
+        local ms = zftl_core.get_match_state()
+        if type(ms) == "table" then
+            elapsed = tonumber(ms.elapsed_sec) or 0
+        end
+    end
+    local scale = (preset and tonumber(preset.phase_scale)) or 1.0
+    if elapsed < (300.0 * scale) then
+        return "early"
+    elseif elapsed < (720.0 * scale) then
+        return "mid"
+    end
+    return "late"
+end
+
+local function ai_step_recruitment(fac, preset, phase)
     if not (zftl_units and zftl_units.get_faction_handles and zftl_units.enqueue_production) then
         return
     end
@@ -1077,10 +1113,151 @@ local function ai_step_recruitment(fac, preset)
         end
     end
 
-    if (combat_count + queued_combat) < (preset.target_squads or 3) and #q < 3 then
+    local target_sq = preset.target_squads or 4
+    if phase == "early" then
+        target_sq = math_min(target_sq, 3)
+    elseif phase == "late" then
+        target_sq = target_sq + 1
+    end
+
+    -- Prevent Tier-1 squad spam from starving the first Barracks/Watchtower
+    local has_barracks = zftl_building and zftl_building.has_building and zftl_building.has_building(fac, "barracks")
+    if (not has_barracks) and (combat_count + queued_combat) >= 2 and zftl_economy and zftl_economy.get_ledger then
+        local led = zftl_economy.get_ledger(fac)
+        if led and ((tonumber(led.rubles) or 0) < 1500 or (tonumber(led.supplies) or 0) < 100) then
+            return
+        end
+    end
+
+    if (combat_count + queued_combat) < target_sq and #q < 3 then
         local best = pick_best_combat_template(fac)
         if best then
             zftl_units.enqueue_production(fac, best.id)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- AI Step 3B: Hybrid Tier-B Field Defenses (Base Perimeter + Forward Captured Zones)
+-- ---------------------------------------------------------------------------
+local function ai_step_fortification(fac, timer, preset, phase)
+    if phase == "early" then return end
+    if (timer.fort_timer or 0) < 34.0 then return end
+    timer.fort_timer = 0
+
+    if not (zftl_building and zftl_building.get_faction_buildings and zftl_building.validate_free_placement and zftl_building.confirm_free_placement) then
+        return
+    end
+
+    local bldgs = zftl_building.get_faction_buildings(fac)
+    local def_count = 0
+    local hq_pos = nil
+    for i = 1, #bldgs do
+        local b = bldgs[i]
+        if b and (b.hp or 0) > 0 then
+            if b.tier == "defense" then
+                def_count = def_count + 1
+            elseif b.bldg_type == "hq" and b.pos then
+                hq_pos = to_plain_pos(b.pos)
+            end
+        end
+    end
+    if def_count >= (preset.fort_cap or 6) then return end
+
+    -- Resource reserve so field defenses never starve unit production
+    if zftl_economy and zftl_economy.get_ledger then
+        local led = zftl_economy.get_ledger(fac)
+        if not led or (tonumber(led.rubles) or 0) < 1700 or (tonumber(led.supplies) or 0) < 110 then
+            return
+        end
+    end
+
+    local enemy_pos = nil
+    local min_ed2 = math_huge
+    for i = 1, #active_factions do
+        local other = active_factions[i]
+        if other ~= fac and is_hostile(fac, other) then
+            local ohq = zftl_building.get_hq and zftl_building.get_hq(other) or nil
+            if ohq and ohq.pos and hq_pos then
+                local d2 = dist_sqr_3d(hq_pos, ohq.pos)
+                if d2 < min_ed2 then
+                    min_ed2 = d2
+                    enemy_pos = to_plain_pos(ohq.pos)
+                end
+            end
+        end
+    end
+    if not enemy_pos then
+        enemy_pos = { x = 0, y = 0, z = 0 }
+    end
+
+    local candidates = {}
+    local function push_cand(base_p, dist_m)
+        if not base_p then return end
+        local dx = enemy_pos.x - base_p.x
+        local dz = enemy_pos.z - base_p.z
+        local len = math.sqrt(dx * dx + dz * dz)
+        if len < 1.0 then return end
+        local fx, fz = dx / len, dz / len
+        local rx, rz = fz, -fx
+        local yaw_deg = (math.deg(math.atan2(fx, fz))) % 360
+        local lat_offsets = { 0.0, 5.5, -5.5 }
+        for li = 1, #lat_offsets do
+            local lat = lat_offsets[li]
+            candidates[#candidates + 1] = {
+                pos     = { x = base_p.x + fx * dist_m + rx * lat, y = base_p.y, z = base_p.z + fz * dist_m + rz * lat },
+                yaw_deg = yaw_deg,
+            }
+        end
+    end
+
+    -- 1. Base perimeter (14-20m from HQ toward nearest hostile)
+    if hq_pos then
+        push_cand(hq_pos, 14.5)
+        push_cand(hq_pos, 19.5)
+    end
+
+    -- 2. Forward edge of captured non-base control zones
+    if zftl_territory and zftl_territory.get_owned_zones then
+        local owned = zftl_territory.get_owned_zones(fac)
+        for i = 1, #owned do
+            local z = owned[i]
+            if z and z.pos and CENTRAL_CONTESTED_ZONES[z.id] then
+                push_cand(to_plain_pos(z.pos), 12.0)
+            end
+        end
+    end
+
+    local def_types = { "turret_post", "sandbag_wall", "minefield" }
+    local pick_type = def_types[(def_count % #def_types) + 1]
+    if pick_type == "turret_post" and zftl_economy and zftl_economy.can_afford then
+        local ttpl = zftl_registry and zftl_registry.get_building and zftl_registry.get_building("turret_post")
+        if ttpl and not zftl_economy.can_afford(fac, ttpl) then
+            pick_type = "sandbag_wall"
+        end
+    end
+
+    for i = 1, #candidates do
+        local c = candidates[i]
+        local ok, _, valid_pos = zftl_building.validate_free_placement(fac, pick_type, c.pos)
+        if ok and valid_pos then
+            local handle = zftl_building.confirm_free_placement(fac, valid_pos, pick_type, c.yaw_deg)
+            if handle then
+                if zftl_workers and zftl_workers.assign_build and zftl_units and zftl_units.get_faction_handles then
+                    local whandles = zftl_units.get_faction_handles(fac)
+                    for wi = 1, #whandles do
+                        local wh = whandles[wi]
+                        if wh and ECONOMY_WORKER_ROLES[wh.role] and type(wh.member_ids) == "table" and wh.member_ids[1] then
+                            if zftl_workers.assign_build(wh.member_ids[1], handle.uid) then
+                                break
+                            end
+                        end
+                    end
+                end
+                zftl_events.debug_log("factions", "AI '%s' placed field defense '%s' (%s) at (%.1f, %.1f, %.1f).",
+                    fac, pick_type, handle.uid, valid_pos.x, valid_pos.y, valid_pos.z)
+                break
+            end
         end
     end
 end
@@ -1138,7 +1315,7 @@ local function find_defense_target(fac)
     return nil
 end
 
-local function find_nearest_neutral_zone(fac, ref_pos)
+local function find_nearest_neutral_zone(fac, ref_pos, phase)
     if not (zftl_territory and zftl_territory.get_zone_list) then
         return nil
     end
@@ -1146,15 +1323,18 @@ local function find_nearest_neutral_zone(fac, ref_pos)
     local ref       = ref_pos or get_faction_anchor_pos(fac) or { x = 0, y = 0, z = 0 }
 
     local best_zone = nil
-    local best_d2   = math_huge
+    local best_score = math_huge
     for i = 1, #zones do
         local z = zones[i]
         if z and z.pos and (z.owner == nil or z.owner == "") then
             local lvid, vec = resolve_dest_lvid_and_vec(z.pos, z.lvid)
             if lvid and vec then
-                local d2 = dist_sqr_3d(ref, z.pos)
-                if d2 < best_d2 then
-                    best_d2   = d2
+                local score = dist_sqr_3d(ref, z.pos)
+                if phase == "mid" and CENTRAL_CONTESTED_ZONES[z.id] then
+                    score = score * 0.45
+                end
+                if score < best_score then
+                    best_score = score
                     best_zone = {
                         zone = z,
                         pos  = to_plain_pos(z.pos),
@@ -1168,10 +1348,10 @@ local function find_nearest_neutral_zone(fac, ref_pos)
     return best_zone
 end
 
-local function find_nearest_hostile_target(fac, ref_pos)
+local function find_nearest_hostile_target(fac, ref_pos, phase)
     local ref      = ref_pos or get_faction_anchor_pos(fac) or { x = 0, y = 0, z = 0 }
     local best_tgt = nil
-    local best_d2  = math_huge
+    local best_score = math_huge
 
     if zftl_territory and zftl_territory.get_zone_list then
         local zones = zftl_territory.get_zone_list()
@@ -1180,9 +1360,12 @@ local function find_nearest_hostile_target(fac, ref_pos)
             if z and z.pos and z.owner and is_hostile(fac, z.owner) then
                 local lvid, vec = resolve_dest_lvid_and_vec(z.pos, z.lvid)
                 if lvid and vec then
-                    local d2 = dist_sqr_3d(ref, z.pos)
-                    if d2 < best_d2 then
-                        best_d2  = d2
+                    local score = dist_sqr_3d(ref, z.pos)
+                    if phase == "mid" and CENTRAL_CONTESTED_ZONES[z.id] then
+                        score = score * 0.55
+                    end
+                    if score < best_score then
+                        best_score = score
                         best_tgt = {
                             pos   = to_plain_pos(z.pos),
                             lvid  = lvid,
@@ -1204,9 +1387,12 @@ local function find_nearest_hostile_target(fac, ref_pos)
                     local p = hq.rally_pos or hq.pos
                     local lvid, vec = resolve_dest_lvid_and_vec(p, hq.rally_lvid)
                     if lvid and vec then
-                        local d2 = dist_sqr_3d(ref, p)
-                        if d2 < best_d2 then
-                            best_d2  = d2
+                        local score = dist_sqr_3d(ref, p)
+                        if phase == "late" then
+                            score = score * 0.40
+                        end
+                        if score < best_score then
+                            best_score = score
                             best_tgt = {
                                 pos   = to_plain_pos(p),
                                 lvid  = lvid,
@@ -1223,7 +1409,7 @@ local function find_nearest_hostile_target(fac, ref_pos)
     return best_tgt
 end
 
-local function ai_step_tactical(fac, timer, preset)
+local function ai_step_tactical(fac, timer, preset, phase)
     if not (zftl_units and zftl_units.get_faction_handles and zftl_orders and zftl_orders.issue_order) then
         return
     end
@@ -1283,7 +1469,7 @@ local function ai_step_tactical(fac, timer, preset)
     local anchor_pos = get_faction_anchor_pos(fac) or combat_squads[1].pos
     local expand_used_uid = nil
     if #idle_squads >= 1 then
-        local neutral_zone = find_nearest_neutral_zone(fac, anchor_pos)
+        local neutral_zone = find_nearest_neutral_zone(fac, anchor_pos, phase)
         if neutral_zone then
             -- Pick closest idle squad to the neutral zone
             local best_idx = 1
@@ -1301,8 +1487,9 @@ local function ai_step_tactical(fac, timer, preset)
         end
     end
 
-    -- 3. Coordinated Attack Wave when wave_timer triggers and >= wave_size squads are massed
-    local wave_req = preset.wave_size or 2
+    -- 3. Coordinated Attack Wave / Phased Aggression
+    local wave_req = (phase == "late") and math_max(2, (preset.wave_size or 2)) or (preset.wave_size or 2)
+    local wave_cd  = (phase == "late") and ((preset.wave_interval or 70) * 0.75) or (preset.wave_interval or 70)
     local ready_squads = {}
     for i = 1, #idle_squads do
         if idle_squads[i].uid ~= expand_used_uid then
@@ -1310,21 +1497,29 @@ local function ai_step_tactical(fac, timer, preset)
         end
     end
 
-    if timer.wave_timer >= preset.wave_interval and #ready_squads >= wave_req then
-        local hostile_tgt = find_nearest_hostile_target(fac, anchor_pos)
+    if timer.wave_timer >= wave_cd and #ready_squads >= wave_req then
+        local hostile_tgt = find_nearest_hostile_target(fac, anchor_pos, phase)
         if hostile_tgt then
             for i = 1, #ready_squads do
                 zftl_orders.issue_order(ready_squads[i].member_ids, "attack_move", hostile_tgt.lvid, hostile_tgt.vec)
             end
             timer.wave_timer = 0
-            zftl_events.debug_log("factions", "AI '%s' launched attack wave (%d squads) -> %s.",
-                fac, #ready_squads, tostring(hostile_tgt.label))
+            zftl_events.debug_log("factions", "AI '%s' (%s) launched attack wave (%d squads) -> %s.",
+                fac, tostring(phase), #ready_squads, tostring(hostile_tgt.label))
             return
+        end
+    elseif phase ~= "early" and #ready_squads >= 2 and timer.wave_timer >= (wave_cd * 0.5) then
+        -- Mid/Late skirmish probe: send 1 squad to probe rival territory/fogged sectors
+        local probe_tgt = find_nearest_hostile_target(fac, anchor_pos, phase)
+        if probe_tgt then
+            zftl_orders.issue_order(ready_squads[1].member_ids, "attack_move", probe_tgt.lvid, probe_tgt.vec)
+            zftl_events.debug_log("factions", "AI '%s' (%s) sent recon/skirmish probe -> %s.",
+                fac, tostring(phase), tostring(probe_tgt.label))
         end
     else
         -- Stage/muster waiting combat squads near HQ/Barracks while building up army!
-        if timer.wave_timer >= preset.wave_interval then
-            timer.wave_timer = preset.wave_interval
+        if timer.wave_timer >= wave_cd then
+            timer.wave_timer = wave_cd
         end
         if anchor_pos and #ready_squads > 0 then
             local muster_lvid, muster_vec = resolve_dest_lvid_and_vec(anchor_pos, nil)
@@ -1343,7 +1538,7 @@ end
 local function evaluate_ai_faction(fac, preset)
     local timer = ai_timers[fac]
     if not timer then
-        timer = { build_timer = 0, wave_timer = 0 }
+        timer = { build_timer = 0, wave_timer = 0, fort_timer = 0 }
         ai_timers[fac] = timer
     end
 
@@ -1355,10 +1550,14 @@ local function evaluate_ai_faction(fac, preset)
         return
     end
 
-    ai_step_economy(fac, preset)
-    ai_step_building_and_tech(fac, timer, preset)
-    ai_step_recruitment(fac, preset)
-    ai_step_tactical(fac, timer, preset)
+    local phase = get_match_phase(preset)
+    local worker_recovery = ai_step_economy(fac, preset)
+    if not worker_recovery then
+        ai_step_building_and_tech(fac, timer, preset)
+        ai_step_fortification(fac, timer, preset, phase)
+        ai_step_recruitment(fac, preset, phase)
+    end
+    ai_step_tactical(fac, timer, preset, phase)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1388,11 +1587,12 @@ function on_slow_tick(dt)
         local fac = ai_factions[i]
         local t = ai_timers[fac]
         if not t then
-            t = { build_timer = 0, wave_timer = 0 }
+            t = { build_timer = 0, wave_timer = 0, fort_timer = 0 }
             ai_timers[fac] = t
         end
         t.build_timer = (tonumber(t.build_timer) or 0) + step
         t.wave_timer  = (tonumber(t.wave_timer) or 0) + step
+        t.fort_timer  = (tonumber(t.fort_timer) or 0) + step
     end
 
     -- Staggered evaluation: 1 AI faction per slow tick
@@ -1453,6 +1653,7 @@ function save_state(st)
             saved_timers[tostring(fac)] = {
                 build_timer = tonumber(t.build_timer) or 0,
                 wave_timer  = tonumber(t.wave_timer) or 0,
+                fort_timer  = tonumber(t.fort_timer) or 0,
             }
         end
     end
@@ -1534,6 +1735,7 @@ function load_state(st)
                 ai_timers[cf] = {
                     build_timer = tonumber(t.build_timer) or 0,
                     wave_timer  = tonumber(t.wave_timer) or 0,
+                    fort_timer  = tonumber(t.fort_timer) or 0,
                 }
             end
         end

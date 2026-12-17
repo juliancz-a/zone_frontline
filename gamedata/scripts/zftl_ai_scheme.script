@@ -41,7 +41,7 @@ local idle_anchors = {}
 local INVALID_LVID             = 4294967295
 local ARRIVAL_DIST_SQR         = 2.25 * 2.25
 local COMBAT_RANGE_SQR         = 34.0 * 34.0   -- Max range to stop advancing and shoot stalkers
-local MUTANT_COMBAT_RANGE_SQR  = 20.0 * 20.0   -- Closer effective range vs fast/low-profile mutants (#7)
+local MUTANT_COMBAT_RANGE_SQR  = 32.0 * 32.0   -- Engage charging dogs/boars decisively at medium range
 local CLOSE_ENGAGE_SQR         = 12.0 * 12.0   -- Close range: always yield to combat even if sight flickers
 local SCAN_RADIUS_SQR      = 55.0 * 55.0   -- Auto-acquire radius for aggressive stance
 local DEFENSIVE_SCAN_SQR   = 38.0 * 38.0   -- Auto-acquire radius for defensive stance
@@ -179,8 +179,8 @@ local function execute_direct_fire(npc, target, prefer_crouch)
             if mag and mag <= 0 then
                 npc:set_item(object.aim1, wpn)
             elseif is_mon then
-                -- Rapid 5-round burst against fast-moving mutants (dogs/snorks) (#7)
-                npc:set_item(object.fire1, wpn, 5, 120)
+                -- Crisp 5-round burst against fast-moving mutants (dogs/boars)
+                npc:set_item(object.fire1, wpn, 5, 90)
             else
                 npc:set_item(object.fire1, wpn)
             end
@@ -967,14 +967,63 @@ function act_zftl_order:execute()
                 -- Stage 3: clear stale detour and micro-unwedge onto a clean walkable vertex
                 ord.detour_lvid = nil
                 ord.detour_pos  = nil
-                local ulvid, upos = find_unwedge_vertex(cur_pos, dest_pos, npc:level_vertex_id())
-                if ulvid and upos then
-                    if npc.set_npc_position then
-                        pcall(function() npc:set_npc_position(upos) end)
-                    end
-                    utils_obj.send_to_nearest_accessible_vertex(npc, ulvid, "zftl_order")
+                if ord.stage3_lvid == dest_lvid then
+                    ord.stage3_count = (ord.stage3_count or 0) + 1
+                else
+                    ord.stage3_lvid  = dest_lvid
+                    ord.stage3_count = 1
                 end
-                zftl_events.debug_log("ai_scheme", "Stage-3 unwedge for npc=%d toward lvid=%s.", id, tostring(dest_lvid))
+
+                if ord.stage3_count >= 2 then
+                    -- After 2 consecutive Stage-3 unwedges toward the same target_lvid,
+                    -- pick an alternative reachable lvid within 8-14m of dest_pos or report failure.
+                    local alt_lvid, alt_pos = nil, nil
+                    if dest_pos and level and level.get_nearby_vertices then
+                        local nverts = level.get_nearby_vertices(dest_pos, 14.0)
+                        if type(nverts) == "table" then
+                            local best_score = math.huge
+                            for nv, _ in pairs(nverts) do
+                                if nv and nv < INVALID_LVID and nv ~= dest_lvid then
+                                    local vp = level.vertex_position(nv)
+                                    if vp and math.abs(vp.y - dest_pos.y) <= 3.5 then
+                                        local d2 = vp:distance_to_sqr(dest_pos)
+                                        if d2 >= (8.0 * 8.0) and d2 <= (14.0 * 14.0) and d2 < best_score then
+                                            best_score = d2
+                                            alt_lvid = nv
+                                            alt_pos = vp
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if alt_lvid and alt_pos then
+                        ord.target_lvid  = alt_lvid
+                        ord.target_pos   = vector():set(alt_pos)
+                        ord.stuck_stage  = 0
+                        ord.stage3_count = 0
+                        ord.stage3_lvid  = nil
+                        utils_obj.send_to_nearest_accessible_vertex(npc, alt_lvid, "zftl_order")
+                        zftl_events.debug_log("ai_scheme", "Rerouted stuck npc=%d from lvid=%s -> alt lvid=%d.",
+                            id, tostring(dest_lvid), alt_lvid)
+                    else
+                        zftl_events.debug_log("ai_scheme", "Order failed for stuck npc=%d toward lvid=%s; clearing.",
+                            id, tostring(dest_lvid))
+                        zftl_events.emit("zftl_on_order_completed", { npc_id = id, order = ord }, "failed")
+                        clear_npc_order(id)
+                        return
+                    end
+                else
+                    local ulvid, upos = find_unwedge_vertex(cur_pos, dest_pos, npc:level_vertex_id())
+                    if ulvid and upos then
+                        if npc.set_npc_position then
+                            pcall(function() npc:set_npc_position(upos) end)
+                        end
+                        utils_obj.send_to_nearest_accessible_vertex(npc, ulvid, "zftl_order")
+                    end
+                    zftl_events.debug_log("ai_scheme", "Stage-3 unwedge (%d/2) for npc=%d toward lvid=%s.",
+                        ord.stage3_count, id, tostring(dest_lvid))
+                end
             end
             state_mgr.set_state(npc, move_st, nil, nil, nil, FAST_SET_EXTRA)
         else
@@ -1001,6 +1050,25 @@ local function on_enemy_eval(obj, enemy, flags)
     local ene_id = enemy:id()
     if ene_id == AC_ID or obj:id() == AC_ID then
         return
+    end
+
+    -- Eliminate intra-faction / allied friendly fire among stalkers
+    if IsStalker(obj) and IsStalker(enemy) and character_community then
+        local fac_a = character_community(obj)
+        local fac_b = character_community(enemy)
+        if fac_a and fac_b then
+            if fac_a == fac_b then
+                flags.override = true
+                flags.result   = false
+                return
+            end
+            if zftl_factions and zftl_factions.is_initialized and zftl_factions.is_initialized()
+                and zftl_factions.get_relation and zftl_factions.get_relation(fac_a, fac_b) == "allied" then
+                flags.override = true
+                flags.result   = false
+                return
+            end
+        end
     end
 
     local id = obj:id()
@@ -1055,7 +1123,7 @@ local function on_npc_shot_dispersion(npc, wpn, body_state, move_type, disp_tbl)
     if npc then
         local be = npc:best_enemy()
         if be and IsMonster(be) then
-            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.16)
+            local mmult = zftl_config.get_number("zftl_combat", "vs_mutant_dispersion_mult", 0.22)
             mult = mult * mmult
         end
     end
@@ -1157,11 +1225,43 @@ end
 
 register_scheme()
 
+local function on_npc_before_hit(npc, shit, bone_id, flags)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+    if not (npc and shit and shit.draftsman) then return end
+    local dm = shit.draftsman
+    if IsStalker(npc) and IsStalker(dm) and npc:id() ~= dm:id() and character_community then
+        local fac_a = character_community(npc)
+        local fac_b = character_community(dm)
+        local allied = (fac_a and fac_b and fac_a == fac_b)
+        if (not allied) and fac_a and fac_b and zftl_factions and zftl_factions.is_initialized and zftl_factions.is_initialized()
+            and zftl_factions.get_relation and zftl_factions.get_relation(fac_a, fac_b) == "allied" then
+            allied = true
+        end
+        if allied then
+            shit.power = 0
+            if flags then flags.ret_value = false end
+        end
+    end
+end
+
+local function on_monster_before_hit(monster, shit, bone_id, flags)
+    if not (zftl_core and zftl_core.is_active and zftl_core.is_active()) then return end
+    if not (monster and shit and shit.draftsman and shit.power) then return end
+    local dm = shit.draftsman
+    if IsStalker(dm) and zftl_units and zftl_units.get_handle_by_npc and zftl_units.get_handle_by_npc(dm:id()) then
+        if shit.type == hit.fire_wound and shit.power > 0 and shit.power < 0.22 then
+            shit.power = 0.22
+        end
+    end
+end
+
 function on_game_start()
     register_scheme()
     RegisterScriptCallback("npc_on_death_callback", on_npc_death)
     RegisterScriptCallback("npc_on_net_destroy", on_npc_destroy)
     RegisterScriptCallback("on_enemy_eval", on_enemy_eval)
     RegisterScriptCallback("npc_shot_dispersion", on_npc_shot_dispersion)
+    RegisterScriptCallback("npc_on_before_hit", on_npc_before_hit)
+    RegisterScriptCallback("monster_on_before_hit", on_monster_before_hit)
     zftl_events.debug_log("ai_scheme", "Registered generic stalker GOAP scheme 'zftl_order' + RTS combat AI.")
 end
